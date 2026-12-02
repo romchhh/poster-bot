@@ -98,6 +98,22 @@ def create_alerts_tables() -> None:
         )
         """
     )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ukraine_alarm_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            region_id TEXT NOT NULL,
+            region_name TEXT,
+            region_type TEXT,
+            danger_level TEXT,
+            prev_danger TEXT,
+            alert_types_json TEXT,
+            source TEXT,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
     conn.commit()
 
     for idx in (
@@ -106,6 +122,7 @@ def create_alerts_tables() -> None:
         "CREATE INDEX IF NOT EXISTS idx_channel_alerts_status ON channel_alerts(status)",
         "CREATE INDEX IF NOT EXISTS idx_active_alerts_channel ON active_alerts(channel_id)",
         "CREATE INDEX IF NOT EXISTS idx_ua_alarm_oblast ON ukraine_alarm_regions(oblast_key)",
+        "CREATE INDEX IF NOT EXISTS idx_ua_alarm_events_created ON ukraine_alarm_events(created_at DESC)",
     ):
         try:
             cursor.execute(idx)
@@ -635,6 +652,85 @@ def list_ukraine_alarm_regions() -> list[dict]:
                 "regionEngName": row[3] or "",
                 "lastUpdate": row[4],
                 "activeAlerts": active,
+            }
+        )
+    return out
+
+
+def append_ukraine_alarm_event(
+    *,
+    event_type: str,
+    region_id: str,
+    region_name: str | None = None,
+    region_type: str | None = None,
+    danger_level: str | None = None,
+    prev_danger: str | None = None,
+    alert_types: list | None = None,
+    source: str = "webhook",
+) -> None:
+    cursor.execute(
+        """
+        INSERT INTO ukraine_alarm_events (
+            event_type, region_id, region_name, region_type,
+            danger_level, prev_danger, alert_types_json, source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            event_type,
+            str(region_id),
+            region_name or str(region_id),
+            region_type or "",
+            danger_level,
+            prev_danger,
+            json.dumps(alert_types or [], ensure_ascii=False),
+            source,
+            _now(),
+        ),
+    )
+    conn.commit()
+    # тримаємо стрічку компактною
+    cursor.execute(
+        """
+        DELETE FROM ukraine_alarm_events
+        WHERE id NOT IN (
+            SELECT id FROM ukraine_alarm_events
+            ORDER BY id DESC LIMIT 500
+        )
+        """
+    )
+    conn.commit()
+
+
+def list_ukraine_alarm_events(limit: int = 40) -> list[dict]:
+    lim = max(1, min(int(limit), 200))
+    cursor.execute(
+        """
+        SELECT id, event_type, region_id, region_name, region_type,
+               danger_level, prev_danger, alert_types_json, source, created_at
+        FROM ukraine_alarm_events
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (lim,),
+    )
+    out: list[dict] = []
+    for row in cursor.fetchall():
+        try:
+            types = json.loads(row[7] or "[]")
+        except Exception:
+            types = []
+        out.append(
+            {
+                "id": row[0],
+                "event_type": row[1],
+                "region_id": row[2],
+                "region_name": row[3],
+                "region_type": row[4],
+                "danger_level": row[5],
+                "prev_danger": row[6],
+                "alert_types": types if isinstance(types, list) else [],
+                "source": row[8],
+                "created_at": row[9],
             }
         )
     return out

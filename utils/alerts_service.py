@@ -23,11 +23,13 @@ from content.alert_regions import (
 )
 from database_functions.alerts_db import (
     add_active_alert,
+    append_ukraine_alarm_event,
     channels_with_any_active_alerts,
     delete_ukraine_alarm_region,
     get_active_alerts_channels,
     get_active_alerts_for_channel,
     get_ukraine_alarm_meta,
+    list_ukraine_alarm_events,
     list_ukraine_alarm_regions,
     remove_active_alert,
     replace_ukraine_alarm_snapshot,
@@ -216,6 +218,75 @@ def peek_cached_ukraine_alerts() -> list | None:
     return None
 
 
+def _repo_snapshot_path():
+    from app.paths import PROJECT_ROOT
+
+    return PROJECT_ROOT / "data" / "ukraine_alarm_snapshot.json"
+
+
+def export_ukraine_alarm_snapshot_to_repo(alerts: list | None = None):
+    """Записує знімок у репозиторій (для переносу на сервер через git)."""
+    rows = alerts if alerts is not None else list_ukraine_alarm_regions()
+    path = _repo_snapshot_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "exported_at": datetime.utcnow().isoformat() + "Z",
+                    "source": get_ukraine_alarm_meta("source") or "export",
+                    "alerts": rows,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return path
+    except Exception as e:
+        logger.warning("export ukraine alarm snapshot failed: %s", e)
+        return None
+
+
+def seed_ukraine_alarm_from_repo() -> int:
+    """
+    Якщо БД порожня — підвантажити data/ukraine_alarm_snapshot.json з репо.
+    Повертає кількість регіонів зі seed.
+    """
+    global _alerts_mem, _alerts_mem_at
+    if list_ukraine_alarm_regions():
+        return 0
+    path = _repo_snapshot_path()
+    if not path.exists():
+        return 0
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        alerts = raw.get("alerts") if isinstance(raw, dict) else raw
+        if not isinstance(alerts, list) or not alerts:
+            return 0
+        normalized: list[dict[str, Any]] = []
+        for item in alerts:
+            if not isinstance(item, dict) or not item.get("activeAlerts"):
+                continue
+            norm = normalize_alert_region(item)
+            if norm and norm.get("activeAlerts"):
+                normalized.append(norm)
+            elif item.get("regionId"):
+                normalized.append(item)
+        if not normalized:
+            return 0
+        replace_ukraine_alarm_snapshot(normalized, source="git-seed")
+        _alerts_mem = list(normalized)
+        _alerts_mem_at = 0.0
+        logger.info(
+            "Ukraine Alarm seeded from repo snapshot: %s region(s)", len(normalized)
+        )
+        return len(normalized)
+    except Exception as e:
+        logger.warning("seed ukraine alarm from repo failed: %s", e)
+        return 0
+
+
 def hydrate_alerts_cache_from_db() -> int:
     """Підвантажити знімок з БД у памʼять (startup fallback)."""
     global _alerts_mem, _alerts_mem_at
@@ -226,19 +297,153 @@ def hydrate_alerts_cache_from_db() -> int:
     return len(rows)
 
 
+def _region_feed_state(region: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not region or not isinstance(region, dict):
+        return None
+    active = region.get("activeAlerts") or []
+    if not active:
+        return None
+    types = sorted(
+        {
+            str(a.get("type") or "UNKNOWN")
+            for a in active
+            if isinstance(a, dict)
+        }
+    )
+    return {
+        "region_id": str(region.get("regionId") or ""),
+        "region_name": region.get("regionName") or str(region.get("regionId") or ""),
+        "region_type": region.get("regionType") or "Null",
+        "danger": region_danger_level(active) or "red",
+        "types": types,
+    }
+
+
+def record_alert_transitions(
+    before: list | None,
+    after: list | None,
+    *,
+    source: str,
+) -> int:
+    """Порівнює знімки й пише start / level_change / end у стрічку подій."""
+    prev_map = {
+        str(r.get("regionId")): r
+        for r in (before or [])
+        if isinstance(r, dict) and r.get("regionId")
+    }
+    next_map = {
+        str(r.get("regionId")): r
+        for r in (after or [])
+        if isinstance(r, dict) and r.get("regionId")
+    }
+    n = 0
+    for rid, reg in next_map.items():
+        nxt = _region_feed_state(reg)
+        if not nxt:
+            continue
+        prv_reg = prev_map.get(rid)
+        prv = _region_feed_state(prv_reg)
+        try:
+            if not prv:
+                append_ukraine_alarm_event(
+                    event_type="start",
+                    region_id=rid,
+                    region_name=nxt["region_name"],
+                    region_type=nxt["region_type"],
+                    danger_level=nxt["danger"],
+                    prev_danger=None,
+                    alert_types=nxt["types"],
+                    source=source,
+                )
+                n += 1
+            elif prv["danger"] != nxt["danger"]:
+                append_ukraine_alarm_event(
+                    event_type="level_change",
+                    region_id=rid,
+                    region_name=nxt["region_name"],
+                    region_type=nxt["region_type"],
+                    danger_level=nxt["danger"],
+                    prev_danger=prv["danger"],
+                    alert_types=nxt["types"],
+                    source=source,
+                )
+                n += 1
+        except Exception as e:
+            logger.debug("alarm event append failed: %s", e)
+    for rid, reg in prev_map.items():
+        if rid in next_map:
+            continue
+        prv = _region_feed_state(reg)
+        if not prv:
+            continue
+        try:
+            append_ukraine_alarm_event(
+                event_type="end",
+                region_id=rid,
+                region_name=prv["region_name"],
+                region_type=prv["region_type"],
+                danger_level=None,
+                prev_danger=prv["danger"],
+                alert_types=prv["types"],
+                source=source,
+            )
+            n += 1
+        except Exception as e:
+            logger.debug("alarm event append failed: %s", e)
+    return n
+
+
+def ensure_feed_seed_from_snapshot() -> int:
+    """Якщо стрічка порожня — зафіксувати поточні активні регіони як start."""
+    try:
+        if list_ukraine_alarm_events(1):
+            return 0
+    except Exception:
+        return 0
+    n = 0
+    for reg in list_ukraine_alarm_regions():
+        st = _region_feed_state(reg)
+        if not st:
+            continue
+        try:
+            append_ukraine_alarm_event(
+                event_type="start",
+                region_id=st["region_id"],
+                region_name=st["region_name"],
+                region_type=st["region_type"],
+                danger_level=st["danger"],
+                prev_danger=None,
+                alert_types=st["types"],
+                source="seed",
+            )
+            n += 1
+        except Exception:
+            continue
+    return n
+
+
 async def bootstrap_ukraine_alarm_snapshot() -> int:
     """
     При старті бота: force GET /alerts → памʼять + SQLite (повна заміна знімка).
-    Якщо API недоступне — лишаємо hydrate з БД.
+    Якщо API недоступне — лишаємо hydrate/seed з БД/репо.
     """
     data = await get_ukraine_alerts(force=True)
     if data is not None:
+        export_ukraine_alarm_snapshot_to_repo(data)
+        try:
+            ensure_feed_seed_from_snapshot()
+        except Exception:
+            pass
         logger.info(
             "Ukraine Alarm snapshot bootstrapped from API: %s region(s)",
             len(data),
         )
         return len(data)
     cached = peek_cached_ukraine_alerts() or []
+    try:
+        ensure_feed_seed_from_snapshot()
+    except Exception:
+        pass
     logger.warning(
         "Ukraine Alarm bootstrap API failed (%s) — using DB/cache: %s region(s)",
         get_alerts_last_error() or "unknown",
@@ -412,6 +617,7 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
 
     current = list(peek_cached_ukraine_alerts() or [])
     by_id = {str(r.get("regionId")): r for r in current if isinstance(r, dict)}
+    before_snap = list(by_id.values())
 
     for ev in events:
         rid = ev["regionId"]
@@ -434,8 +640,14 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
                 logger.warning("delete ukraine_alarm_region %s: %s", rid, e)
             _region_meta.pop(rid, None)
 
+    after_snap = list(by_id.values())
+    try:
+        record_alert_transitions(before_snap, after_snap, source="webhook")
+    except Exception as e:
+        logger.debug("webhook feed transitions failed: %s", e)
+
     # mem + disk; БД уже оновлена інкрементально
-    _set_alerts_mem(list(by_id.values()), persist=True, source="webhook", full_replace=False)
+    _set_alerts_mem(after_snap, persist=True, source="webhook", full_replace=False)
     return events
 
 
@@ -638,6 +850,11 @@ async def get_ukraine_alerts(*, force: bool = False) -> list | None:
                     norm = normalize_alert_region(item) if isinstance(item, dict) else None
                     if norm and norm.get("activeAlerts"):
                         normalized.append(norm)
+                before = list(_alerts_mem) if _alerts_mem else list_ukraine_alarm_regions()
+                try:
+                    record_alert_transitions(before, normalized, source="api")
+                except Exception as e:
+                    logger.debug("api feed transitions failed: %s", e)
                 _set_alerts_mem(normalized, persist=True, source="api", full_replace=True)
                 _alerts_next_fetch_at = time.monotonic()
                 return normalized

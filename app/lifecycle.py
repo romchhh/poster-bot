@@ -78,6 +78,7 @@ async def on_startup(*_args) -> None:
         bootstrap_ukraine_alarm_snapshot,
         hydrate_alerts_cache_from_db,
         process_alert_changes,
+        seed_ukraine_alarm_from_repo,
     )
     from utils.alerts_webhook import (
         alerts_webhook_url,
@@ -98,6 +99,9 @@ async def on_startup(*_args) -> None:
     except Exception:
         logger.exception("Approve-chat cleanup failed")
     try:
+        seeded = seed_ukraine_alarm_from_repo()
+        if seeded:
+            logger.info("Ukraine Alarm seeded from git snapshot: %s region(s)", seeded)
         n = hydrate_alerts_cache_from_db()
         logger.info("Ukraine Alarm snapshot hydrated from DB: %s region(s)", n)
     except Exception:

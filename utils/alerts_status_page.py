@@ -11,9 +11,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from content.alert_regions import REGION_ID_TO_OBLAST, region_names
-from database_functions.alerts_db import get_ukraine_alarm_meta
+from database_functions.alerts_db import get_ukraine_alarm_meta, list_ukraine_alarm_events
 from utils.alerts_service import (
     ALERT_TYPE_UA,
+    DANGER_LEVEL_UA,
     REGION_TYPE_UA,
     aggregate_alerts_by_oblast,
     list_active_regions,
@@ -154,6 +155,10 @@ async def load_alerts_snapshot() -> dict[str, Any]:
     if updated:
         view["db_updated_at"] = updated
         view["db_source"] = source
+    try:
+        view["events"] = list_ukraine_alarm_events(40)
+    except Exception:
+        view["events"] = []
     return view
 
 
@@ -255,6 +260,7 @@ def snapshot_to_live_payload(view: dict[str, Any]) -> dict[str, Any]:
             {"key": r["key"], "title": r["title"]} for r in (view.get("oblasts_off") or [])
         ],
         "regions_on": regions,
+        "events": view.get("events") or [],
     }
 
 
@@ -362,6 +368,47 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     quiet = "".join(
         f"<li><span>{e(r['title'])}</span><span class='ok'>тихо</span></li>"
         for r in view.get("oblasts_off") or []
+    )
+
+    def _event_title(ev: dict) -> str:
+        et = ev.get("event_type")
+        danger = ev.get("danger_level") or ev.get("prev_danger")
+        d_ua = DANGER_LEVEL_UA.get(str(danger or "").lower(), danger or "")
+        if et == "start":
+            return f"Тривога · {d_ua}".strip(" ·")
+        if et == "level_change":
+            prev = DANGER_LEVEL_UA.get(str(ev.get("prev_danger") or "").lower(), ev.get("prev_danger") or "")
+            return f"Зміна рівня · {prev} → {d_ua}"
+        if et == "end":
+            return f"Відбій · була {d_ua}".strip()
+        return str(et or "подія")
+
+    event_items = []
+    for ev in view.get("events") or []:
+        et = ev.get("event_type") or ""
+        cls = {
+            "start": "ev-start",
+            "level_change": "ev-level",
+            "end": "ev-end",
+        }.get(et, "ev-other")
+        danger = ev.get("danger_level") or ev.get("prev_danger") or ""
+        types = ", ".join(_type_label(t) for t in (ev.get("alert_types") or []))
+        event_items.append(
+            f"<article class='event {cls}' data-id='{e(str(ev.get('id') or ''))}'>"
+            f"<div class='event-when mono'>{e(str(ev.get('created_at') or '—'))}</div>"
+            f"<div class='event-body'>"
+            f"<div class='event-title'>{e(_event_title(ev))}</div>"
+            f"<div class='event-name'>{e(ev.get('region_name') or ev.get('region_id') or '')}</div>"
+            f"<div class='muted tiny'>"
+            f"{e(REGION_TYPE_UA.get(str(ev.get('region_type') or ''), ev.get('region_type') or ''))}"
+            f"{(' · ' + e(types)) if types else ''}"
+            f"{(' · ' + e(str(danger))) if danger else ''}"
+            f"</div></div></article>"
+        )
+    events_html = (
+        "".join(event_items)
+        if event_items
+        else "<p class='empty'>Поки немає подій у стрічці — зʼявляться після webhook/оновлення API.</p>"
     )
 
     map_html = _build_ukraine_map_html(view.get("oblasts_on") or [])
@@ -628,6 +675,41 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     .mono {{ font-variant-numeric: tabular-nums; }}
     .empty {{ color: var(--muted); border: 1px dashed var(--line); padding: 18px; }}
     .n.yellow {{ color: var(--yellow); }}
+    .feed-block {{
+      border: 1px solid var(--line);
+      background: var(--panel);
+      padding: 14px;
+      margin-bottom: 18px;
+    }}
+    .feed-block h2 {{
+      font-family: "Archivo Black", sans-serif;
+      font-size: 1rem;
+      text-transform: uppercase;
+      margin: 0 0 12px;
+      letter-spacing: -0.02em;
+    }}
+    .feed-list {{
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 420px;
+      overflow: auto;
+    }}
+    .event {{
+      display: grid;
+      grid-template-columns: 140px 1fr;
+      gap: 10px;
+      border: 1px solid var(--line);
+      background: #0e1210;
+      padding: 10px 12px;
+      border-left: 3px solid var(--line);
+    }}
+    .event.ev-start {{ border-left-color: var(--red); }}
+    .event.ev-level {{ border-left-color: var(--yellow); }}
+    .event.ev-end {{ border-left-color: var(--ok); }}
+    .event-when {{ color: var(--muted); font-size: 11px; }}
+    .event-title {{ font-weight: 600; margin-bottom: 2px; }}
+    .event-name {{ font-size: 13px; }}
     .live-dot {{
       display: inline-block;
       width: 7px;
@@ -682,6 +764,11 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
         <span><i class="lg-yellow"></i>жовта</span>
         <span><i class="lg-red"></i>червона</span>
       </div>
+    </section>
+
+    <section class="feed-block">
+      <h2>Стрічка подій</h2>
+      <div class="feed-list" id="events-root">{events_html}</div>
     </section>
 
     <section class="regions-block">
@@ -842,12 +929,54 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       }}).join("");
     }}
 
+    function eventTitle(ev) {{
+      const et = ev.event_type;
+      const danger = ev.danger_level || ev.prev_danger || "";
+      const dUa = dangerLabel(danger);
+      if (et === "start") return "Тривога · " + dUa;
+      if (et === "level_change") {{
+        return "Зміна рівня · " + dangerLabel(ev.prev_danger) + " → " + dUa;
+      }}
+      if (et === "end") return "Відбій · була " + dangerLabel(ev.prev_danger);
+      return et || "подія";
+    }}
+
+    function renderEvents(events) {{
+      const root = document.getElementById("events-root");
+      if (!root) return;
+      if (!events || !events.length) {{
+        root.innerHTML = "<p class='empty'>Поки немає подій у стрічці — зʼявляться після webhook/оновлення API.</p>";
+        return;
+      }}
+      root.innerHTML = events.map(function (ev) {{
+        const et = ev.event_type || "";
+        const cls = et === "start" ? "ev-start" : et === "level_change" ? "ev-level" : et === "end" ? "ev-end" : "ev-other";
+        const danger = ev.danger_level || ev.prev_danger || "";
+        const types = (ev.alert_types || []).map(typeLabel).join(", ");
+        const rtype = REGION_TYPE_UA[ev.region_type] || ev.region_type || "";
+        return (
+          "<article class='event " + cls + "' data-id='" + esc(ev.id) + "'>" +
+            "<div class='event-when mono'>" + esc(ev.created_at || "—") + "</div>" +
+            "<div class='event-body'>" +
+              "<div class='event-title'>" + esc(eventTitle(ev)) + "</div>" +
+              "<div class='event-name'>" + esc(ev.region_name || ev.region_id || "") + "</div>" +
+              "<div class='muted tiny'>" + esc(rtype) +
+                (types ? " · " + esc(types) : "") +
+                (danger ? " · " + esc(danger) : "") +
+              "</div>" +
+            "</div>" +
+          "</article>"
+        );
+      }}).join("");
+    }}
+
     function applyView(data) {{
       const sig = JSON.stringify({{
         y: data.yellow_regions, r: data.red_regions, a: data.active_regions,
         u: data.db_updated_at || data.generated_at,
         o: (data.oblasts_on || []).map(function (x) {{ return x.key + ":" + x.danger; }}),
-        n: (data.regions_on || []).map(function (x) {{ return x.id + ":" + x.danger; }})
+        n: (data.regions_on || []).map(function (x) {{ return x.id + ":" + x.danger; }}),
+        e: (data.events || []).map(function (x) {{ return x.id + ":" + x.event_type; }})
       }});
       const banner = document.getElementById("err-banner");
       if (banner) {{
@@ -874,6 +1003,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       if (sig === lastSig) return;
       lastSig = sig;
       applyMap(data.oblasts_on || []);
+      renderEvents(data.events || []);
       renderRegions(data.regions_on || []);
       renderQuiet(data.oblasts_off || []);
     }}
