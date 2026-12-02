@@ -622,6 +622,13 @@ def _parse_trailing_channel_id(callback_data: str, prefix: str) -> int | None:
         return None
 
 
+def _channel_folder_id_from_row(channel_info: tuple) -> int | None:
+    if not channel_info or len(channel_info) < 12:
+        return None
+    fid = channel_info[11]
+    return int(fid) if fid is not None else None
+
+
 async def _show_channel_settings_screen(
     message: types.Message, user_id: int, channel_id: int
 ) -> bool:
