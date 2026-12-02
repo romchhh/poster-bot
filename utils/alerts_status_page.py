@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -19,6 +22,96 @@ from utils.alerts_service import (
     get_ukraine_alerts,
     peek_cached_ukraine_alerts,
 )
+
+# id у static/ukraine_oblasts.svg (@svg-maps/ukraine) → наші ключі
+_SVG_ID_TO_KEY: dict[str, str] = {
+    "cherkasy": "cherkasy",
+    "chernihiv": "chernihiv",
+    "chernivtsi": "chernivtsi",
+    "crimea": "crimea",
+    "dnipropetrovsk": "dnipropetrovsk",
+    "donetsk": "donetsk",
+    "ivano-frankivsk": "ivano-frankivsk",
+    "kharkiv": "kharkiv",
+    "kherson": "kherson",
+    "khmelnytskyi": "khmelnytskyi",
+    "kirovohrad": "kirovohrad",
+    "kyiv": "kyiv_oblast",
+    "kyiv-city": "kyiv_city",
+    "luhansk": "luhansk",
+    "lviv": "lviv",
+    "mykolaiv": "mykolaiv",
+    "odessa": "odesa",
+    "poltava": "poltava",
+    "rivne": "rivne",
+    "sumy": "sumy",
+    "ternopil": "ternopil",
+    "vinnytsia": "vinnytsia",
+    "volyn": "volyn",
+    "zakarpattia": "zakarpattia",
+    "zaporizhia": "zaporizhzhia",
+    "zhytomyr": "zhytomyr",
+}
+
+
+@lru_cache(maxsize=1)
+def _load_ukraine_svg() -> str:
+    path = Path(__file__).resolve().parent.parent / "static" / "ukraine_oblasts.svg"
+    return path.read_text(encoding="utf-8")
+
+
+def _alert_css_class(types: list[str]) -> str:
+    tset = {str(t).upper() for t in types}
+    if "AIR" in tset:
+        return "alert-air"
+    if "ARTILLERY" in tset or "URBAN_FIGHTS" in tset:
+        return "alert-artillery"
+    if "CHEMICAL" in tset or "NUCLEAR" in tset:
+        return "alert-hazard"
+    if tset:
+        return "alert"
+    return "quiet"
+
+
+def _build_ukraine_map_html(oblasts_on: list[dict[str, Any]]) -> str:
+    """Міні-карта областей з підсвіткою тривог (як map.ukrainealarm.com)."""
+    try:
+        svg = _load_ukraine_svg()
+    except Exception:
+        return '<p class="muted">Карта недоступна</p>'
+
+    on_by_key = {r["key"]: r for r in oblasts_on}
+
+    def _patch(match: re.Match[str]) -> str:
+        body = match.group(1)
+        svg_id = match.group(2)
+        key = _SVG_ID_TO_KEY.get(svg_id)
+        row = on_by_key.get(key) if key else None
+        css = _alert_css_class(row["types"] if row else [])
+        title = region_names.get(key or "", svg_id)
+        if row:
+            types_ua = ", ".join(_type_label(t) for t in row["types"]) or "тривога"
+            title = f"{title} — {types_ua}"
+        else:
+            title = f"{title} — тихо"
+        # aria-label → українською + title для hover
+        body = re.sub(
+            r'aria-label="[^"]*"',
+            f'aria-label="{html.escape(title, quote=True)}"',
+            body,
+        )
+        return (
+            f'<path class="oblast {css}"{body}id="{svg_id}">'
+            f"<title>{html.escape(title)}</title></path>"
+        )
+
+    # <path class="oblast" ... id="x" />  → з class за станом
+    colored = re.sub(
+        r'<path class="oblast"([\s\S]*?)id="([^"]+)"\s*/>',
+        _patch,
+        svg,
+    )
+    return f'<div class="map-frame" role="img" aria-label="Карта тривог України">{colored}</div>'
 
 
 def _kyiv_now() -> datetime:
@@ -231,6 +324,8 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
         else "<p class='empty'>Зараз активних тривог по областях немає.</p>"
     )
 
+    map_html = _build_ukraine_map_html(view["oblasts_on"])
+
     return f"""<!DOCTYPE html>
 <html lang="uk">
 <head>
@@ -306,6 +401,73 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     }}
     .stat .n.hot {{ color: var(--accent); }}
     .stat .l {{ color: var(--muted); margin-top: 6px; text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; }}
+    .map-block {{
+      border: 1px solid var(--line);
+      background: var(--panel);
+      padding: 14px 12px 10px;
+      margin-bottom: 22px;
+    }}
+    .map-block h2 {{
+      font-family: "Archivo Black", sans-serif;
+      font-size: 1rem;
+      text-transform: uppercase;
+      letter-spacing: -0.02em;
+      margin: 0 0 10px;
+    }}
+    .map-frame {{
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+    }}
+    .map-frame svg {{
+      width: 100%;
+      height: auto;
+      display: block;
+      background:
+        radial-gradient(ellipse at 50% 40%, #152018 0%, #0c100e 70%);
+      border-radius: 2px;
+    }}
+    .oblast {{
+      stroke: #0b0d0c;
+      stroke-width: 1.1;
+      transition: fill 0.25s ease;
+      cursor: default;
+    }}
+    .oblast.quiet {{ fill: #1b3d28; }}
+    .oblast.alert {{ fill: #b33a2e; }}
+    .oblast.alert-air {{
+      fill: #e23b2f;
+      animation: alertPulse 1.55s ease-in-out infinite;
+    }}
+    .oblast.alert-artillery {{ fill: #d47a17; }}
+    .oblast.alert-hazard {{ fill: #d4c017; }}
+    .oblast:hover {{ filter: brightness(1.18); stroke: #e8efe6; stroke-width: 1.4; }}
+    @keyframes alertPulse {{
+      0%, 100% {{ fill: #e23b2f; }}
+      50% {{ fill: #ff6b5a; }}
+    }}
+    .map-legend {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }}
+    .map-legend i {{
+      display: inline-block;
+      width: 11px;
+      height: 11px;
+      margin-right: 6px;
+      vertical-align: -1px;
+      border: 1px solid var(--line);
+    }}
+    .map-legend .lg-quiet {{ background: #1b3d28; }}
+    .map-legend .lg-air {{ background: #e23b2f; }}
+    .map-legend .lg-art {{ background: #d47a17; }}
+    .map-legend .lg-other {{ background: #b33a2e; }}
     .banner {{
       border: 1px solid var(--warn);
       color: #f3e2a8;
@@ -423,6 +585,17 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       <div class="stat"><div class="n">{view['total_api_regions']}</div><div class="l">Активних зон в API</div></div>
     </div>
 
+    <section class="map-block">
+      <h2>Карта тривог</h2>
+      {map_html}
+      <div class="map-legend">
+        <span><i class="lg-quiet"></i>тихо</span>
+        <span><i class="lg-air"></i>повітряна</span>
+        <span><i class="lg-art"></i>артилерія / бої</span>
+        <span><i class="lg-other"></i>інша тривога</span>
+      </div>
+    </section>
+
     <section>
       {active_block}
     </section>
@@ -435,7 +608,8 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     </section>
 
     <footer>
-      Джерело: api.ukrainealarm.com · SkyPost webhook status page · не є офіційним каналом ДСНС
+      Джерело: api.ukrainealarm.com · карта областей: @svg-maps/ukraine (CC BY 4.0) ·
+      SkyPost status page · не є офіційним каналом ДСНС
     </footer>
   </div>
 </body>
