@@ -100,23 +100,30 @@ def extract_alert_levels(alert: dict[str, Any]) -> set[str]:
 
 def region_danger_level(active_alerts: list | None) -> str | None:
     """
-    Максимальний рівень небезпеки по регіону.
-    yellow < red. Без activeAlertLevels (AIR/інше) → red.
+    Рівень повітряної тривоги (як map.ukrainealarm.com / HA):
+    activeAlertLevels враховуються лише для type=AIR.
+    yellow < red. AIR без level → red. Інші типи (артилерія тощо) → red,
+    але не перекривають жовтий AIR того ж регіону.
     """
     if not active_alerts:
         return None
-    levels: set[str] = set()
-    has_any = False
+    air_levels: set[str] = set()
+    has_air = False
+    has_other = False
     for a in active_alerts:
         if not isinstance(a, dict):
             continue
-        has_any = True
-        levels |= extract_alert_levels(a)
-    if "red" in levels:
+        t = str(a.get("type") or "").upper()
+        if t == "AIR":
+            has_air = True
+            air_levels |= extract_alert_levels(a)
+        elif t:
+            has_other = True
+    if "red" in air_levels:
         return "red"
-    if "yellow" in levels:
+    if "yellow" in air_levels:
         return "yellow"
-    if has_any:
+    if has_air or has_other:
         return "red"
     return None
 
@@ -330,6 +337,37 @@ def _remember_region_meta(region: dict[str, Any]) -> None:
     }
 
 
+def _merge_alert_levels(
+    previous: dict[str, Any], incoming: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Якщо новий webhook не містить activeAlertLevels, лишаємо рівні з попереднього
+    знімка для того ж type (щоб жовті не зникали після урізаного payload).
+    """
+    prev_by_type: dict[str, list] = {}
+    for a in previous.get("activeAlerts") or []:
+        if not isinstance(a, dict):
+            continue
+        t = str(a.get("type") or "UNKNOWN").upper()
+        levels = a.get("activeAlertLevels") or []
+        if levels:
+            prev_by_type[t] = levels
+
+    merged_alerts: list[dict[str, Any]] = []
+    for a in incoming.get("activeAlerts") or []:
+        if not isinstance(a, dict):
+            continue
+        item = dict(a)
+        t = str(item.get("type") or "UNKNOWN").upper()
+        if not (item.get("activeAlertLevels") or []) and t in prev_by_type:
+            item["activeAlertLevels"] = list(prev_by_type[t])
+        merged_alerts.append(item)
+
+    out = dict(incoming)
+    out["activeAlerts"] = merged_alerts
+    return out
+
+
 def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
     """
     Застосовує webhook AlertRegionModel (один або список) до in-memory кешу.
@@ -355,8 +393,12 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
 
     for ev in events:
         rid = ev["regionId"]
-        _remember_region_meta(ev)
         if ev.get("activeAlerts"):
+            # Webhook інколи без activeAlertLevels — не затираємо відомі рівні
+            prev = by_id.get(rid)
+            if prev:
+                ev = _merge_alert_levels(prev, ev)
+            _remember_region_meta(ev)
             by_id[rid] = ev
             try:
                 upsert_ukraine_alarm_region(ev)
@@ -368,6 +410,7 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
                 delete_ukraine_alarm_region(rid)
             except Exception as e:
                 logger.warning("delete ukraine_alarm_region %s: %s", rid, e)
+            _region_meta.pop(rid, None)
 
     # mem + disk; БД уже оновлена інкрементально
     _set_alerts_mem(list(by_id.values()), persist=True, source="webhook", full_replace=False)
@@ -427,10 +470,11 @@ def list_active_regions(alerts: list | None) -> list[dict[str, Any]]:
             }
         )
         danger = region_danger_level(active) or "red"
-        levels: set[str] = set()
+        # Рівні повітряної — окремо (як на map.ukrainealarm.com)
+        air_levels: set[str] = set()
         for a in active:
-            if isinstance(a, dict):
-                levels |= extract_alert_levels(a)
+            if isinstance(a, dict) and str(a.get("type") or "").upper() == "AIR":
+                air_levels |= extract_alert_levels(a)
         oblast_key = resolve_oblast_key(rid)
         rows.append(
             {
@@ -439,14 +483,20 @@ def list_active_regions(alerts: list | None) -> list[dict[str, Any]]:
                 "region_type": region.get("regionType") or "Null",
                 "types": types,
                 "danger": danger,
-                "levels": sorted(levels),
+                "levels": sorted(air_levels),
                 "oblast_key": oblast_key,
                 "oblast_name": region_names.get(oblast_key, oblast_key or "") if oblast_key else "",
                 "last_update": region.get("lastUpdate"),
                 "alerts": active,
             }
         )
-    rows.sort(key=lambda r: (0 if r["danger"] == "red" else 1, r.get("name") or ""))
+    rows.sort(
+        key=lambda r: (
+            0 if r["danger"] == "red" else 1,
+            r.get("oblast_name") or "",
+            r.get("name") or "",
+        )
+    )
     return rows
 
 

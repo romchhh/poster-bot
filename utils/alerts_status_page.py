@@ -219,47 +219,75 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     db_src = view.get("db_source") or ("db" if view.get("cached") else "live")
     cache_note = f"БД · {db_src}"
 
-    region_rows = []
+    # Картки регіонів як на map.ukrainealarm.com: громада/район + рівень AIR
+    by_oblast: dict[str, list[dict]] = {}
     for row in view.get("regions_on") or []:
-        danger = row.get("danger") or "red"
-        rtype = REGION_TYPE_UA.get(str(row.get("region_type") or ""), row.get("region_type") or "")
-        types_html = "".join(
-            f'<span class="tag tag-{e(str(t).lower())}">{e(_type_label(t))}</span>'
-            for t in (row.get("types") or [])
-        ) or '<span class="tag">—</span>'
-        levels = row.get("levels") or []
-        level_html = (
-            "".join(
-                f'<span class="tag tag-level-{e(str(lv).lower())}">{e(str(lv))}</span>'
-                for lv in levels
+        key = row.get("oblast_name") or "Інше"
+        by_oblast.setdefault(key, []).append(row)
+
+    region_sections: list[str] = []
+    for oblast_title in sorted(by_oblast.keys()):
+        cards = []
+        for row in by_oblast[oblast_title]:
+            danger = row.get("danger") or "red"
+            rtype = REGION_TYPE_UA.get(
+                str(row.get("region_type") or ""), row.get("region_type") or ""
             )
-            if levels
-            else f'<span class="tag tag-level-{e(danger)}">{e(_danger_label(danger))}</span>'
-        )
-        oblast_bit = e(row.get("oblast_name") or "—")
-        region_rows.append(
-            "<tr class='row-"
-            + e(danger)
-            + "'>"
-            f"<td><span class='pill pill-{e(danger)}'>{e(_danger_label(danger))}</span></td>"
-            f"<td><b>{e(row.get('name') or row.get('id') or '')}</b>"
-            f"<div class='muted tiny'>{e(str(rtype))}</div></td>"
-            f"<td>{oblast_bit}</td>"
-            f"<td>{types_html}</td>"
-            f"<td>{level_html}</td>"
-            f"<td class='mono muted'>{_fmt_iso(row.get('last_update'))}</td>"
-            f"<td class='mono muted'>{e(str(row.get('id') or ''))}</td>"
-            "</tr>"
+            air_label = (
+                "Повітряна тривога (червоний рівень)"
+                if danger == "red" and "AIR" in (row.get("types") or [])
+                else (
+                    "Повітряна тривога (жовтий рівень)"
+                    if danger == "yellow"
+                    else "Повітряна тривога"
+                    if "AIR" in (row.get("types") or [])
+                    else ""
+                )
+            )
+            other_types = [
+                _type_label(t)
+                for t in (row.get("types") or [])
+                if str(t).upper() != "AIR"
+            ]
+            extras = ""
+            if other_types:
+                extras = (
+                    "<div class='region-extra'>"
+                    + "".join(f"<span class='tag'>{e(t)}</span>" for t in other_types)
+                    + "</div>"
+                )
+            level_line = (
+                f"<div class='region-level'>{e(air_label)}</div>" if air_label else ""
+            )
+            if not air_label and other_types:
+                level_line = (
+                    f"<div class='region-level'>{e(', '.join(other_types))}</div>"
+                )
+            cards.append(
+                f"""
+                <article class="region-card danger-{e(danger)}">
+                  <div class="region-badge badge-{e(danger)}">{e(_danger_label(danger))}</div>
+                  <div class="region-body">
+                    <h3>{e(row.get('name') or row.get('id') or '')}</h3>
+                    <div class="region-meta">{e(str(rtype))}
+                      · {e(oblast_title)}</div>
+                    {level_line}
+                    {extras}
+                    <div class="region-time mono muted">{_fmt_iso(row.get('last_update'))}</div>
+                  </div>
+                </article>
+                """
+            )
+        region_sections.append(
+            f"<div class='oblast-group'>"
+            f"<h3 class='oblast-title'>{e(oblast_title)}"
+            f" <span class='muted'>({len(cards)})</span></h3>"
+            f"<div class='region-grid'>{''.join(cards)}</div></div>"
         )
 
     regions_table = (
-        "<table class='subs regions'><thead><tr>"
-        "<th>Рівень</th><th>Регіон</th><th>Область</th><th>Тип</th>"
-        "<th>Alert level</th><th>Оновлення</th><th>ID</th>"
-        "</tr></thead><tbody>"
-        + "".join(region_rows)
-        + "</tbody></table>"
-        if region_rows
+        "".join(region_sections)
+        if region_sections
         else "<p class='empty'>Зараз активних тривог по регіонах немає.</p>"
     )
 
@@ -431,13 +459,65 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       padding: 14px;
       margin-bottom: 18px;
     }}
-    .regions-block h2 {{
+    .regions-block > h2 {{
       font-family: "Archivo Black", sans-serif;
       font-size: 1rem;
       text-transform: uppercase;
-      margin: 0 0 12px;
+      margin: 0 0 14px;
       letter-spacing: -0.02em;
     }}
+    .oblast-group {{ margin-bottom: 18px; }}
+    .oblast-title {{
+      font-family: "Archivo Black", sans-serif;
+      font-size: 0.95rem;
+      text-transform: uppercase;
+      letter-spacing: -0.02em;
+      margin: 0 0 10px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--line);
+    }}
+    .region-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 10px;
+    }}
+    .region-card {{
+      display: flex;
+      gap: 10px;
+      border: 1px solid var(--line);
+      background: #0e1210;
+      padding: 12px;
+      min-height: 96px;
+    }}
+    .region-card.danger-red {{ border-left: 3px solid var(--red); }}
+    .region-card.danger-yellow {{ border-left: 3px solid var(--yellow); }}
+    .region-badge {{
+      flex: 0 0 auto;
+      align-self: flex-start;
+      padding: 4px 8px;
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 1px solid var(--line);
+    }}
+    .badge-red {{ border-color: var(--red); color: #ffb4ae; background: #2a1210; }}
+    .badge-yellow {{ border-color: var(--yellow); color: #ffe08a; background: #2a220c; }}
+    .region-body h3 {{
+      margin: 0 0 4px;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.25;
+    }}
+    .region-meta {{ color: var(--muted); font-size: 11px; margin-bottom: 6px; }}
+    .region-level {{
+      font-size: 12px;
+      margin-bottom: 4px;
+      letter-spacing: 0.02em;
+    }}
+    .danger-red .region-level {{ color: #ffb4ae; }}
+    .danger-yellow .region-level {{ color: #ffe08a; }}
+    .region-extra {{ margin: 4px 0; }}
+    .region-time {{ font-size: 10px; margin-top: 6px; }}
     .tag {{
       display: inline-block;
       border: 1px solid var(--line);
@@ -447,43 +527,6 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       letter-spacing: 0.06em;
       text-transform: uppercase;
     }}
-    .tag-air {{ border-color: var(--air); color: #ffb4ae; }}
-    .tag-artillery {{ border-color: var(--artillery); color: #ffd0a0; }}
-    .tag-urban_fights {{ border-color: var(--urban_fights); color: #efc0f7; }}
-    .tag-chemical {{ border-color: var(--chemical); color: #aee7ff; }}
-    .tag-nuclear {{ border-color: var(--nuclear); color: #fff3a3; }}
-    .tag-level-yellow {{ border-color: var(--yellow); color: #ffe08a; }}
-    .tag-level-red {{ border-color: var(--red); color: #ffb4ae; }}
-    .pill {{
-      display: inline-block;
-      padding: 3px 8px;
-      font-size: 10px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      border: 1px solid var(--line);
-    }}
-    .pill-yellow {{ border-color: var(--yellow); color: #ffe08a; background: #2a220c; }}
-    .pill-red {{ border-color: var(--red); color: #ffb4ae; background: #2a1210; }}
-    table.subs {{
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 12px;
-    }}
-    table.subs th, table.subs td {{
-      border-top: 1px solid var(--line);
-      padding: 7px 6px;
-      text-align: left;
-      vertical-align: top;
-    }}
-    table.subs th {{
-      color: var(--muted);
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      font-size: 10px;
-    }}
-    tr.row-red td:first-child {{ box-shadow: inset 3px 0 0 var(--red); }}
-    tr.row-yellow td:first-child {{ box-shadow: inset 3px 0 0 var(--yellow); }}
     .quiet {{
       border: 1px solid var(--line);
       background: var(--panel);
@@ -526,8 +569,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     }}
     @media (max-width: 720px) {{
       .stats {{ grid-template-columns: 1fr 1fr; }}
-      table.regions th:nth-child(7), table.regions td:nth-child(7),
-      table.regions th:nth-child(3), table.regions td:nth-child(3) {{ display: none; }}
+      .region-grid {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>
@@ -554,7 +596,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     </section>
 
     <section class="regions-block">
-      <h2>Активні регіони</h2>
+      <h2>Тривоги по регіонах</h2>
       {regions_table}
     </section>
 
