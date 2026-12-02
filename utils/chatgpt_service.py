@@ -31,6 +31,12 @@ from database_functions.chatgpt_db import (
     list_messages,
     touch_session,
 )
+from utils.chatgpt_tools import (
+    MAX_TOOL_ROUNDS,
+    OPENAI_TOOLS,
+    execute_tool,
+    tools_system_addon,
+)
 from utils.copy_utils.ai import get_async_openai
 
 logger = logging.getLogger(__name__)
@@ -48,7 +54,9 @@ SKYPOST_SYSTEM = """Ти — AI-асистент SkyPost: newsroom-помічн�
 - Не вигадуй фактів, цифр, цитат і посилань.
 - HTML у відповіді не використовуй, якщо явно не попросили.
 - Якщо просять кілька варіантів — нумеруй коротко або давай по одному на рядок.
-- Тон: професійний редактор новин, коротко і по суті."""
+- Тон: професійний редактор новин, коротко і по суті.
+- Ти маєш доступ до акаунта цього користувача через tools (канали, папки, розклад, довідка).
+  Ніколи не кажи, що «немає доступу до облікового запису» — спочатку виклич tool."""
 
 SCENARIOS: dict[str, dict[str, str]] = {
     "rewrite": {
@@ -161,23 +169,31 @@ def clean_model_text(raw: str) -> str:
     return text
 
 
-async def _chat_completion(messages: list[dict[str, str]]) -> str:
+async def _chat_completion_message(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+) -> Any:
     client = get_async_openai()
     last_exc: Exception | None = None
     for attempt in range(OPENAI_RETRIES):
         try:
-            resp = await client.chat.completions.create(
-                model=DEFAULT_OPENAI_MODEL,
-                messages=messages,
-                max_tokens=OPENAI_MAX_COMPLETION_TOKENS,
-                temperature=OPENAI_TEMPERATURE,
-                top_p=OPENAI_TOP_P,
-                frequency_penalty=OPENAI_FREQUENCY_PENALTY,
-                presence_penalty=OPENAI_PRESENCE_PENALTY,
-                seed=OPENAI_SEED,
-                timeout=OPENAI_TIMEOUT,
-            )
-            return clean_model_text(resp.choices[0].message.content or "")
+            kwargs: dict[str, Any] = {
+                "model": DEFAULT_OPENAI_MODEL,
+                "messages": messages,
+                "max_tokens": OPENAI_MAX_COMPLETION_TOKENS,
+                "temperature": OPENAI_TEMPERATURE,
+                "top_p": OPENAI_TOP_P,
+                "frequency_penalty": OPENAI_FREQUENCY_PENALTY,
+                "presence_penalty": OPENAI_PRESENCE_PENALTY,
+                "seed": OPENAI_SEED,
+                "timeout": OPENAI_TIMEOUT,
+            }
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto"
+            resp = await client.chat.completions.create(**kwargs)
+            return resp.choices[0].message
         except Exception as exc:
             last_exc = exc
             if attempt < OPENAI_RETRIES - 1:
@@ -188,13 +204,67 @@ async def _chat_completion(messages: list[dict[str, str]]) -> str:
     raise RuntimeError("OpenAI недоступний")
 
 
+async def _chat_completion(messages: list[dict[str, Any]]) -> str:
+    msg = await _chat_completion_message(messages)
+    return clean_model_text(msg.content or "")
+
+
+def _assistant_message_dict(msg: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "role": "assistant",
+        "content": msg.content or None,
+    }
+    tool_calls = getattr(msg, "tool_calls", None) or []
+    if tool_calls:
+        data["tool_calls"] = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {
+                    "name": tc.function.name,
+                    "arguments": tc.function.arguments or "{}",
+                },
+            }
+            for tc in tool_calls
+        ]
+    return data
+
+
+async def _chat_with_tools(
+    *,
+    user_id: int,
+    messages: list[dict[str, Any]],
+    enable_tools: bool = True,
+) -> str:
+    tools = OPENAI_TOOLS if enable_tools else None
+    api_messages = list(messages)
+    for _ in range(MAX_TOOL_ROUNDS if enable_tools else 1):
+        msg = await _chat_completion_message(api_messages, tools=tools)
+        tool_calls = getattr(msg, "tool_calls", None) or []
+        if not tool_calls:
+            return clean_model_text(msg.content or "")
+        api_messages.append(_assistant_message_dict(msg))
+        for tc in tool_calls:
+            result = execute_tool(user_id, tc.function.name, tc.function.arguments)
+            api_messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": result,
+                }
+            )
+    # Final pass without tools if the model kept calling them
+    msg = await _chat_completion_message(api_messages, tools=None)
+    return clean_model_text(msg.content or "")
+
+
 def _build_messages(
     *,
     system_prompt: str,
     history: list[dict],
     user_text: str,
-) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for m in history:
         role = m.get("role")
         content = (m.get("content") or "").strip()
@@ -215,19 +285,25 @@ async def start_chat_session(
     if not info.get("ai"):
         return None, "AI-асистент доступний на PRO, ULTRA і в беті."
 
-    system = SKYPOST_SYSTEM
+    system = SKYPOST_SYSTEM + tools_system_addon()
     mode = "chat"
     scen = None
     if scenario_key and scenario_key in SCENARIOS:
         scen = scenario_key
         mode = "scenario"
-        system = f"{SKYPOST_SYSTEM}\n\nРежим «{SCENARIOS[scenario_key]['title']}»:\n{SCENARIOS[scenario_key]['system']}"
+        system = (
+            f"{SKYPOST_SYSTEM}{tools_system_addon()}\n\n"
+            f"Режим «{SCENARIOS[scenario_key]['title']}»:\n{SCENARIOS[scenario_key]['system']}"
+        )
     elif prompt_id is not None:
         prompt = get_prompt(int(prompt_id), user_id)
         if not prompt:
             return None, "Промпт не знайдено."
         mode = "prompt"
-        system = f"{SKYPOST_SYSTEM}\n\nАктивний промпт «{prompt['title']}»:\n{prompt['body']}"
+        system = (
+            f"{SKYPOST_SYSTEM}{tools_system_addon()}\n\n"
+            f"Активний промпт «{prompt['title']}»:\n{prompt['body']}"
+        )
         bump_prompt_use(int(prompt_id))
         title = title or prompt["title"]
 
@@ -263,11 +339,13 @@ async def send_chat_turn(
         return None, token_err, meta
 
     history = list_messages(session_id, limit=CONTEXT_MESSAGE_LIMIT)
-    system = session.get("system_prompt") or SKYPOST_SYSTEM
+    system = session.get("system_prompt") or (SKYPOST_SYSTEM + tools_system_addon())
+    if "list_my_channels" not in system:
+        system = f"{system}{tools_system_addon()}"
     api_messages = _build_messages(system_prompt=system, history=history, user_text=text)
 
     try:
-        answer = await _chat_completion(api_messages)
+        answer = await _chat_with_tools(user_id=user_id, messages=api_messages, enable_tools=True)
     except Exception as exc:
         refund_tokens(user_id, "ai_text")
         return None, f"Не вдалося отримати відповідь: {exc}"[:180], meta
