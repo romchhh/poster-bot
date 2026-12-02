@@ -319,7 +319,11 @@ class Settings:
     yes_delete = "Так, видалити"
     datetime_btn = "Дата та час"
     autolinks = "Автопосилання"
-    air_raid_alerts = "Тривоги"
+    air_raid_alerts = "Повітряні тривоги"
+    folder_channels = "Канали папки"
+    folder_copy = "Копіювання та апрув"
+    folder_copy_settings = "Параметри копії папки"
+    folder_alerts = "Повітряні тривоги каналів"
 
 
 class Folder:

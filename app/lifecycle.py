@@ -88,6 +88,16 @@ async def on_startup(*_args) -> None:
     ensure_runtime_dirs()
     create_dbs()
     try:
+        from database_functions.copy_mirror_db import cleanup_all_copy_destination_channels
+
+        cleaned = cleanup_all_copy_destination_channels()
+        if cleaned:
+            logger.info(
+                "Detached %s approve chat(s) from SkyPost channel list", cleaned
+            )
+    except Exception:
+        logger.exception("Approve-chat cleanup failed")
+    try:
         n = hydrate_alerts_cache_from_db()
         logger.info("Ukraine Alarm snapshot hydrated from DB: %s region(s)", n)
     except Exception:

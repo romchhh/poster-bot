@@ -12,11 +12,13 @@ from keyboards.client_keyboards.settings_keyboards import (
     get_back_to_settings_keyboard,
     get_channel_settings_keyboard,
     get_channel_start_emoji_keyboard,
+    get_folder_alerts_pick_keyboard,
     get_settings_channels_grid_keyboard,
     get_settings_channels_intro_keyboard,
     get_settings_folder_panel_keyboard,
     get_settings_folders_manage_keyboard,
 )
+from database_functions.copy_mirror_db import filter_out_copy_destination_channels
 from database_functions.client_db import (
     get_user_language,
     resolve_registered_user_id_from_input,
@@ -152,9 +154,13 @@ async def _finalize_channel_editor_added(
 async def channels_settings(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     folders = get_user_folders(user_id)
-    channels_wo = get_channels_without_folder(user_id)
-    user_channels = get_all_channels(user_id)
-    if not user_channels:
+    channels_wo = filter_out_copy_destination_channels(
+        user_id, get_channels_without_folder(user_id)
+    )
+    user_channels = filter_out_copy_destination_channels(
+        user_id, get_all_channels(user_id)
+    )
+    if not user_channels and not folders:
         await callback.message.edit_text(
             text=f'{E.channel} <b>Канали та групи</b>\n\nПоки немає підключених каналів. Додайте канал через головне меню.',
             parse_mode="HTML",
@@ -162,7 +168,12 @@ async def channels_settings(callback: types.CallbackQuery, state: FSMContext):
         )
         await callback.answer()
         return
-    header = f'{E.channel} <b>Канали та групи</b>\n\nПапки → усі чати всередині. Окремі канали без папки — нижче. Внизу — повний список двома колонками (канали · групи).'
+    header = (
+        f'{E.channel} <b>Канали та групи</b>\n\n'
+        "Папки → хаб налаштувань (копіювання, тривоги, автопідпис…). "
+        "Окремі канали без папки — нижче.\n"
+        "<i>Чати апруву копіювання тут не показуються.</i>"
+    )
     await callback.message.edit_text(
         text=header,
         parse_mode="HTML",
@@ -176,7 +187,10 @@ async def settings_open_folder_channels(
     callback: types.CallbackQuery, state: FSMContext
 ):
     folder_id = int(callback.data.split(":")[1])
-    channels = get_channels_by_folder(folder_id, only_active=True)
+    user_id = callback.from_user.id
+    channels = filter_out_copy_destination_channels(
+        user_id, get_channels_by_folder(folder_id, only_active=True)
+    )
     if not channels:
         await callback.answer("У цій папці ще немає каналів", show_alert=True)
         return
@@ -184,11 +198,45 @@ async def settings_open_folder_channels(
 
     finfo = get_folder_by_id(folder_id)
     folder_name = html.escape(finfo[1]) if finfo else ""
-    header = f'{E.folder} <b>Папка:</b> {folder_name}\n\nОберіть канал або групу:'
+    header = (
+        f'{E.folder} <b>Папка:</b> {folder_name}\n\n'
+        "Оберіть канал → автопідпис, ватермарки, <b>повітряні тривоги</b> тощо."
+    )
     await callback.message.edit_text(
         text=header,
         parse_mode="HTML",
-        reply_markup=get_settings_channels_grid_keyboard(channels, "settings_channels"),
+        reply_markup=get_settings_channels_grid_keyboard(
+            channels, f"settings_folder_panel:{folder_id}"
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("settings_folder_alerts:"))
+async def settings_folder_alerts(callback: types.CallbackQuery, state: FSMContext):
+    folder_id = int(callback.data.split(":")[1])
+    user_id = callback.from_user.id
+    channels = filter_out_copy_destination_channels(
+        user_id, get_channels_by_folder(folder_id, only_active=True)
+    )
+    channel_only = [
+        c for c in channels if (c[5] if len(c) > 5 and c[5] else "channel") == "channel"
+    ]
+    if not channel_only:
+        await callback.answer("У папці немає каналів для тривог", show_alert=True)
+        return
+    from database_functions.folders_db import get_folder_by_id
+
+    finfo = get_folder_by_id(folder_id)
+    folder_name = html.escape(finfo[1]) if finfo else ""
+    await callback.message.edit_text(
+        text=(
+            f"🚨 <b>Повітряні тривоги</b>\n"
+            f"Папка: <b>{folder_name}</b>\n\n"
+            "Оберіть канал — регіони, тексти жовтої/червоної тривоги та відбою."
+        ),
+        parse_mode="HTML",
+        reply_markup=get_folder_alerts_pick_keyboard(folder_id, channel_only),
     )
     await callback.answer()
 
@@ -196,11 +244,14 @@ async def settings_open_folder_channels(
 @router.callback_query(F.data == "settings_channels_flat")
 async def settings_channels_flat(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
-    channels = get_all_channels(user_id)
+    channels = filter_out_copy_destination_channels(user_id, get_all_channels(user_id))
     if not channels:
         await callback.answer("Немає каналів", show_alert=True)
         return
-    header = f'{E.channel} <b>Усі канали та групи</b>\n\nЗліва канали, справа групи.'
+    header = (
+        f'{E.channel} <b>Усі канали та групи</b>\n\n'
+        "Зліва канали, справа групи. Чати апруву приховані."
+    )
     await callback.message.edit_text(
         text=header,
         parse_mode="HTML",
@@ -233,7 +284,13 @@ async def settings_folder_panel(callback: types.CallbackQuery, state: FSMContext
         return
     name = html.escape(finfo[1])
     cnt = finfo[5] if len(finfo) > 5 else 0
-    text = f'{E.folder} <b>{name}</b>\n\nКаналів у папці: <b>{cnt}</b>'
+    text = (
+        f'{E.folder} <b>{name}</b>\n\n'
+        f"Каналів у папці: <b>{cnt}</b>\n\n"
+        "Звідси налаштовуйте <b>копіювання/апрув</b>, параметри копії папки "
+        "(звук, AI, чорний список слів) і <b>повітряні тривоги</b> по каналах. "
+        "Автопідпис, ватермарки й емодзі — у налаштуваннях кожного каналу."
+    )
     await callback.message.edit_text(
         text=text,
         parse_mode="HTML",

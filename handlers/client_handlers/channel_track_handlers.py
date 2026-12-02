@@ -127,6 +127,25 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
         print(f"❌ Помилка перевірки прав: {e}")
         return
 
+    from database_functions.copy_mirror_db import is_copy_destination_chat
+
+    # Чат апруву копіювання — не реєструємо як звичайний канал SkyPost
+    if chat.type in ("group", "supergroup") and is_copy_destination_chat(chat.id):
+        try:
+            await bot.send_message(
+                chat_id=user_who_added.id,
+                text=(
+                    "✅ Бот у чаті апруву.\n\n"
+                    "Ця група використовується лише для підтвердження копій "
+                    "і <b>не додається</b> як окремий канал у SkyPost.\n"
+                    "Керування — у розділі «Копіювання»."
+                ),
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        return
+
     permission_result = await check_bot_permissions(bot, chat.id)
 
     try:
@@ -247,6 +266,11 @@ async def handle_bot_permissions_changed(update: types.ChatMemberUpdated):
         user_role = "owner" if member.status == "creator" else "admin"
     except Exception as e:
         print(f"❌ Помилка перевірки прав: {e}")
+        return
+
+    from database_functions.copy_mirror_db import is_copy_destination_chat
+
+    if chat.type in ("group", "supergroup") and is_copy_destination_chat(chat.id):
         return
 
     permission_result = await check_bot_permissions(bot, chat.id)

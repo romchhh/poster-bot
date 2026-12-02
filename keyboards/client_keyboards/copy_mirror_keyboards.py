@@ -1,6 +1,7 @@
 from utils.ui_emoji import Icon
 from texts import Btn, Copy, Settings
 from aiogram.types import (
+    ChatAdministratorRights,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -112,16 +113,19 @@ def get_copy_manage_keyboard(
         ],
     ]
     if user_id is not None:
-        if scope_type == SCOPE_CHANNEL:
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text=Settings.channel_settings,
-                        callback_data=f"cpy_stg:{st}:{scope_id}:cpy",
-                        icon_custom_emoji_id=Icon.settings,
-                    )
-                ]
-            )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=(
+                        Settings.channel_settings
+                        if scope_type == SCOPE_CHANNEL
+                        else Settings.folder_copy_settings
+                    ),
+                    callback_data=f"cpy_stg:{st}:{scope_id}:cpy",
+                    icon_custom_emoji_id=Icon.settings,
+                )
+            ]
+        )
         for drow in list_copy_donors(int(user_id), scope_type, int(scope_id)):
             did, dtitle = drow[0], drow[1]
             active = bool(drow[3]) if len(drow) > 3 else True
@@ -150,7 +154,27 @@ def get_copy_manage_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _approve_chat_admin_rights() -> ChatAdministratorRights:
+    """Мінімальні права адміна: Telegram покаже лише групи, де ви і бот — адміни."""
+    return ChatAdministratorRights(
+        is_anonymous=False,
+        can_manage_chat=False,
+        can_delete_messages=False,
+        can_manage_video_chats=False,
+        can_restrict_members=False,
+        can_promote_members=False,
+        can_change_info=False,
+        can_invite_users=True,
+        can_post_stories=False,
+        can_edit_stories=False,
+        can_delete_stories=False,
+        can_send_welcome_messages=False,
+        can_pin_messages=False,
+    )
+
+
 def get_copy_destination_group_reply_keyboard() -> ReplyKeyboardMarkup:
+    rights = _approve_chat_admin_rights()
     return ReplyKeyboardMarkup(
         keyboard=[
             [
@@ -160,8 +184,9 @@ def get_copy_destination_group_reply_keyboard() -> ReplyKeyboardMarkup:
                     request_chat=KeyboardButtonRequestChat(
                         request_id=COPY_DESTINATION_GROUP_REQUEST_ID,
                         chat_is_channel=False,
-                        bot_administrator_rights=None,
-                        user_administrator_rights=None,
+                        bot_is_member=True,
+                        user_administrator_rights=rights,
+                        bot_administrator_rights=rights,
                     ),
                 ),
             ],
@@ -175,6 +200,17 @@ def get_copy_destination_group_reply_keyboard() -> ReplyKeyboardMarkup:
         resize_keyboard=True,
         one_time_keyboard=False,
     )
+
+
+COPY_APPROVE_RIGHTS_HTML = (
+    "📋 <b>Чат апруву — потрібні права</b>\n\n"
+    "1. Створіть або оберіть <b>групу</b> (не канал).\n"
+    "2. Додайте бота в групу як <b>адміністратора</b>.\n"
+    "3. Увімкніть боту право <b>надсилати повідомлення</b>.\n"
+    "4. Ви також маєте бути <b>адміном</b> цієї групи.\n\n"
+    "Після цього натисніть «Оберіть чат апруву» — Telegram покаже лише підходящі групи.\n"
+    "<i>Цей чат не додається як окремий канал для копіювання/постингу.</i>"
+)
 
 
 def get_copy_news_chat_reply_keyboard() -> ReplyKeyboardMarkup:

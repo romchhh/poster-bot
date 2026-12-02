@@ -11,13 +11,15 @@ from aiogram.types import ReplyKeyboardRemove
 
 from app.runtime import bot
 from database_functions.client_db import update_user_activity
-from database_functions.channels_db import add_channel, get_all_channels, get_channel_by_id
+from database_functions.channels_db import get_all_channels
 from database_functions.folders_db import get_user_folders
 from database_functions.copy_mirror_db import (
     SCOPE_CHANNEL,
     SCOPE_FOLDER,
     upsert_copy_destination,
     list_destinations_scopes_for_user,
+    filter_out_copy_destination_channels,
+    detach_channel_used_as_copy_destination,
     try_add_copy_donor,
     get_copy_destination,
     insert_copy_mirror_donor_pending,
@@ -28,6 +30,7 @@ from keyboards.client_keyboards.copy_mirror_keyboards import (
     get_copy_destination_group_reply_keyboard,
     get_copy_manage_keyboard,
     get_copy_donor_wait_keyboard,
+    COPY_APPROVE_RIGHTS_HTML,
     COPY_DESTINATION_GROUP_REQUEST_ID,
 )
 from states.client_states import CopySetup
@@ -230,36 +233,13 @@ async def process_copy_destination_shared(message: types.Message, state: FSMCont
         destination_group_id=chat_id,
         destination_title=title,
     )
-
-    folder_id = None
-    if scope_type == SCOPE_FOLDER:
-        folder_id = int(scope_id)
-    elif scope_type == SCOPE_CHANNEL:
-        crow = get_channel_by_id(int(scope_id), user_id=user_id)
-        if crow and len(crow) > 11 and crow[11] is not None:
-            folder_id = int(crow[11])
-
-    user_role = "owner" if umem.status == "creator" else "admin"
-    from database_functions.billing_db import ChannelLimitError
-
-    try:
-        add_channel(
-            channel_id=int(chat_id),
-            channel_title=title,
-            channel_username=getattr(chat, "username", None) or "",
-            channel_link=link,
-            added_by_user_id=user_id,
-            chat_type=chat.type,
-            folder_id=folder_id,
-            user_role=user_role,
-        )
-    except ChannelLimitError as exc:
-        await message.answer(str(exc))
-        return
+    # Чат апруву ≠ канал SkyPost (не показуємо в «Канали» / областях копіювання)
+    detach_channel_used_as_copy_destination(user_id, int(chat_id))
 
     intro = (
-        f"✅ <b>Групу для копіювання збережено</b>\n"
-        f"Отримувач: <a href=\"{html.escape(link)}\">{html.escape(title)}</a>"
+        f"✅ <b>Чат апруву збережено</b>\n"
+        f"Отримувач: <a href=\"{html.escape(link)}\">{html.escape(title)}</a>\n"
+        f"<i>Ця група не додана як окремий канал для постингу.</i>"
     )
     await send_manage_views(
         message,
@@ -284,7 +264,9 @@ async def copy_mirror_entry(message: types.Message, state: FSMContext):
     await state.clear()
 
     folders = get_user_folders(user_id)
-    channels = get_all_channels(user_id=user_id, only_active=True)
+    channels = filter_out_copy_destination_channels(
+        user_id, get_all_channels(user_id=user_id, only_active=True)
+    )
 
     if not folders and not channels:
         await message.answer(
@@ -298,8 +280,8 @@ async def copy_mirror_entry(message: types.Message, state: FSMContext):
     await message.answer(
         text=(
             f"{E.list} <b>Копіювання</b>\n\n"
-            "Оберіть <b>папку</b> або <b>канал/групу SkyPost</b> для налаштування.\n"
-            "<i>✅ — уже є група-отримувач.</i>\n\n"
+            "Оберіть <b>папку</b> або <b>канал SkyPost</b> для налаштування.\n"
+            "<i>✅ — уже є чат апруву. Чати апруву не показуються в цьому списку.</i>\n\n"
             "Якщо є конфігурація — відкриється меню донорів і зміни групи."
         ),
         parse_mode="HTML",
@@ -331,7 +313,7 @@ def _open_scope_pick_or_manage(*, user_id: int, folder_id: int | None, channel_i
     raise ValueError("folder_id or channel_id")
 
 
-@router.callback_query(CopySetup.selecting_scope, F.data.startswith("cpy_open_f_"))
+@router.callback_query(F.data.startswith("cpy_open_f_"))
 async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
     folder_id = int(callback.data.removeprefix("cpy_open_f_"))
     user_id = callback.from_user.id
@@ -364,9 +346,7 @@ async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.edit_text(
         text=(
             f"{kind} <b>{html.escape(label)}</b>\n\n"
-            f"Натисніть «Оберіть чат апруву» нижче й оберіть групу.\n"
-            f"Сюди падатимуть пости з каналів-донорів на підтвердження.\n"
-            f"<b>Бот має бути адміном</b> з правом надсилання повідомлень."
+            f"{COPY_APPROVE_RIGHTS_HTML}"
         ),
         parse_mode="HTML",
         reply_markup=None,
@@ -379,7 +359,7 @@ async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(CopySetup.selecting_scope, F.data.startswith("cpy_open_c_"))
+@router.callback_query(F.data.startswith("cpy_open_c_"))
 async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(callback.data.removeprefix("cpy_open_c_"))
     user_id = callback.from_user.id
@@ -412,9 +392,7 @@ async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer(
         text=(
             f"{kind} <b>{html.escape(label)}</b>\n\n"
-            f"Натисніть «Оберіть чат апруву».\n"
-            f"Сюди падатимуть пости з каналів-донорів на підтвердження.\n"
-            f"<b>Бот має бути адміном</b> з правом надсилання повідомлень."
+            f"{COPY_APPROVE_RIGHTS_HTML}"
         ),
         parse_mode="HTML",
         reply_markup=get_copy_destination_group_reply_keyboard(),
@@ -759,10 +737,9 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(CopySetup.waiting_for_destination_group)
     await callback.message.answer(
         text=(
-            "🔄 <b>Новий чат апруву (донори)</b>\n\n"
-            "Натисніть «Оберіть чат апруву» та надішліть групу. "
-            "Попередній запис буде замінено.\n\n"
-            "<b>Бот має бути адміном</b> з правом надсилання."
+            "🔄 <b>Новий чат апруву</b>\n\n"
+            f"{COPY_APPROVE_RIGHTS_HTML}\n\n"
+            "Попередній запис буде замінено."
         ),
         parse_mode="HTML",
         reply_markup=get_copy_destination_group_reply_keyboard(),
@@ -774,7 +751,9 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
 async def copy_back_to_scopes(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     folders = get_user_folders(user_id)
-    channels = get_all_channels(user_id=user_id, only_active=True)
+    channels = filter_out_copy_destination_channels(
+        user_id, get_all_channels(user_id=user_id, only_active=True)
+    )
     cf = list_destinations_scopes_for_user(user_id)
     await state.set_state(CopySetup.selecting_scope)
     await callback.message.edit_text(

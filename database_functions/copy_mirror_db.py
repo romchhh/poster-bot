@@ -302,6 +302,58 @@ def list_destinations_scopes_for_user(user_id: int) -> set[tuple[str, int]]:
     return {(r[0], int(r[1])) for r in cursor.fetchall()}
 
 
+def list_copy_destination_chat_ids(user_id: int | None = None) -> set[int]:
+    """chat_id груп апруву (не мають зʼявлятись як канали SkyPost)."""
+    if user_id is None:
+        cursor.execute(
+            "SELECT DISTINCT destination_group_id FROM copy_mirror_destinations"
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT DISTINCT destination_group_id FROM copy_mirror_destinations
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        )
+    return {int(r[0]) for r in cursor.fetchall() if r[0] is not None}
+
+
+def is_copy_destination_chat(chat_id: int, user_id: int | None = None) -> bool:
+    return int(chat_id) in list_copy_destination_chat_ids(user_id)
+
+
+def filter_out_copy_destination_channels(
+    user_id: int, channel_rows: list
+) -> list:
+    dest = list_copy_destination_chat_ids(user_id)
+    if not dest:
+        return list(channel_rows or [])
+    return [r for r in (channel_rows or []) if int(r[1]) not in dest]
+
+
+def detach_channel_used_as_copy_destination(user_id: int, chat_id: int) -> bool:
+    """Прибирає чат апруву зі списку каналів SkyPost (якщо туди потрапив помилково)."""
+    from database_functions.channels_db import remove_channel
+
+    return bool(remove_channel(int(chat_id), user_id=int(user_id)))
+
+
+def cleanup_all_copy_destination_channels() -> int:
+    """Одноразово при старті: прибрати всі чати апруву зі списку каналів."""
+    cursor.execute(
+        """
+        SELECT DISTINCT user_id, destination_group_id
+        FROM copy_mirror_destinations
+        """
+    )
+    n = 0
+    for user_id, chat_id in cursor.fetchall():
+        if detach_channel_used_as_copy_destination(int(user_id), int(chat_id)):
+            n += 1
+    return n
+
+
 def scope_has_copy_mirror_config(user_id: int, scope_type: str, scope_id: int) -> bool:
     """True, якщо для scope є хоч один донор або збережена група-отримувач копії."""
     if list_copy_donors(user_id, scope_type, scope_id):

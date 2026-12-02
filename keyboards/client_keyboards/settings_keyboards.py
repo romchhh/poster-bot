@@ -1,5 +1,5 @@
 from utils.ui_emoji import Icon
-from texts import Btn, Folder, Settings
+from texts import Btn, ContentPlan, Folder, Settings
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, SwitchInlineQueryChosenChat
 
 from database_functions.client_db import (
@@ -370,54 +370,63 @@ def get_channel_settings_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text=Settings.air_raid_alerts,
-                icon_custom_emoji_id=Icon.support,
-                callback_data=f"alerts_manage_{channel_id}",
-            )
-        ],
-        [
-            InlineKeyboardButton(
                 text=Settings.channel_settings,
                 icon_custom_emoji_id=Icon.settings,
                 callback_data=f"cpy_stg:c:{channel_id}:chs",
             )
         ],
-        [
-            InlineKeyboardButton(
-                text=folder_btn_text,
-                icon_custom_emoji_id=Icon.folder,
-                callback_data=f"channel_folder_flow:{channel_id}",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Settings.delete_last_post,
-                callback_data=f"del_last_post:{channel_id}",
-                icon_custom_emoji_id=Icon.trash,
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Settings.deletion_log,
-                callback_data=f"del_log:{channel_id}",
-                icon_custom_emoji_id=Icon.list,
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=del_text,
-                callback_data=f"delete_channel_{channel_id}",
-                icon_custom_emoji_id=Icon.trash,
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=ContentPlan.to_channels_list,
-                icon_custom_emoji_id=Icon.channel,
-                callback_data="settings_channels",
-            )
-        ],
     ]
+    # Тривоги — лише для каналів (не для груп апруву / звичайних груп)
+    if is_channel:
+        keyboard.insert(
+            2,
+            [
+                InlineKeyboardButton(
+                    text=Settings.air_raid_alerts,
+                    icon_custom_emoji_id=Icon.support,
+                    callback_data=f"alerts_manage_{channel_id}",
+                )
+            ],
+        )
+    keyboard.extend(
+        [
+            [
+                InlineKeyboardButton(
+                    text=folder_btn_text,
+                    icon_custom_emoji_id=Icon.folder,
+                    callback_data=f"channel_folder_flow:{channel_id}",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.delete_last_post,
+                    callback_data=f"del_last_post:{channel_id}",
+                    icon_custom_emoji_id=Icon.trash,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.deletion_log,
+                    callback_data=f"del_log:{channel_id}",
+                    icon_custom_emoji_id=Icon.list,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=del_text,
+                    callback_data=f"delete_channel_{channel_id}",
+                    icon_custom_emoji_id=Icon.trash,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=ContentPlan.to_channels_list,
+                    icon_custom_emoji_id=Icon.channel,
+                    callback_data="settings_channels",
+                )
+            ],
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
@@ -646,6 +655,34 @@ def get_settings_folder_panel_keyboard(folder_id: int) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
+                    text=Settings.folder_channels,
+                    callback_data=f"settings_folder_channels:{folder_id}",
+                    icon_custom_emoji_id=Icon.channel,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.folder_copy,
+                    callback_data=f"cpy_open_f_{folder_id}",
+                    icon_custom_emoji_id=Icon.copy,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.folder_copy_settings,
+                    callback_data=f"cpy_stg:f:{folder_id}:chs",
+                    icon_custom_emoji_id=Icon.settings,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.folder_alerts,
+                    callback_data=f"settings_folder_alerts:{folder_id}",
+                    icon_custom_emoji_id=Icon.support,
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text=Settings.rename,
                     callback_data=f"settings_folder_rename:{folder_id}",
                     icon_custom_emoji_id=Icon.settings,
@@ -691,3 +728,34 @@ def get_settings_folder_panel_keyboard(folder_id: int) -> InlineKeyboardMarkup:
             ],
         ]
     )
+
+
+def get_folder_alerts_pick_keyboard(
+    folder_id: int, channel_rows: list
+) -> InlineKeyboardMarkup:
+    """Список каналів папки → alerts_manage_{cid}."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for ch in channel_rows:
+        cid = ch[1]
+        title = (ch[2] or str(cid))[:40]
+        ctype = ch[5] if len(ch) > 5 and ch[5] else "channel"
+        if ctype != "channel":
+            continue
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"🚨 {title}",
+                    callback_data=f"alerts_manage_{cid}",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Settings.to_folders,
+                icon_custom_emoji_id=Icon.back,
+                callback_data=f"settings_folder_panel:{folder_id}",
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
