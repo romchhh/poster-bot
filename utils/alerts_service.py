@@ -24,11 +24,16 @@ from content.alert_regions import (
 from database_functions.alerts_db import (
     add_active_alert,
     channels_with_any_active_alerts,
+    delete_ukraine_alarm_region,
     get_active_alerts_channels,
     get_active_alerts_for_channel,
+    get_ukraine_alarm_meta,
     is_alert_active,
+    list_ukraine_alarm_regions,
     remove_active_alert,
+    replace_ukraine_alarm_snapshot,
     update_last_collection_at,
+    upsert_ukraine_alarm_region,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,19 +127,57 @@ def get_alerts_last_error() -> str | None:
 
 
 def peek_cached_ukraine_alerts() -> list | None:
-    """Памʼять → диск, без мережевого запиту."""
+    """Памʼять → SQLite → диск, без мережевого запиту."""
+    global _alerts_mem, _alerts_mem_at
     if _alerts_mem is not None:
         return _alerts_mem
-    return _read_disk_cache()
+    try:
+        db_rows = list_ukraine_alarm_regions()
+        if db_rows:
+            _alerts_mem = db_rows
+            _alerts_mem_at = time.monotonic()
+            return _alerts_mem
+    except Exception as e:
+        logger.debug("alerts DB peek failed: %s", e)
+    disk = _read_disk_cache()
+    if disk:
+        _alerts_mem = disk
+        _alerts_mem_at = time.monotonic()
+        return _alerts_mem
+    return None
 
 
-def _set_alerts_mem(alerts: list, *, persist: bool = True) -> None:
+def hydrate_alerts_cache_from_db() -> int:
+    """Підвантажити знімок з БД у памʼять (startup)."""
+    global _alerts_mem, _alerts_mem_at
+    rows = list_ukraine_alarm_regions()
+    _alerts_mem = list(rows)
+    _alerts_mem_at = time.monotonic()
+    return len(rows)
+
+
+def _set_alerts_mem(
+    alerts: list,
+    *,
+    persist: bool = True,
+    source: str = "api",
+    full_replace: bool = True,
+) -> None:
     global _alerts_mem, _alerts_mem_at, _alerts_last_error
     _alerts_mem = list(alerts)
     _alerts_mem_at = time.monotonic()
     _alerts_last_error = None
-    if persist:
-        _write_disk_cache(_alerts_mem)
+    if not persist:
+        return
+    _write_disk_cache(_alerts_mem)
+    try:
+        if full_replace:
+            replace_ukraine_alarm_snapshot(_alerts_mem, source=source)
+        else:
+            # інкрементально вже збережено в apply_webhook_regions
+            pass
+    except Exception as e:
+        logger.warning("alerts DB persist failed: %s", e)
 
 
 def normalize_alert_region(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -229,7 +272,7 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
     if not events:
         return []
 
-    current = list(_alerts_mem) if _alerts_mem is not None else list(_read_disk_cache() or [])
+    current = list(peek_cached_ukraine_alerts() or [])
     by_id = {str(r.get("regionId")): r for r in current if isinstance(r, dict)}
 
     for ev in events:
@@ -237,10 +280,19 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
         _remember_region_meta(ev)
         if ev.get("activeAlerts"):
             by_id[rid] = ev
+            try:
+                upsert_ukraine_alarm_region(ev)
+            except Exception as e:
+                logger.warning("upsert ukraine_alarm_region %s: %s", rid, e)
         else:
             by_id.pop(rid, None)
+            try:
+                delete_ukraine_alarm_region(rid)
+            except Exception as e:
+                logger.warning("delete ukraine_alarm_region %s: %s", rid, e)
 
-    _set_alerts_mem(list(by_id.values()), persist=True)
+    # mem + disk; БД уже оновлена інкрементально
+    _set_alerts_mem(list(by_id.values()), persist=True, source="webhook", full_replace=False)
     return events
 
 
@@ -380,7 +432,7 @@ async def get_ukraine_alerts(*, force: bool = False) -> list | None:
                     norm = normalize_alert_region(item) if isinstance(item, dict) else None
                     if norm and norm.get("activeAlerts"):
                         normalized.append(norm)
-                _set_alerts_mem(normalized, persist=True)
+                _set_alerts_mem(normalized, persist=True, source="api", full_replace=True)
                 _alerts_next_fetch_at = time.monotonic()
                 return normalized
 

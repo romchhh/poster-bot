@@ -71,11 +71,37 @@ def create_alerts_tables() -> None:
     )
     conn.commit()
 
+    # Глобальний знімок активних регіонів Ukraine Alarm (для карти / статусу без GET)
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ukraine_alarm_regions (
+            region_id TEXT PRIMARY KEY,
+            region_type TEXT,
+            region_name TEXT,
+            region_eng_name TEXT,
+            oblast_key TEXT,
+            last_update TEXT,
+            active_alerts_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ukraine_alarm_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+
     for idx in (
         "CREATE INDEX IF NOT EXISTS idx_channel_alerts_user ON channel_alerts(user_id)",
         "CREATE INDEX IF NOT EXISTS idx_channel_alerts_channel ON channel_alerts(channel_id)",
         "CREATE INDEX IF NOT EXISTS idx_channel_alerts_status ON channel_alerts(status)",
         "CREATE INDEX IF NOT EXISTS idx_active_alerts_channel ON active_alerts(channel_id)",
+        "CREATE INDEX IF NOT EXISTS idx_ua_alarm_oblast ON ukraine_alarm_regions(oblast_key)",
     ):
         try:
             cursor.execute(idx)
@@ -446,3 +472,146 @@ def channels_with_any_active_alerts() -> list[dict]:
     except Exception as e:
         print(f"channels_with_any_active_alerts: {e}")
         return []
+
+
+def set_ukraine_alarm_meta(key: str, value: str) -> None:
+    cursor.execute(
+        """
+        INSERT INTO ukraine_alarm_meta (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        """,
+        (key, value),
+    )
+    conn.commit()
+
+
+def get_ukraine_alarm_meta(key: str) -> str | None:
+    cursor.execute("SELECT value FROM ukraine_alarm_meta WHERE key = ?", (key,))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def upsert_ukraine_alarm_region(region: dict) -> None:
+    """Зберігає / оновлює один активний AlertRegionModel."""
+    rid = str(region.get("regionId") or "")
+    if not rid:
+        return
+    active = region.get("activeAlerts") or []
+    if not active:
+        delete_ukraine_alarm_region(rid)
+        return
+    from content.alert_regions import OBLAST_ID_TO_KEY, REGION_ID_TO_OBLAST
+
+    oblast_key = REGION_ID_TO_OBLAST.get(rid) or OBLAST_ID_TO_KEY.get(rid)
+    cursor.execute(
+        """
+        INSERT INTO ukraine_alarm_regions (
+            region_id, region_type, region_name, region_eng_name,
+            oblast_key, last_update, active_alerts_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(region_id) DO UPDATE SET
+            region_type = excluded.region_type,
+            region_name = excluded.region_name,
+            region_eng_name = excluded.region_eng_name,
+            oblast_key = excluded.oblast_key,
+            last_update = excluded.last_update,
+            active_alerts_json = excluded.active_alerts_json,
+            updated_at = excluded.updated_at
+        """,
+        (
+            rid,
+            region.get("regionType") or "Null",
+            region.get("regionName") or rid,
+            region.get("regionEngName") or "",
+            oblast_key,
+            region.get("lastUpdate"),
+            json.dumps(active, ensure_ascii=False),
+            _now(),
+        ),
+    )
+    conn.commit()
+    set_ukraine_alarm_meta("updated_at", _now())
+    set_ukraine_alarm_meta("source", "webhook")
+
+
+def delete_ukraine_alarm_region(region_id: str) -> None:
+    cursor.execute(
+        "DELETE FROM ukraine_alarm_regions WHERE region_id = ?",
+        (str(region_id),),
+    )
+    conn.commit()
+    set_ukraine_alarm_meta("updated_at", _now())
+    set_ukraine_alarm_meta("source", "webhook")
+
+
+def replace_ukraine_alarm_snapshot(alerts: list, *, source: str = "api") -> None:
+    """Повна заміна знімка (після успішного GET /alerts)."""
+    cursor.execute("DELETE FROM ukraine_alarm_regions")
+    ts = _now()
+    rows = []
+    from content.alert_regions import OBLAST_ID_TO_KEY, REGION_ID_TO_OBLAST
+
+    for region in alerts or []:
+        if not isinstance(region, dict):
+            continue
+        rid = str(region.get("regionId") or "")
+        active = region.get("activeAlerts") or []
+        if not rid or not active:
+            continue
+        oblast_key = REGION_ID_TO_OBLAST.get(rid) or OBLAST_ID_TO_KEY.get(rid)
+        rows.append(
+            (
+                rid,
+                region.get("regionType") or "Null",
+                region.get("regionName") or rid,
+                region.get("regionEngName") or "",
+                oblast_key,
+                region.get("lastUpdate"),
+                json.dumps(active, ensure_ascii=False),
+                ts,
+            )
+        )
+    if rows:
+        cursor.executemany(
+            """
+            INSERT INTO ukraine_alarm_regions (
+                region_id, region_type, region_name, region_eng_name,
+                oblast_key, last_update, active_alerts_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+    conn.commit()
+    set_ukraine_alarm_meta("updated_at", ts)
+    set_ukraine_alarm_meta("source", source)
+
+
+def list_ukraine_alarm_regions() -> list[dict]:
+    """Активні регіони для карти/статусу (формат як AlertRegionModel)."""
+    cursor.execute(
+        """
+        SELECT region_id, region_type, region_name, region_eng_name,
+               last_update, active_alerts_json
+        FROM ukraine_alarm_regions
+        ORDER BY region_name COLLATE NOCASE
+        """
+    )
+    out: list[dict] = []
+    for row in cursor.fetchall():
+        try:
+            active = json.loads(row[5] or "[]")
+        except Exception:
+            active = []
+        if not isinstance(active, list):
+            active = []
+        out.append(
+            {
+                "regionId": row[0],
+                "regionType": row[1],
+                "regionName": row[2],
+                "regionEngName": row[3] or "",
+                "lastUpdate": row[4],
+                "activeAlerts": active,
+            }
+        )
+    return out

@@ -15,11 +15,10 @@ from content.alert_regions import (
     REGION_ID_TO_OBLAST,
     region_names,
 )
+from database_functions.alerts_db import get_ukraine_alarm_meta
 from utils.alerts_service import (
     ALERT_TYPE_UA,
     aggregate_alerts_by_oblast,
-    get_alerts_last_error,
-    get_ukraine_alerts,
     peek_cached_ukraine_alerts,
 )
 
@@ -139,21 +138,21 @@ def _type_label(code: str) -> str:
 
 
 async def load_alerts_snapshot() -> dict[str, Any]:
-    """Знімок для сторінки — спільний кеш з ботом (анти-429)."""
-    before = peek_cached_ukraine_alerts()
-    data = await get_ukraine_alerts()
-    err = get_alerts_last_error()
-
-    if data is not None:
-        cached = before is data or err is not None
-        # Якщо був error (429) але віддали кеш — показуємо банер + дані
-        return _build_view(data, cached=cached and err is not None, error=err)
-
-    return _build_view(
-        [],
-        cached=False,
-        error=err or "Не вдалося отримати дані Ukraine Alarm API",
-    )
+    """Сторінка/карта — лише з БД (оновлюється webhook + рідкісний GET sync)."""
+    data = peek_cached_ukraine_alerts() or []
+    updated = get_ukraine_alarm_meta("updated_at")
+    source = get_ukraine_alarm_meta("source") or "db"
+    err = None
+    if not data:
+        err = (
+            "У БД ще немає знімка тривог. Дочекайтесь webhook або першого sync API "
+            "(сторінка більше не бʼє ліміт 429)."
+        )
+    view = _build_view(data, cached=True, error=err)
+    if updated:
+        view["db_updated_at"] = updated
+        view["db_source"] = source
+    return view
 
 
 def _build_view(
@@ -252,7 +251,9 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     if view.get("error"):
         err_banner = f'<div class="banner warn">{e(view["error"])}</div>'
 
-    cache_note = "кеш" if view.get("cached") else "live"
+    db_ts = view.get("db_updated_at") or view.get("generated_at")
+    db_src = view.get("db_source") or ("db" if view.get("cached") else "live")
+    cache_note = f"БД · {db_src}"
     cards_on = []
     for row in view["oblasts_on"]:
         types_html = "".join(
@@ -577,7 +578,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
 <body>
   <div class="wrap">
     <h1 class="brand">Sky<span>Post</span> · Alerts</h1>
-    <div class="sub">Ukraine Alarm · оновлено {e(view['generated_at'])} (Київ) · {e(cache_note)} · auto-refresh 90s</div>
+    <div class="sub">Ukraine Alarm · знімок БД {e(str(db_ts))} · {e(cache_note)} · карта з webhook · auto-refresh 90s</div>
     {err_banner}
     <div class="stats">
       <div class="stat"><div class="n hot">{view['active_oblasts']}</div><div class="l">Областей з тривогою</div></div>

@@ -83,6 +83,13 @@ async def on_startup(*_args) -> None:
 
     ensure_runtime_dirs()
     create_dbs()
+    try:
+        from utils.alerts_service import hydrate_alerts_cache_from_db
+
+        n = hydrate_alerts_cache_from_db()
+        logger.info("Ukraine Alarm snapshot hydrated from DB: %s region(s)", n)
+    except Exception:
+        logger.exception("Ukraine Alarm DB hydrate failed")
     await register_jobs(bot)
     await start_copy_mirror_monitor(bot)
 
