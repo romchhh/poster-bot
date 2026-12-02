@@ -13,14 +13,9 @@ from keyboards.client_keyboards.settings_keyboards import (
     get_auto_signature_manage_keyboard,
     get_auto_signature_save_keyboard,
     get_back_to_auto_signature_keyboard,
-    get_channel_admins_list_keyboard,
 )
 from database_functions.client_db import get_user_language
-from database_functions.channels_db import (
-    get_channel_by_id,
-    get_channel_members,
-    get_user_channel_role,
-)
+from database_functions.channels_db import get_channel_by_id
 from database_functions.auto_signatures_db import (
     add_auto_signature,
     delete_auto_signature,
@@ -42,14 +37,6 @@ def _strip_auto_sig_cpy(callback_data: str) -> tuple[str, bool]:
     if callback_data.endswith(_AUTO_SIG_CPY_SUFFIX):
         return (callback_data[: -len(_AUTO_SIG_CPY_SUFFIX)], True)
     return (callback_data, False)
-
-
-def _channel_folder_id_from_row(channel_info: tuple) -> int | None:
-    """folder_id у рядку channels (+ role), зазвичай індекс 11."""
-    if not channel_info or len(channel_info) < 12:
-        return None
-    fid = channel_info[11]
-    return int(fid) if fid is not None else None
 
 
 def _auto_signature_manage_screen_content(
@@ -110,28 +97,6 @@ async def _edit_auto_signature_screen(
             return False
         raise
     return True
-
-
-def _channel_editors_screen_payload(
-    channel_id: int, viewer_user_id: int
-) -> tuple[str, InlineKeyboardMarkup] | None:
-    channel_info = get_channel_by_id(channel_id, user_id=viewer_user_id)
-    if not channel_info:
-        return None
-    channel_title = html.escape(channel_info[2])
-    channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
-    role = get_user_channel_role(viewer_user_id, channel_id) or "admin"
-    members = get_channel_members(channel_id)
-    text = f'{E.editors} <b>Редактори</b>\n\n{E.channel} Канал: <a href="{channel_link}">{channel_title}</a>\n\nОберіть учасника для деталей або видалення (лише власник може прибрати редакторів):'
-    from database_functions.billing_db import denial
-
-    keyboard = get_channel_admins_list_keyboard(
-        channel_id,
-        members,
-        can_manage_admins=role == "owner",
-        is_superadmin=role == "owner" and denial(viewer_user_id, "editors") is None,
-    )
-    return (text, keyboard)
 
 
 @router.callback_query(F.data.startswith("auto_signature_settings_"))

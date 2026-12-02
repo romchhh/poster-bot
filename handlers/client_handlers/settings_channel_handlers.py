@@ -10,6 +10,7 @@ import html
 import re
 from keyboards.client_keyboards.settings_keyboards import (
     get_back_to_settings_keyboard,
+    get_channel_admins_list_keyboard,
     get_channel_settings_keyboard,
     get_channel_start_emoji_keyboard,
     get_folder_alerts_pick_keyboard,
@@ -69,6 +70,33 @@ from handlers.client_handlers.clone_settings_handlers import (
 )
 
 router = Router()
+
+
+def _channel_editors_screen_payload(
+    channel_id: int, viewer_user_id: int
+) -> tuple[str, InlineKeyboardMarkup] | None:
+    channel_info = get_channel_by_id(channel_id, user_id=viewer_user_id)
+    if not channel_info:
+        return None
+    channel_title = html.escape(channel_info[2])
+    channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
+    role = get_user_channel_role(viewer_user_id, channel_id) or "admin"
+    members = get_channel_members(channel_id)
+    text = (
+        f'{E.editors} <b>Редактори</b>\n\n'
+        f'{E.channel} Канал: <a href="{channel_link}">{channel_title}</a>\n\n'
+        "Оберіть учасника для деталей або видалення "
+        "(лише власник може прибрати редакторів):"
+    )
+    from database_functions.billing_db import denial
+
+    keyboard = get_channel_admins_list_keyboard(
+        channel_id,
+        members,
+        can_manage_admins=role == "owner",
+        is_superadmin=role == "owner" and denial(viewer_user_id, "editors") is None,
+    )
+    return (text, keyboard)
 
 
 async def _edit_channel_admins_screen(
