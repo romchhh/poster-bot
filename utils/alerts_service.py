@@ -28,7 +28,6 @@ from database_functions.alerts_db import (
     get_active_alerts_channels,
     get_active_alerts_for_channel,
     get_ukraine_alarm_meta,
-    is_alert_active,
     list_ukraine_alarm_regions,
     remove_active_alert,
     replace_ukraine_alarm_snapshot,
@@ -71,6 +70,69 @@ REGION_TYPE_UA: dict[str, str] = {
     "Community": "громада",
     "Null": "регіон",
 }
+
+DANGER_LEVEL_UA: dict[str, str] = {
+    "yellow": "жовта",
+    "red": "червона",
+}
+
+# Рівні небезпеки, які зберігаємо в active_alerts.alert_type
+_DANGER_STORED = frozenset({"YELLOW", "RED"})
+
+
+def extract_alert_levels(alert: dict[str, Any]) -> set[str]:
+    """activeAlertLevels → {'yellow','red',...}."""
+    levels: set[str] = set()
+    raw = alert.get("activeAlertLevels")
+    if raw is None:
+        raw = alert.get("active_alert_levels")
+    if not isinstance(raw, list):
+        return levels
+    for lv in raw:
+        if isinstance(lv, dict):
+            v = lv.get("alertLevel") or lv.get("alert_level") or ""
+            if v:
+                levels.add(str(v).lower())
+        elif isinstance(lv, str) and lv.strip():
+            levels.add(lv.strip().lower())
+    return levels
+
+
+def region_danger_level(active_alerts: list | None) -> str | None:
+    """
+    Максимальний рівень небезпеки по регіону.
+    yellow < red. Без activeAlertLevels (AIR/інше) → red.
+    """
+    if not active_alerts:
+        return None
+    levels: set[str] = set()
+    has_any = False
+    for a in active_alerts:
+        if not isinstance(a, dict):
+            continue
+        has_any = True
+        levels |= extract_alert_levels(a)
+    if "red" in levels:
+        return "red"
+    if "yellow" in levels:
+        return "yellow"
+    if has_any:
+        return "red"
+    return None
+
+
+def max_danger(*levels: str | None) -> str | None:
+    order = {"yellow": 1, "red": 2}
+    best: str | None = None
+    best_n = 0
+    for lv in levels:
+        if not lv:
+            continue
+        n = order.get(str(lv).lower(), 0)
+        if n > best_n:
+            best_n = n
+            best = str(lv).lower()
+    return best
 
 
 def _alerts_key() -> str | None:
@@ -207,12 +269,25 @@ def normalize_alert_region(payload: dict[str, Any]) -> dict[str, Any] | None:
         a_rid = a.get("regionId")
         if a_rid is None:
             a_rid = a.get("region_id")
+        levels_raw = a.get("activeAlertLevels")
+        if levels_raw is None:
+            levels_raw = a.get("active_alert_levels")
+        levels_norm: list[dict[str, str]] = []
+        if isinstance(levels_raw, list):
+            for lv in levels_raw:
+                if isinstance(lv, dict):
+                    code = lv.get("alertLevel") or lv.get("alert_level")
+                    if code:
+                        levels_norm.append({"alertLevel": str(code)})
+                elif isinstance(lv, str) and lv.strip():
+                    levels_norm.append({"alertLevel": lv.strip()})
         active.append(
             {
                 "regionId": str(a_rid if a_rid is not None else rid),
                 "regionType": a.get("regionType") or a.get("region_type") or region_type,
                 "type": a.get("type") or "UNKNOWN",
                 "lastUpdate": a.get("lastUpdate") or a.get("last_update") or last_update,
+                "activeAlertLevels": levels_norm,
             }
         )
 
@@ -236,17 +311,20 @@ def _remember_region_meta(region: dict[str, Any]) -> None:
     rid = str(region.get("regionId") or "")
     if not rid:
         return
+    active = region.get("activeAlerts") or []
     types = [
         str(a.get("type") or "UNKNOWN")
-        for a in (region.get("activeAlerts") or [])
+        for a in active
         if isinstance(a, dict)
     ]
+    danger = region_danger_level(active)
     _region_meta[rid] = {
         "region_id": rid,
         "region_name": region.get("regionName") or rid,
         "region_type": region.get("regionType") or "Null",
         "alert_types": types or ["UNKNOWN"],
         "alert_types_ua": [ALERT_TYPE_UA.get(t, t) for t in (types or ["UNKNOWN"])],
+        "danger_level": danger,
         "oblast_key": resolve_oblast_key(rid),
         "last_update": region.get("lastUpdate"),
     }
@@ -297,7 +375,7 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
 
 
 def index_active_api_regions(alerts: list | None) -> dict[str, dict[str, Any]]:
-    """regionId → {name, type, types, oblast_key, last_update} лише з activeAlerts."""
+    """regionId → {name, type, types, danger_level, oblast_key, …} лише з activeAlerts."""
     out: dict[str, dict[str, Any]] = {}
     for region in alerts or []:
         if not isinstance(region, dict):
@@ -315,12 +393,14 @@ def index_active_api_regions(alerts: list | None) -> dict[str, dict[str, Any]]:
                 if isinstance(a, dict)
             }
         )
+        danger = region_danger_level(active) or "red"
         info = {
             "region_id": rid,
             "region_name": region.get("regionName") or rid,
             "region_type": region.get("regionType") or "Null",
             "alert_types": types,
             "alert_types_ua": [ALERT_TYPE_UA.get(t, t) for t in types],
+            "danger_level": danger,
             "oblast_key": resolve_oblast_key(rid),
             "last_update": region.get("lastUpdate"),
         }
@@ -329,10 +409,56 @@ def index_active_api_regions(alerts: list | None) -> dict[str, dict[str, Any]]:
     return out
 
 
+def list_active_regions(alerts: list | None) -> list[dict[str, Any]]:
+    """Плоский список активних регіонів API (громада/район/область) для status page."""
+    rows: list[dict[str, Any]] = []
+    for region in alerts or []:
+        if not isinstance(region, dict):
+            continue
+        rid = str(region.get("regionId") or "")
+        active = region.get("activeAlerts") or []
+        if not rid or not active:
+            continue
+        types = sorted(
+            {
+                str(a.get("type") or "UNKNOWN")
+                for a in active
+                if isinstance(a, dict)
+            }
+        )
+        danger = region_danger_level(active) or "red"
+        levels: set[str] = set()
+        for a in active:
+            if isinstance(a, dict):
+                levels |= extract_alert_levels(a)
+        oblast_key = resolve_oblast_key(rid)
+        rows.append(
+            {
+                "id": rid,
+                "name": region.get("regionName") or rid,
+                "region_type": region.get("regionType") or "Null",
+                "types": types,
+                "danger": danger,
+                "levels": sorted(levels),
+                "oblast_key": oblast_key,
+                "oblast_name": region_names.get(oblast_key, oblast_key or "") if oblast_key else "",
+                "last_update": region.get("lastUpdate"),
+                "alerts": active,
+            }
+        )
+    rows.sort(key=lambda r: (0 if r["danger"] == "red" else 1, r.get("name") or ""))
+    return rows
+
+
 def aggregate_alerts_by_oblast(alerts: list, region_id_to_oblast: dict[str, str]) -> dict[str, dict]:
-    """Для status-page / сумісності: зведення громад у області."""
+    """Для карти: зведення громад у області + max danger (yellow/red)."""
     result: dict[str, dict] = {
-        key: {"has_alert": False, "types": set(), "active_regions": []}
+        key: {
+            "has_alert": False,
+            "types": set(),
+            "danger": None,
+            "active_regions": [],
+        }
         for key in STATIC_REGION_MAPPING
     }
     for region in alerts or []:
@@ -349,15 +475,23 @@ def aggregate_alerts_by_oblast(alerts: list, region_id_to_oblast: dict[str, str]
         if not oblast_key:
             continue
         if oblast_key not in result:
-            result[oblast_key] = {"has_alert": False, "types": set(), "active_regions": []}
+            result[oblast_key] = {
+                "has_alert": False,
+                "types": set(),
+                "danger": None,
+                "active_regions": [],
+            }
         types = [a.get("type", "UNKNOWN") for a in active]
+        danger = region_danger_level(active) or "red"
         result[oblast_key]["has_alert"] = True
         result[oblast_key]["types"].update(types)
+        result[oblast_key]["danger"] = max_danger(result[oblast_key].get("danger"), danger)
         result[oblast_key]["active_regions"].append(
             {
                 "id": region_id,
                 "name": region_name,
                 "types": types,
+                "danger": danger,
                 "region_type": region.get("regionType"),
             }
         )
@@ -502,11 +636,14 @@ def _apply_placeholders(text: str, alert_info: dict) -> str:
     oblast_name = region_names.get(oblast_key, oblast_key or "") if oblast_key else ""
     region_type = str(alert_info.get("region_type") or "")
     region_type_ua = REGION_TYPE_UA.get(region_type, region_type)
+    danger = str(alert_info.get("danger_level") or "").lower()
+    danger_ua = DANGER_LEVEL_UA.get(danger, danger)
 
     text = text.replace("{region_name}", region_name)
     text = text.replace("{alert_types}", ", ".join(types))
     text = text.replace("{oblast_name}", oblast_name)
     text = text.replace("{region_type}", region_type_ua)
+    text = text.replace("{danger_level}", danger_ua)
     return text
 
 
@@ -529,18 +666,42 @@ async def _send_html(chat_id: int, text_html: str) -> bool:
         return False
 
 
-async def send_start_alert_message(
-    channel_id: str, region_id: str, alert_info: dict, settings: dict
+async def send_level_alert_message(
+    channel_id: str,
+    region_id: str,
+    alert_info: dict,
+    settings: dict,
+    *,
+    level: str,
 ) -> None:
-    text = settings.get("start_alert_text") or ""
+    """Пост жовтої або червоної тривоги (fallback на legacy start_alert_text)."""
+    level = (level or "red").lower()
+    if level == "yellow":
+        text = settings.get("yellow_alert_text") or settings.get("start_alert_text") or ""
+        ents = settings.get("yellow_alert_entities") or settings.get("start_alert_entities")
+    else:
+        text = settings.get("red_alert_text") or settings.get("start_alert_text") or ""
+        ents = settings.get("red_alert_entities") or settings.get("start_alert_entities")
     if not text.strip():
         return
-    text = _apply_placeholders(text, alert_info)
-    html = _entities_to_html(text, settings.get("start_alert_entities"))
+    payload = dict(alert_info)
+    payload["danger_level"] = level
+    text = _apply_placeholders(text, payload)
+    html = _entities_to_html(text, ents)
     try:
         await _send_html(int(channel_id), html)
     except (TypeError, ValueError):
         logger.warning("invalid channel_id %s", channel_id)
+
+
+async def send_start_alert_message(
+    channel_id: str, region_id: str, alert_info: dict, settings: dict
+) -> None:
+    """Сумісність: старт = рівень з alert_info.danger_level."""
+    level = alert_info.get("danger_level") or "red"
+    await send_level_alert_message(
+        channel_id, region_id, alert_info, settings, level=str(level)
+    )
 
 
 async def send_end_alert_message(
@@ -555,6 +716,14 @@ async def send_end_alert_message(
         await _send_html(int(channel_id), html)
     except (TypeError, ValueError):
         logger.warning("invalid channel_id %s", channel_id)
+
+
+def _normalize_stored_danger(alert_type: str | None) -> str:
+    """active_alerts.alert_type → YELLOW|RED (старі AIR/… → RED)."""
+    t = (alert_type or "").upper()
+    if t == "YELLOW":
+        return "YELLOW"
+    return "RED"
 
 
 def _parse_db_ts(value: str | None) -> datetime | None:
@@ -602,13 +771,14 @@ async def process_single_channel(
     active_api: dict[str, dict[str, Any]],
 ) -> None:
     """
-    Пости по кожному API-регіону (громада / район / область), на який підписаний канал.
+    Пости по кожному API-регіону (громада / район / область).
+    Жовта і червона — окремі тексти; зміна рівня (yellow↔red) — новий пост.
     Підписка в UI — області; матчимо через resolve_oblast_key(api_region_id).
     """
     rows = get_active_alerts_for_channel(user_id, channel_id)
     active_before = {str(a["region_id"]) for a in rows}
-    names_before = {
-        str(a["region_id"]): a.get("alert_type") for a in rows
+    level_before = {
+        str(a["region_id"]): _normalize_stored_danger(a.get("alert_type")) for a in rows
     }
 
     # Міграція зі старих oblast-ключів у active_alerts → тихо прибираємо
@@ -616,24 +786,34 @@ async def process_single_channel(
     for lid in legacy:
         remove_active_alert(user_id, channel_id, lid)
         active_before.discard(lid)
+        level_before.pop(lid, None)
 
     relevant_now: dict[str, dict[str, Any]] = {}
     for rid, info in active_api.items():
         if _channel_watches_oblast(settings, info.get("oblast_key")):
             relevant_now[rid] = info
 
-    # Старт по кожній новій громаді/району/області
     for rid, info in relevant_now.items():
-        if is_alert_active(user_id, channel_id, rid):
+        new_level = (info.get("danger_level") or "red").upper()
+        if new_level not in _DANGER_STORED:
+            new_level = "RED"
+
+        if rid not in active_before:
+            await send_level_alert_message(
+                channel_id, rid, info, settings, level=new_level.lower()
+            )
+            add_active_alert(user_id, channel_id, rid, new_level)
+            active_before.add(rid)
+            level_before[rid] = new_level
             continue
-        await send_start_alert_message(channel_id, rid, info, settings)
-        add_active_alert(
-            user_id,
-            channel_id,
-            rid,
-            (info.get("alert_types") or ["UNKNOWN"])[0],
-        )
-        active_before.add(rid)
+
+        prev_level = level_before.get(rid) or "RED"
+        if prev_level != new_level:
+            await send_level_alert_message(
+                channel_id, rid, info, settings, level=new_level.lower()
+            )
+            add_active_alert(user_id, channel_id, rid, new_level)
+            level_before[rid] = new_level
 
     # Відбій по кожному регіону, якого більше немає в API
     for rid in list(active_before):
@@ -641,13 +821,14 @@ async def process_single_channel(
             continue
         meta = dict(_region_meta.get(rid) or {})
         if not meta:
-            t = names_before.get(rid) or "UNKNOWN"
+            prev = level_before.get(rid) or "RED"
             meta = {
                 "region_id": rid,
                 "region_name": rid,
                 "region_type": "Null",
-                "alert_types": [t],
-                "alert_types_ua": [ALERT_TYPE_UA.get(t, t)],
+                "alert_types": ["UNKNOWN"],
+                "alert_types_ua": [ALERT_TYPE_UA.get("UNKNOWN", "UNKNOWN")],
+                "danger_level": prev.lower(),
                 "oblast_key": resolve_oblast_key(rid),
             }
         await send_end_alert_message(channel_id, rid, meta, settings)

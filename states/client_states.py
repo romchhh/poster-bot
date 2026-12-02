@@ -123,3 +123,5 @@ class AlertsStates(StatesGroup):
     waiting_end_text = State()
     waiting_direction_text = State()
     waiting_collection_text = State()
+    waiting_yellow_text = State()
+    waiting_red_text = State()

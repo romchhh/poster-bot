@@ -29,8 +29,19 @@ from utils.entity_parser import convert_entities_to_html
 router = Router()
 
 _TEXT_KINDS = {
-    "start": ("start_alert_text", "start_alert_entities", AlertsStates.waiting_start_text, "початку"),
-    "end": ("end_alert_text", "end_alert_entities", AlertsStates.waiting_end_text, "кінця"),
+    "yellow": (
+        "yellow_alert_text",
+        "yellow_alert_entities",
+        AlertsStates.waiting_yellow_text,
+        "жовтої тривоги",
+    ),
+    "red": (
+        "red_alert_text",
+        "red_alert_entities",
+        AlertsStates.waiting_red_text,
+        "червоної тривоги",
+    ),
+    "end": ("end_alert_text", "end_alert_entities", AlertsStates.waiting_end_text, "відбою"),
     "direction": (
         "direction_alert_text",
         "direction_alert_entities",
@@ -43,6 +54,8 @@ _TEXT_KINDS = {
         AlertsStates.waiting_collection_text,
         "збору",
     ),
+    # legacy fallback (старі канали з «початком»)
+    "start": ("start_alert_text", "start_alert_entities", AlertsStates.waiting_start_text, "початку"),
 }
 
 
@@ -99,12 +112,21 @@ def _settings_summary(settings: dict) -> str:
                 pass
         return raw[:200]
 
+    yellow_preview = preview("yellow_alert_text", "yellow_alert_entities")
+    if yellow_preview == "—" and settings.get("start_alert_text"):
+        yellow_preview = preview("start_alert_text", "start_alert_entities") + " <i>(legacy)</i>"
+    red_preview = preview("red_alert_text", "red_alert_entities")
+    if red_preview == "—" and settings.get("start_alert_text"):
+        red_preview = preview("start_alert_text", "start_alert_entities") + " <i>(legacy)</i>"
+
     return (
         f"🚨 <b>Тривоги</b> · {settings.get('channel_title', '')}\n\n"
         f"<b>Статус:</b> {status}\n<b>{parse_all}</b>\n"
-        f"<b>Регіони:</b> {regions_text}\n\n"
-        f"<b>Початок:</b> {preview('start_alert_text', 'start_alert_entities')}\n"
-        f"<b>Кінець:</b> {preview('end_alert_text', 'end_alert_entities')}\n"
+        f"<b>Області підписки:</b> {regions_text}\n"
+        f"<i>Пости йдуть по громадах/районах API (жовта / червона окремо).</i>\n\n"
+        f"<b>🟡 Жовта:</b> {yellow_preview}\n"
+        f"<b>🔴 Червона:</b> {red_preview}\n"
+        f"<b>✅ Відбій:</b> {preview('end_alert_text', 'end_alert_entities')}\n"
         f"<b>Напрямок:</b> {preview('direction_alert_text', 'direction_alert_entities')}\n"
         f"<b>Збір (кожні 30 хв):</b> {preview('collection_text', 'collection_entities')}"
     )
@@ -286,7 +308,7 @@ def _text_menu_handler(kind: str):
     return handler
 
 
-for _k in ("start", "end", "direction", "collection"):
+for _k in ("yellow", "red", "end", "direction", "collection", "start"):
     router.callback_query.register(_text_menu_handler(_k), F.data.startswith(f"alerts_{_k}_text_"))
 
 
@@ -305,7 +327,8 @@ async def alerts_edit_text(callback: types.CallbackQuery, state: FSMContext):
         "<code>{region_name}</code> — громада/район/область з API\n"
         "<code>{oblast_name}</code> — область підписки\n"
         "<code>{region_type}</code> — область/район/громада\n"
-        "<code>{alert_types}</code> — типи тривог",
+        "<code>{alert_types}</code> — типи тривог\n"
+        "<code>{danger_level}</code> — жовта / червона",
         parse_mode="HTML",
     )
     await callback.answer()

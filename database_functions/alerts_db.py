@@ -48,6 +48,10 @@ def create_alerts_tables() -> None:
         "ALTER TABLE channel_alerts ADD COLUMN collection_entities TEXT",
         "ALTER TABLE channel_alerts ADD COLUMN parse_all INTEGER DEFAULT 0",
         "ALTER TABLE channel_alerts ADD COLUMN last_collection_at TEXT",
+        "ALTER TABLE channel_alerts ADD COLUMN yellow_alert_text TEXT",
+        "ALTER TABLE channel_alerts ADD COLUMN yellow_alert_entities TEXT",
+        "ALTER TABLE channel_alerts ADD COLUMN red_alert_text TEXT",
+        "ALTER TABLE channel_alerts ADD COLUMN red_alert_entities TEXT",
     ):
         try:
             cursor.execute(col_sql)
@@ -111,6 +115,7 @@ def create_alerts_tables() -> None:
 
 
 def _row_to_settings(row: tuple) -> dict:
+    # Підтримка старих SELECT (17 колонок) і нових (21)
     (
         _id,
         channel_title,
@@ -129,7 +134,11 @@ def _row_to_settings(row: tuple) -> dict:
         last_collection_at,
         created_at,
         updated_at,
+        *extra,
     ) = row
+    yellow_text = yellow_ent = red_text = red_ent = None
+    if len(extra) >= 4:
+        yellow_text, yellow_ent, red_text, red_ent = extra[:4]
     return {
         "id": _id,
         "channel_title": channel_title,
@@ -143,6 +152,10 @@ def _row_to_settings(row: tuple) -> dict:
         "direction_alert_entities": direction_entities,
         "collection_text": collection_text,
         "collection_entities": collection_entities,
+        "yellow_alert_text": yellow_text,
+        "yellow_alert_entities": yellow_ent,
+        "red_alert_text": red_text,
+        "red_alert_entities": red_ent,
         "status": status,
         "parse_all": bool(parse_all),
         "last_collection_at": last_collection_at,
@@ -202,7 +215,9 @@ def get_channel_alerts_settings(user_id: int, channel_id: str | int) -> dict | N
                    end_alert_text, end_alert_entities,
                    direction_alert_text, direction_alert_entities,
                    collection_text, collection_entities,
-                   status, parse_all, last_collection_at, created_at, updated_at
+                   status, parse_all, last_collection_at, created_at, updated_at,
+                   yellow_alert_text, yellow_alert_entities,
+                   red_alert_text, red_alert_entities
             FROM channel_alerts
             WHERE user_id = ? AND channel_id = ?
             LIMIT 1
@@ -244,6 +259,8 @@ def update_channel_alerts_text(
         "end": ("end_alert_text", "end_alert_entities"),
         "direction": ("direction_alert_text", "direction_alert_entities"),
         "collection": ("collection_text", "collection_entities"),
+        "yellow": ("yellow_alert_text", "yellow_alert_entities"),
+        "red": ("red_alert_text", "red_alert_entities"),
     }
     pair = columns.get(text_type)
     if not pair:
@@ -339,7 +356,9 @@ def get_active_alerts_channels() -> list[dict]:
                    end_alert_text, end_alert_entities,
                    direction_alert_text, direction_alert_entities,
                    collection_text, collection_entities,
-                   parse_all
+                   parse_all,
+                   yellow_alert_text, yellow_alert_entities,
+                   red_alert_text, red_alert_entities
             FROM channel_alerts
             WHERE status = 'active'
             """
@@ -362,6 +381,10 @@ def get_active_alerts_channels() -> list[dict]:
                     "collection_text": row[10],
                     "collection_entities": row[11],
                     "parse_all": bool(row[12]),
+                    "yellow_alert_text": row[13] if len(row) > 13 else None,
+                    "yellow_alert_entities": row[14] if len(row) > 14 else None,
+                    "red_alert_text": row[15] if len(row) > 15 else None,
+                    "red_alert_entities": row[16] if len(row) > 16 else None,
                 }
             )
         return out

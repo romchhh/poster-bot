@@ -26,12 +26,21 @@ def get_alerts_main_keyboard(channel_id: int | str, settings: dict) -> InlineKey
             ),
         ],
         [
-            InlineKeyboardButton(text="🚨 Текст початку", callback_data=f"alerts_start_text_{cid}"),
-            InlineKeyboardButton(text="✅ Текст кінця", callback_data=f"alerts_end_text_{cid}"),
+            InlineKeyboardButton(
+                text="🟡 Жовта тривога",
+                callback_data=f"alerts_yellow_text_{cid}",
+            ),
+            InlineKeyboardButton(
+                text="🔴 Червона тривога",
+                callback_data=f"alerts_red_text_{cid}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(text="✅ Відбій", callback_data=f"alerts_end_text_{cid}"),
+            InlineKeyboardButton(text="📣 Пост збору", callback_data=f"alerts_collection_text_{cid}"),
         ],
         [
             InlineKeyboardButton(text="🧭 Напрямок", callback_data=f"alerts_direction_text_{cid}"),
-            InlineKeyboardButton(text="📣 Пост збору", callback_data=f"alerts_collection_text_{cid}"),
         ],
         [
             InlineKeyboardButton(
