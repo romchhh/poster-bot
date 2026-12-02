@@ -13,21 +13,12 @@ from content.alert_regions import (
     region_names,
 )
 from utils.alerts_service import (
+    ALERT_TYPE_UA,
     aggregate_alerts_by_oblast,
     get_alerts_last_error,
     get_ukraine_alerts,
     peek_cached_ukraine_alerts,
 )
-
-ALERT_TYPE_UA: dict[str, str] = {
-    "AIR": "Повітряна",
-    "ARTILLERY": "Артилерія",
-    "URBAN_FIGHTS": "Вуличні бої",
-    "CHEMICAL": "Хімічна",
-    "NUCLEAR": "Ядерна",
-    "INFO": "Інфо",
-    "UNKNOWN": "Невідомо",
-}
 
 
 def _kyiv_now() -> datetime:

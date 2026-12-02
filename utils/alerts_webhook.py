@@ -149,24 +149,44 @@ async def unregister_ukraine_alarm_webhook(url: str | None = None) -> None:
         logger.exception("unregister ukraine alarm webhook")
 
 
+_pending_webhook_payloads: list[Any] = []
+
+
 async def _debounced_process_alert_changes() -> None:
-    """Collapse burst of webhook events into one full sync."""
-    await asyncio.sleep(1.5)
+    """Зливає burst webhook-подій → оновлює кеш AlertRegionModel → пости по громадах."""
+    await asyncio.sleep(1.2)
     async with _process_lock:
-        from utils.alerts_service import process_alert_changes
+        from utils.alerts_service import apply_webhook_regions, process_alert_changes
 
-        await process_alert_changes()
+        payloads = list(_pending_webhook_payloads)
+        _pending_webhook_payloads.clear()
+        applied = 0
+        for payload in payloads:
+            events = apply_webhook_regions(payload)
+            applied += len(events)
+        if applied:
+            logger.info("ukraine-alarm webhook applied %s region event(s) from cache", applied)
+            # Без GET /alerts — працюємо з кешем, оновленим вебхуком
+            await process_alert_changes(use_network=False)
+        else:
+            # ping / порожнє тіло — повний sync (рідко)
+            await process_alert_changes(use_network=True)
 
 
-def _schedule_process() -> None:
+def _schedule_process(payload: Any = None) -> None:
     global _debounce_task
+    if payload is not None:
+        _pending_webhook_payloads.append(payload)
     if _debounce_task and not _debounce_task.done():
         _debounce_task.cancel()
     _debounce_task = asyncio.create_task(_debounced_process_alert_changes())
 
 
 async def handle_ukraine_alarm_webhook(request: web.Request) -> web.Response:
-    """Receive AlertRegionModel (or list) event; then sync full state like ReposterBot."""
+    """
+    Webhook Ukraine Alarm API v3: тіло = AlertRegionModel або list[AlertRegionModel].
+    regionType: State | District | Community; порожній activeAlerts = відбій.
+    """
     try:
         payload: Any = await request.json()
     except Exception:
@@ -177,11 +197,13 @@ async def handle_ukraine_alarm_webhook(request: web.Request) -> web.Response:
     if isinstance(payload, dict):
         rid = payload.get("regionId") or payload.get("region_id")
         name = payload.get("regionName") or payload.get("region_name")
+        rtype = payload.get("regionType") or payload.get("region_type")
         active = payload.get("activeAlerts") or payload.get("active_alerts") or []
         logger.info(
-            "ukraine-alarm webhook: region=%s (%s) active=%s",
+            "ukraine-alarm webhook: region=%s (%s) type=%s active=%s",
             rid,
             name,
+            rtype,
             len(active) if isinstance(active, list) else active,
         )
     elif isinstance(payload, list):
@@ -189,7 +211,7 @@ async def handle_ukraine_alarm_webhook(request: web.Request) -> web.Response:
     else:
         logger.info("ukraine-alarm webhook: ping/empty")
 
-    _schedule_process()
+    _schedule_process(payload)
     return web.json_response({"ok": True})
 
 

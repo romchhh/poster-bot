@@ -1,4 +1,4 @@
-"""Poll Ukraine Alarm API and publish start/end/collection posts."""
+"""Ukraine Alarm API v3: webhook-first alerts for State / District / Community."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ import json
 import logging
 import os
 import random
+import re
 import time
 from datetime import datetime, timedelta
+from typing import Any
 
 import httpx
 
@@ -39,9 +41,31 @@ _ALERTS_CACHE_TTL_SEC = float(os.getenv("ALERTS_CACHE_TTL_SEC", "70") or "70")
 _ALERTS_429_COOLDOWN_SEC = float(os.getenv("ALERTS_429_COOLDOWN_SEC", "65") or "65")
 _alerts_mem: list | None = None
 _alerts_mem_at: float = 0.0
-_alerts_next_fetch_at: float = 0.0  # monotonic — не бити API раніше (після 429)
+_alerts_next_fetch_at: float = 0.0
 _alerts_last_error: str | None = None
 _alerts_fetch_lock: asyncio.Lock | None = None
+# Останні відомі назви регіонів (для текстів відбою після очищення activeAlerts)
+_region_meta: dict[str, dict[str, Any]] = {}
+
+# Legacy oblast keys previously stored in active_alerts.region_id
+_LEGACY_OBLAST_KEYS = frozenset(all_regions)
+
+ALERT_TYPE_UA: dict[str, str] = {
+    "AIR": "Повітряна",
+    "ARTILLERY": "Артилерія",
+    "URBAN_FIGHTS": "Вуличні бої",
+    "CHEMICAL": "Хімічна",
+    "NUCLEAR": "Ядерна",
+    "INFO": "Інфо",
+    "UNKNOWN": "Невідомо",
+}
+
+REGION_TYPE_UA: dict[str, str] = {
+    "State": "область",
+    "District": "район",
+    "Community": "громада",
+    "Null": "регіон",
+}
 
 
 def _alerts_key() -> str | None:
@@ -104,18 +128,172 @@ def peek_cached_ukraine_alerts() -> list | None:
     return _read_disk_cache()
 
 
+def _set_alerts_mem(alerts: list, *, persist: bool = True) -> None:
+    global _alerts_mem, _alerts_mem_at, _alerts_last_error
+    _alerts_mem = list(alerts)
+    _alerts_mem_at = time.monotonic()
+    _alerts_last_error = None
+    if persist:
+        _write_disk_cache(_alerts_mem)
+
+
+def normalize_alert_region(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Нормалізує AlertRegionModel (camelCase / snake_case) до внутрішнього dict."""
+    if not isinstance(payload, dict):
+        return None
+    rid = payload.get("regionId")
+    if rid is None:
+        rid = payload.get("region_id")
+    if rid is None:
+        return None
+    rid = str(rid)
+    region_type = payload.get("regionType") or payload.get("region_type") or "Null"
+    region_name = payload.get("regionName") or payload.get("region_name") or rid
+    region_eng = payload.get("regionEngName") or payload.get("region_eng_name") or ""
+    last_update = payload.get("lastUpdate") or payload.get("last_update")
+    raw_alerts = payload.get("activeAlerts")
+    if raw_alerts is None:
+        raw_alerts = payload.get("active_alerts")
+    if not isinstance(raw_alerts, list):
+        raw_alerts = []
+
+    active: list[dict[str, Any]] = []
+    for a in raw_alerts:
+        if not isinstance(a, dict):
+            continue
+        a_rid = a.get("regionId")
+        if a_rid is None:
+            a_rid = a.get("region_id")
+        active.append(
+            {
+                "regionId": str(a_rid if a_rid is not None else rid),
+                "regionType": a.get("regionType") or a.get("region_type") or region_type,
+                "type": a.get("type") or "UNKNOWN",
+                "lastUpdate": a.get("lastUpdate") or a.get("last_update") or last_update,
+            }
+        )
+
+    return {
+        "regionId": rid,
+        "regionType": str(region_type),
+        "regionName": str(region_name),
+        "regionEngName": str(region_eng),
+        "lastUpdate": last_update,
+        "activeAlerts": active,
+    }
+
+
+def resolve_oblast_key(api_region_id: str) -> str | None:
+    """API regionId (State/District/Community) → наш ключ області (kharkiv, …)."""
+    rid = str(api_region_id)
+    return REGION_ID_TO_OBLAST.get(rid) or OBLAST_ID_TO_KEY.get(rid)
+
+
+def _remember_region_meta(region: dict[str, Any]) -> None:
+    rid = str(region.get("regionId") or "")
+    if not rid:
+        return
+    types = [
+        str(a.get("type") or "UNKNOWN")
+        for a in (region.get("activeAlerts") or [])
+        if isinstance(a, dict)
+    ]
+    _region_meta[rid] = {
+        "region_id": rid,
+        "region_name": region.get("regionName") or rid,
+        "region_type": region.get("regionType") or "Null",
+        "alert_types": types or ["UNKNOWN"],
+        "alert_types_ua": [ALERT_TYPE_UA.get(t, t) for t in (types or ["UNKNOWN"])],
+        "oblast_key": resolve_oblast_key(rid),
+        "last_update": region.get("lastUpdate"),
+    }
+
+
+def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
+    """
+    Застосовує webhook AlertRegionModel (один або список) до in-memory кешу.
+    Порожній activeAlerts = відбій → прибираємо регіон зі списку активних.
+    Повертає список нормалізованих подій.
+    """
+    events: list[dict[str, Any]] = []
+    if isinstance(payload, list):
+        for item in payload:
+            norm = normalize_alert_region(item) if isinstance(item, dict) else None
+            if norm:
+                events.append(norm)
+    elif isinstance(payload, dict):
+        norm = normalize_alert_region(payload)
+        if norm:
+            events.append(norm)
+
+    if not events:
+        return []
+
+    current = list(_alerts_mem) if _alerts_mem is not None else list(_read_disk_cache() or [])
+    by_id = {str(r.get("regionId")): r for r in current if isinstance(r, dict)}
+
+    for ev in events:
+        rid = ev["regionId"]
+        _remember_region_meta(ev)
+        if ev.get("activeAlerts"):
+            by_id[rid] = ev
+        else:
+            by_id.pop(rid, None)
+
+    _set_alerts_mem(list(by_id.values()), persist=True)
+    return events
+
+
+def index_active_api_regions(alerts: list | None) -> dict[str, dict[str, Any]]:
+    """regionId → {name, type, types, oblast_key, last_update} лише з activeAlerts."""
+    out: dict[str, dict[str, Any]] = {}
+    for region in alerts or []:
+        if not isinstance(region, dict):
+            continue
+        rid = str(region.get("regionId") or "")
+        if not rid:
+            continue
+        active = region.get("activeAlerts") or []
+        if not active:
+            continue
+        types = sorted(
+            {
+                str(a.get("type") or "UNKNOWN")
+                for a in active
+                if isinstance(a, dict)
+            }
+        )
+        info = {
+            "region_id": rid,
+            "region_name": region.get("regionName") or rid,
+            "region_type": region.get("regionType") or "Null",
+            "alert_types": types,
+            "alert_types_ua": [ALERT_TYPE_UA.get(t, t) for t in types],
+            "oblast_key": resolve_oblast_key(rid),
+            "last_update": region.get("lastUpdate"),
+        }
+        _region_meta[rid] = info
+        out[rid] = info
+    return out
+
+
 def aggregate_alerts_by_oblast(alerts: list, region_id_to_oblast: dict[str, str]) -> dict[str, dict]:
+    """Для status-page / сумісності: зведення громад у області."""
     result: dict[str, dict] = {
         key: {"has_alert": False, "types": set(), "active_regions": []}
         for key in STATIC_REGION_MAPPING
     }
-    for region in alerts:
+    for region in alerts or []:
         region_id = str(region.get("regionId", ""))
         region_name = region.get("regionName", "")
         active = region.get("activeAlerts", [])
         if not active:
             continue
-        oblast_key = region_id_to_oblast.get(region_id) or OBLAST_ID_TO_KEY.get(region_id)
+        oblast_key = (
+            region_id_to_oblast.get(region_id)
+            or OBLAST_ID_TO_KEY.get(region_id)
+            or resolve_oblast_key(region_id)
+        )
         if not oblast_key:
             continue
         if oblast_key not in result:
@@ -124,7 +302,12 @@ def aggregate_alerts_by_oblast(alerts: list, region_id_to_oblast: dict[str, str]
         result[oblast_key]["has_alert"] = True
         result[oblast_key]["types"].update(types)
         result[oblast_key]["active_regions"].append(
-            {"id": region_id, "name": region_name, "types": types}
+            {
+                "id": region_id,
+                "name": region_name,
+                "types": types,
+                "region_type": region.get("regionType"),
+            }
         )
     return result
 
@@ -154,7 +337,7 @@ async def get_ukraine_alerts_with_retry(max_retries: int = 2) -> list | None:
 async def get_ukraine_alerts(*, force: bool = False) -> list | None:
     """
     GET /alerts з in-memory + disk кешем.
-    Без force повторний запит не раніше ніж ALERTS_CACHE_TTL_SEC (дефолт 70с)
+    Без force повторний запит не раніше ніж ALERTS_CACHE_TTL_SEC
     і не раніше _alerts_next_fetch_at (cooldown після 429).
     """
     global _alerts_mem, _alerts_mem_at, _alerts_last_error, _alerts_next_fetch_at
@@ -192,19 +375,18 @@ async def get_ukraine_alerts(*, force: bool = False) -> list | None:
                     _alerts_last_error = "Неочікуваний формат відповіді API"
                     logger.error("Ukraine Alarm API unexpected JSON type: %s", type(data))
                     return peek_cached_ukraine_alerts()
-                _alerts_mem = data
-                _alerts_mem_at = time.monotonic()
-                _alerts_next_fetch_at = _alerts_mem_at  # allow next after TTL
-                _alerts_last_error = None
-                _write_disk_cache(data)
-                return data
+                normalized = []
+                for item in data:
+                    norm = normalize_alert_region(item) if isinstance(item, dict) else None
+                    if norm and norm.get("activeAlerts"):
+                        normalized.append(norm)
+                _set_alerts_mem(normalized, persist=True)
+                _alerts_next_fetch_at = time.monotonic()
+                return normalized
 
             body = (response.text or "")[:200]
             cooldown = _ALERTS_429_COOLDOWN_SEC
             if response.status_code == 429:
-                # Parse "wait N seconds" if present
-                import re
-
                 m = re.search(r"wait\s+(\d+)\s+seconds", body, re.I)
                 if m:
                     cooldown = max(cooldown, float(m.group(1)) + 2)
@@ -261,9 +443,18 @@ def _entities_to_html(text: str, entities_json: str | None) -> str:
         return escape(text)
 
 
-def _apply_placeholders(text: str, region_name: str, alert_types: list[str]) -> str:
+def _apply_placeholders(text: str, alert_info: dict) -> str:
+    region_name = alert_info.get("region_name") or ""
+    types = alert_info.get("alert_types_ua") or alert_info.get("alert_types") or []
+    oblast_key = alert_info.get("oblast_key")
+    oblast_name = region_names.get(oblast_key, oblast_key or "") if oblast_key else ""
+    region_type = str(alert_info.get("region_type") or "")
+    region_type_ua = REGION_TYPE_UA.get(region_type, region_type)
+
     text = text.replace("{region_name}", region_name)
-    text = text.replace("{alert_types}", ", ".join(alert_types))
+    text = text.replace("{alert_types}", ", ".join(types))
+    text = text.replace("{oblast_name}", oblast_name)
+    text = text.replace("{region_type}", region_type_ua)
     return text
 
 
@@ -286,12 +477,13 @@ async def _send_html(chat_id: int, text_html: str) -> bool:
         return False
 
 
-async def send_start_alert_message(channel_id: str, region_id: str, alert_info: dict, settings: dict) -> None:
+async def send_start_alert_message(
+    channel_id: str, region_id: str, alert_info: dict, settings: dict
+) -> None:
     text = settings.get("start_alert_text") or ""
     if not text.strip():
         return
-    region_name = alert_info["region_name"]
-    text = _apply_placeholders(text, region_name, alert_info.get("alert_types") or [])
+    text = _apply_placeholders(text, alert_info)
     html = _entities_to_html(text, settings.get("start_alert_entities"))
     try:
         await _send_html(int(channel_id), html)
@@ -299,12 +491,13 @@ async def send_start_alert_message(channel_id: str, region_id: str, alert_info: 
         logger.warning("invalid channel_id %s", channel_id)
 
 
-async def send_end_alert_message(channel_id: str, region_id: str, alert_info: dict, settings: dict) -> None:
+async def send_end_alert_message(
+    channel_id: str, region_id: str, alert_info: dict, settings: dict
+) -> None:
     text = settings.get("end_alert_text") or ""
     if not text.strip():
         return
-    region_name = alert_info["region_name"]
-    text = _apply_placeholders(text, region_name, alert_info.get("alert_types") or [])
+    text = _apply_placeholders(text, alert_info)
     html = _entities_to_html(text, settings.get("end_alert_entities"))
     try:
         await _send_html(int(channel_id), html)
@@ -341,68 +534,103 @@ async def process_collection_posts() -> None:
             update_last_collection_at(ch["user_id"], ch["channel_id"])
 
 
+def _channel_watches_oblast(settings: dict, oblast_key: str | None) -> bool:
+    if settings.get("parse_all"):
+        return True
+    if not oblast_key:
+        return False
+    selected = settings.get("regions") or []
+    return oblast_key in selected
+
+
 async def process_single_channel(
     user_id: int,
     channel_id: str,
-    regions: list[str],
     settings: dict,
-    oblast_status: dict[str, dict],
+    active_api: dict[str, dict[str, Any]],
 ) -> None:
-    active_before = {a["region_id"] for a in get_active_alerts_for_channel(user_id, channel_id)}
+    """
+    Пости по кожному API-регіону (громада / район / область), на який підписаний канал.
+    Підписка в UI — області; матчимо через resolve_oblast_key(api_region_id).
+    """
+    rows = get_active_alerts_for_channel(user_id, channel_id)
+    active_before = {str(a["region_id"]) for a in rows}
+    names_before = {
+        str(a["region_id"]): a.get("alert_type") for a in rows
+    }
 
-    for our_region_id in regions:
-        if our_region_id not in STATIC_REGION_MAPPING:
+    # Міграція зі старих oblast-ключів у active_alerts → тихо прибираємо
+    legacy = active_before & _LEGACY_OBLAST_KEYS
+    for lid in legacy:
+        remove_active_alert(user_id, channel_id, lid)
+        active_before.discard(lid)
+
+    relevant_now: dict[str, dict[str, Any]] = {}
+    for rid, info in active_api.items():
+        if _channel_watches_oblast(settings, info.get("oblast_key")):
+            relevant_now[rid] = info
+
+    # Старт по кожній новій громаді/району/області
+    for rid, info in relevant_now.items():
+        if is_alert_active(user_id, channel_id, rid):
             continue
-        status = oblast_status.get(our_region_id) or {
-            "has_alert": False,
-            "types": set(),
-            "active_regions": [],
-        }
-        has_alerts = bool(status["has_alert"])
-        alert_types = sorted(status["types"]) if status["types"] else []
-        alert_info = {
-            "region_name": region_names.get(our_region_id, our_region_id),
-            "alert_types": alert_types,
-            "has_alerts": has_alerts,
-        }
-        currently = is_alert_active(user_id, channel_id, our_region_id)
+        await send_start_alert_message(channel_id, rid, info, settings)
+        add_active_alert(
+            user_id,
+            channel_id,
+            rid,
+            (info.get("alert_types") or ["UNKNOWN"])[0],
+        )
+        active_before.add(rid)
 
-        if has_alerts and not currently:
-            if not active_before:
-                await send_start_alert_message(channel_id, our_region_id, alert_info, settings)
-            add_active_alert(user_id, channel_id, our_region_id, alert_types[0] if alert_types else "UNKNOWN")
-            active_before.add(our_region_id)
-        elif not has_alerts and currently:
-            if len(active_before) == 1 and our_region_id in active_before:
-                await send_end_alert_message(channel_id, our_region_id, alert_info, settings)
-            remove_active_alert(user_id, channel_id, our_region_id)
-            active_before.discard(our_region_id)
+    # Відбій по кожному регіону, якого більше немає в API
+    for rid in list(active_before):
+        if rid in relevant_now:
+            continue
+        meta = dict(_region_meta.get(rid) or {})
+        if not meta:
+            t = names_before.get(rid) or "UNKNOWN"
+            meta = {
+                "region_id": rid,
+                "region_name": rid,
+                "region_type": "Null",
+                "alert_types": [t],
+                "alert_types_ua": [ALERT_TYPE_UA.get(t, t)],
+                "oblast_key": resolve_oblast_key(rid),
+            }
+        await send_end_alert_message(channel_id, rid, meta, settings)
+        remove_active_alert(user_id, channel_id, rid)
+        active_before.discard(rid)
 
 
-async def process_alert_changes() -> None:
+async def process_alert_changes(*, use_network: bool = True) -> None:
+    """
+    Sync каналів із поточним знімком активних регіонів.
+    use_network=False — лише кеш (після webhook upsert), без GET /alerts.
+    """
     channels = get_active_alerts_channels()
     if not channels:
         await process_collection_posts()
         return
 
-    alerts_data = await get_ukraine_alerts_with_retry()
+    if use_network:
+        alerts_data = await get_ukraine_alerts_with_retry()
+    else:
+        alerts_data = peek_cached_ukraine_alerts()
+
     if alerts_data is None:
         await process_collection_posts()
         return
 
-    oblast_status = aggregate_alerts_by_oblast(alerts_data, REGION_ID_TO_OBLAST)
+    active_api = index_active_api_regions(alerts_data)
 
     for channel in channels:
         user_id = channel["user_id"]
         channel_id = channel["channel_id"]
-        if channel.get("parse_all"):
-            regions = list(all_regions)
-        else:
-            regions = channel.get("regions") or []
-        if not regions and not channel.get("parse_all"):
+        if not channel.get("parse_all") and not (channel.get("regions") or []):
             continue
         try:
-            await process_single_channel(user_id, channel_id, regions, channel, oblast_status)
+            await process_single_channel(user_id, channel_id, channel, active_api)
         except Exception:
             logger.exception("channel alerts %s", channel_id)
 

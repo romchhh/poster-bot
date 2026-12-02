@@ -50,8 +50,25 @@ location /health {
 }
 ```
 
-## Поведінка
+## Поведінка (API v3)
 
-- Вхідний POST → debounce ~1.5s → повний sync `GET /api/v3/alerts` і розсилка start/end по каналах (як ReposterBot).
-- Пост збору — окремий cron кожні 5 хв, якщо є активна тривога й текст збору.
-- UI: Налаштування каналу → **Тривоги** (регіони / парсити всі / тексти / увімкн.).
+Webhook тіло = [`AlertRegionModel`](https://api.ukrainealarm.com/swagger/index.html) (або список):
+
+| Поле | Опис |
+|------|------|
+| `regionId` | ID State / District / Community |
+| `regionType` | `State` \| `District` \| `Community` |
+| `regionName` | Назва (громада тощо) |
+| `activeAlerts` | список `Alert` (`type`, `regionId`, …); **порожній = відбій** |
+
+Потік:
+
+1. `POST` webhook → debounce ~1.2s → **оновлення кешу з payload** (без обовʼязкового `GET /alerts`).
+2. Розсилка **окремо по кожній громаді/району/області** з API: старт / відбій.
+3. Підписка в UI лишається на **області**; матчимо `regionId` → область через `REGION_ID_TO_OBLAST`.
+4. `GET /api/v3/alerts` — startup і рідкісний fallback (ліміт ~1 req/хв).
+5. Пост збору — cron кожні 5 хв, якщо є активна тривога й текст збору.
+
+Плейсхолдери текстів: `{region_name}`, `{oblast_name}`, `{region_type}`, `{alert_types}`.
+
+Публічна сторінка статусу: `GET` на той самий webhook URL.

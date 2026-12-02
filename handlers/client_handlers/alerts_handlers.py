@@ -300,7 +300,12 @@ async def alerts_edit_text(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(alerts_channel_id=channel_id, alerts_text_kind=kind)
     await state.set_state(st)
     await callback.message.edit_text(
-        f"✏️ Надішліть текст для <b>{label}</b>.\n\nПлейсхолдери: <code>{{region_name}}</code>, <code>{{alert_types}}</code>",
+        f"✏️ Надішліть текст для <b>{label}</b>.\n\n"
+        "Плейсхолдери:\n"
+        "<code>{region_name}</code> — громада/район/область з API\n"
+        "<code>{oblast_name}</code> — область підписки\n"
+        "<code>{region_type}</code> — область/район/громада\n"
+        "<code>{alert_types}</code> — типи тривог",
         parse_mode="HTML",
     )
     await callback.answer()
