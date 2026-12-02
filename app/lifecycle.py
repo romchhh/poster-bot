@@ -74,7 +74,11 @@ async def register_jobs(bot_instance: Bot) -> None:
 async def on_startup(*_args) -> None:
     from database_functions.create_dbs import create_dbs
     from utils.copy_utils.copy_mirror_monitor import start_copy_mirror_monitor
-    from utils.alerts_service import process_alert_changes
+    from utils.alerts_service import (
+        bootstrap_ukraine_alarm_snapshot,
+        hydrate_alerts_cache_from_db,
+        process_alert_changes,
+    )
     from utils.alerts_webhook import (
         alerts_webhook_url,
         register_ukraine_alarm_webhook,
@@ -84,8 +88,6 @@ async def on_startup(*_args) -> None:
     ensure_runtime_dirs()
     create_dbs()
     try:
-        from utils.alerts_service import hydrate_alerts_cache_from_db
-
         n = hydrate_alerts_cache_from_db()
         logger.info("Ukraine Alarm snapshot hydrated from DB: %s region(s)", n)
     except Exception:
@@ -126,8 +128,9 @@ async def on_startup(*_args) -> None:
                 f"Не вдалося зареєструвати webhook → {alerts_webhook_url()}",
                 alert_key="ukraine_alarm_webhook_register",
             )
-        # Initial sync once at boot (webhook may be quiet)
-        await process_alert_changes()
+        # Повна ініціалізація БД тривог з API (жовті/червоні рівні)
+        await bootstrap_ukraine_alarm_snapshot()
+        await process_alert_changes(use_network=False)
     except Exception as e:
         logger.exception("Ukraine Alarm webhook startup failed")
         try:

@@ -217,12 +217,34 @@ def peek_cached_ukraine_alerts() -> list | None:
 
 
 def hydrate_alerts_cache_from_db() -> int:
-    """Підвантажити знімок з БД у памʼять (startup)."""
+    """Підвантажити знімок з БД у памʼять (startup fallback)."""
     global _alerts_mem, _alerts_mem_at
     rows = list_ukraine_alarm_regions()
     _alerts_mem = list(rows)
-    _alerts_mem_at = time.monotonic()
+    # Застарілий TTL, щоб bootstrap міг одразу зробити force GET
+    _alerts_mem_at = 0.0
     return len(rows)
+
+
+async def bootstrap_ukraine_alarm_snapshot() -> int:
+    """
+    При старті бота: force GET /alerts → памʼять + SQLite (повна заміна знімка).
+    Якщо API недоступне — лишаємо hydrate з БД.
+    """
+    data = await get_ukraine_alerts(force=True)
+    if data is not None:
+        logger.info(
+            "Ukraine Alarm snapshot bootstrapped from API: %s region(s)",
+            len(data),
+        )
+        return len(data)
+    cached = peek_cached_ukraine_alerts() or []
+    logger.warning(
+        "Ukraine Alarm bootstrap API failed (%s) — using DB/cache: %s region(s)",
+        get_alerts_last_error() or "unknown",
+        len(cached),
+    )
+    return len(cached)
 
 
 def _set_alerts_mem(
@@ -889,19 +911,20 @@ async def process_single_channel(
 async def process_alert_changes(*, use_network: bool = True) -> None:
     """
     Sync каналів із поточним знімком активних регіонів.
-    use_network=False — лише кеш (після webhook upsert), без GET /alerts.
+    use_network=True спочатку оновлює знімок API→БД навіть без підписаних каналів.
+    use_network=False — лише кеш (після webhook upsert / після bootstrap).
     """
-    channels = get_active_alerts_channels()
-    if not channels:
-        await process_collection_posts()
-        return
-
     if use_network:
         alerts_data = await get_ukraine_alerts_with_retry()
     else:
         alerts_data = peek_cached_ukraine_alerts()
 
     if alerts_data is None:
+        await process_collection_posts()
+        return
+
+    channels = get_active_alerts_channels()
+    if not channels:
         await process_collection_posts()
         return
 
