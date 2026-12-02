@@ -3,6 +3,7 @@ from __future__ import annotations
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from content.alert_regions import all_regions, region_names
+from texts import Btn
 from utils.ui_emoji import Icon
 
 
@@ -97,7 +98,11 @@ def get_alerts_regions_keyboard(channel_id: int | str, selected: list[str]) -> I
     rows.append(
         [
             InlineKeyboardButton(text="💾 Зберегти", callback_data=f"alerts_save_regions_{cid}"),
-            InlineKeyboardButton(text="◀️ Назад", callback_data=f"alerts_manage_{cid}"),
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data=f"alerts_manage_{cid}",
+                icon_custom_emoji_id=Icon.back,
+            ),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -110,5 +115,29 @@ def get_alerts_text_keyboard(channel_id: int | str, kind: str, has_text: bool) -
     ]
     if has_text:
         rows.append([InlineKeyboardButton(text="🗑 Видалити", callback_data=f"alerts_clear_text_{cid}_{kind}")])
-    rows.append([InlineKeyboardButton(text="◀️ Назад", callback_data=f"alerts_manage_{cid}")])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data=f"alerts_manage_{cid}",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_alerts_text_input_cancel_keyboard(channel_id: int | str, kind: str) -> InlineKeyboardMarkup:
+    """Одна кнопка «Скасувати» = вихід з вводу + назад у меню тексту цього типу."""
+    cid = str(channel_id)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Btn.cancel,
+                    callback_data=f"alerts_{kind}_text_{cid}",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        ]
+    )

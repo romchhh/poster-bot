@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 
 from aiogram import F, Router, types
@@ -21,6 +22,7 @@ from database_functions.channels_db import get_channel_by_id
 from keyboards.client_keyboards.alerts_keyboards import (
     get_alerts_main_keyboard,
     get_alerts_regions_keyboard,
+    get_alerts_text_input_cancel_keyboard,
     get_alerts_text_keyboard,
 )
 from states.client_states import AlertsStates
@@ -78,6 +80,29 @@ def _entities_from_message(message: types.Message) -> str | None:
     return json.dumps(data, ensure_ascii=False)
 
 
+def _preview_text(settings: dict, text_key: str, ent_key: str) -> str:
+    raw = settings.get(text_key) or ""
+    if not raw:
+        return "—"
+    ent = settings.get(ent_key)
+    if ent:
+        try:
+            entities_data = json.loads(ent)
+            entities = [
+                MessageEntity(
+                    type=e["type"],
+                    offset=e["offset"],
+                    length=e["length"],
+                    **{k: v for k, v in e.items() if k in ("url", "custom_emoji_id")},
+                )
+                for e in entities_data
+            ]
+            return convert_entities_to_html(raw, entities)
+        except Exception:
+            pass
+    return raw
+
+
 def _settings_summary(settings: dict) -> str:
     if settings.get("parse_all"):
         regions_text = f"Усі області ({len(all_regions)})"
@@ -90,45 +115,30 @@ def _settings_summary(settings: dict) -> str:
     status = "🟢 Активно" if settings.get("status") == "active" else "⏸ Призупинено"
     parse_all = "✅ Парсити всі" if settings.get("parse_all") else "☑️ Парсити всі"
 
-    def preview(key: str, entities_key: str) -> str:
-        raw = settings.get(key) or ""
-        if not raw:
-            return "—"
-        ent = settings.get(entities_key)
-        if ent:
-            try:
-                entities_data = json.loads(ent)
-                entities = [
-                    MessageEntity(
-                        type=e["type"],
-                        offset=e["offset"],
-                        length=e["length"],
-                        **{k: v for k, v in e.items() if k in ("url", "custom_emoji_id")},
-                    )
-                    for e in entities_data
-                ]
-                return convert_entities_to_html(raw, entities)
-            except Exception:
-                pass
-        return raw[:200]
-
-    yellow_preview = preview("yellow_alert_text", "yellow_alert_entities")
+    yellow_preview = _preview_text(settings, "yellow_alert_text", "yellow_alert_entities")
     if yellow_preview == "—" and settings.get("start_alert_text"):
-        yellow_preview = preview("start_alert_text", "start_alert_entities") + " <i>(legacy)</i>"
-    red_preview = preview("red_alert_text", "red_alert_entities")
+        yellow_preview = (
+            _preview_text(settings, "start_alert_text", "start_alert_entities")
+            + " <i>(legacy)</i>"
+        )
+    red_preview = _preview_text(settings, "red_alert_text", "red_alert_entities")
     if red_preview == "—" and settings.get("start_alert_text"):
-        red_preview = preview("start_alert_text", "start_alert_entities") + " <i>(legacy)</i>"
+        red_preview = (
+            _preview_text(settings, "start_alert_text", "start_alert_entities")
+            + " <i>(legacy)</i>"
+        )
 
+    title = html.escape(str(settings.get("channel_title") or ""))
     return (
-        f"🚨 <b>Тривоги</b> · {settings.get('channel_title', '')}\n\n"
+        f"🚨 <b>Тривоги</b> · {title}\n\n"
         f"<b>Статус:</b> {status}\n<b>{parse_all}</b>\n"
         f"<b>Області підписки:</b> {regions_text}\n"
         f"<i>Пости йдуть по громадах/районах API (жовта / червона окремо).</i>\n\n"
         f"<b>🟡 Жовта:</b> {yellow_preview}\n"
         f"<b>🔴 Червона:</b> {red_preview}\n"
-        f"<b>✅ Відбій:</b> {preview('end_alert_text', 'end_alert_entities')}\n"
-        f"<b>Напрямок:</b> {preview('direction_alert_text', 'direction_alert_entities')}\n"
-        f"<b>Збір (кожні 30 хв):</b> {preview('collection_text', 'collection_entities')}"
+        f"<b>✅ Відбій:</b> {_preview_text(settings, 'end_alert_text', 'end_alert_entities')}\n"
+        f"<b>Напрямок:</b> {_preview_text(settings, 'direction_alert_text', 'direction_alert_entities')}\n"
+        f"<b>Збір (кожні 30 хв):</b> {_preview_text(settings, 'collection_text', 'collection_entities')}"
     )
 
 
@@ -146,18 +156,56 @@ async def _ensure_settings(user_id: int, channel_id: str) -> dict | None:
     return get_channel_alerts_settings(user_id, channel_id)
 
 
+async def _show_alerts_manage(
+    message: types.Message,
+    user_id: int,
+    channel_id: str,
+    *,
+    as_new: bool = False,
+) -> bool:
+    settings = await _ensure_settings(user_id, channel_id)
+    if not settings:
+        return False
+    text = _settings_summary(settings)
+    kb = get_alerts_main_keyboard(channel_id, settings)
+    if as_new:
+        await message.answer(text, reply_markup=kb, parse_mode="HTML")
+    else:
+        await message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    return True
+
+
+async def _show_text_menu(
+    message: types.Message,
+    user_id: int,
+    channel_id: str,
+    kind: str,
+    *,
+    as_new: bool = False,
+) -> bool:
+    if kind not in _TEXT_KINDS:
+        return False
+    settings = get_channel_alerts_settings(user_id, channel_id)
+    if not settings:
+        return False
+    text_key, ent_key, _, label = _TEXT_KINDS[kind]
+    current = _preview_text(settings, text_key, ent_key)
+    kb = get_alerts_text_keyboard(channel_id, kind, bool(settings.get(text_key)))
+    text = f"<b>Текст {label}</b>\n\nПоточний:\n{current}"
+    if as_new:
+        await message.answer(text, reply_markup=kb, parse_mode="HTML")
+    else:
+        await message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    return True
+
+
 @router.callback_query(F.data.startswith("alerts_manage_"))
 async def alerts_manage(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     channel_id = callback.data.removeprefix("alerts_manage_")
-    user_id = callback.from_user.id
-    settings = await _ensure_settings(user_id, channel_id)
-    if not settings:
+    if not await _show_alerts_manage(callback.message, callback.from_user.id, channel_id):
         await callback.answer("❌ Канал не знайдено", show_alert=True)
         return
-    text = _settings_summary(settings)
-    kb = get_alerts_main_keyboard(channel_id, settings)
-    await callback.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
     await callback.answer()
 
 
@@ -171,7 +219,11 @@ async def alerts_toggle_status(callback: types.CallbackQuery, state: FSMContext)
         return
     new_status = "paused" if settings["status"] == "active" else "active"
     update_channel_alerts_status(user_id, channel_id, new_status)
-    await alerts_manage(callback, state)
+    await state.clear()
+    if not await _show_alerts_manage(callback.message, user_id, channel_id):
+        await callback.answer("❌ Канал не знайдено", show_alert=True)
+        return
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("alerts_delete_"))
@@ -210,7 +262,11 @@ async def alerts_toggle_parse_all(callback: types.CallbackQuery, state: FSMConte
         await callback.answer("❌ Немає налаштувань")
         return
     update_channel_alerts_parse_all(user_id, channel_id, not settings.get("parse_all"))
-    await alerts_manage(callback, state)
+    await state.clear()
+    if not await _show_alerts_manage(callback.message, user_id, channel_id):
+        await callback.answer("❌ Канал не знайдено", show_alert=True)
+        return
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("alerts_regions_"))
@@ -278,31 +334,23 @@ async def alerts_save_regions(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     data = await state.get_data()
     regions = data.get("temp_regions") or []
-    if update_channel_alerts_regions(user_id, channel_id, regions):
-        await callback.answer("✅ Збережено")
-    else:
-        await callback.answer("❌ Помилка збереження")
-    await alerts_manage(callback, state)
+    ok = update_channel_alerts_regions(user_id, channel_id, regions)
+    await state.clear()
+    if not await _show_alerts_manage(callback.message, user_id, channel_id):
+        await callback.answer("❌ Канал не знайдено", show_alert=True)
+        return
+    await callback.answer("✅ Збережено" if ok else "❌ Помилка збереження")
 
 
 def _text_menu_handler(kind: str):
     prefix = f"alerts_{kind}_text_"
 
     async def handler(callback: types.CallbackQuery, state: FSMContext):
+        await state.clear()
         channel_id = callback.data.removeprefix(prefix)
-        user_id = callback.from_user.id
-        settings = get_channel_alerts_settings(user_id, channel_id)
-        if not settings:
+        if not await _show_text_menu(callback.message, callback.from_user.id, channel_id, kind):
             await callback.answer("❌ Немає налаштувань")
             return
-        text_key, ent_key, _, label = _TEXT_KINDS[kind]
-        current = settings.get(text_key) or "—"
-        kb = get_alerts_text_keyboard(channel_id, kind, bool(settings.get(text_key)))
-        await callback.message.edit_text(
-            f"<b>Текст {label}</b>\n\nПоточний:\n{current}",
-            reply_markup=kb,
-            parse_mode="HTML",
-        )
         await callback.answer()
 
     return handler
@@ -330,6 +378,7 @@ async def alerts_edit_text(callback: types.CallbackQuery, state: FSMContext):
         "<code>{alert_types}</code> — типи тривог\n"
         "<code>{danger_level}</code> — жовта / червона",
         parse_mode="HTML",
+        reply_markup=get_alerts_text_input_cancel_keyboard(channel_id, kind),
     )
     await callback.answer()
 
@@ -340,9 +389,12 @@ async def alerts_clear_text(callback: types.CallbackQuery, state: FSMContext):
     if kind not in _TEXT_KINDS:
         await callback.answer("❌")
         return
+    await state.clear()
     update_channel_alerts_text(callback.from_user.id, channel_id, kind, None, None)
+    if not await _show_text_menu(callback.message, callback.from_user.id, channel_id, kind):
+        await callback.answer("❌ Немає налаштувань")
+        return
     await callback.answer("Видалено")
-    await alerts_manage(callback, state)
 
 
 async def _save_text_message(message: types.Message, state: FSMContext):
@@ -353,20 +405,26 @@ async def _save_text_message(message: types.Message, state: FSMContext):
         await message.answer("❌ Сесію втрачено")
         await state.clear()
         return
-    text = message.text or message.caption or ""
+    text = (message.text or message.caption or "").strip()
+    if not text:
+        await message.answer(
+            "❌ Порожній текст. Надішліть текст або натисніть «Скасувати».",
+            reply_markup=get_alerts_text_input_cancel_keyboard(channel_id, kind),
+        )
+        return
     entities = _entities_from_message(message)
+    await state.clear()
     if update_channel_alerts_text(message.from_user.id, channel_id, kind, text, entities):
         await message.answer("✅ Збережено")
-        settings = get_channel_alerts_settings(message.from_user.id, channel_id)
-        if settings:
-            await message.answer(
-                _settings_summary(settings),
-                reply_markup=get_alerts_main_keyboard(channel_id, settings),
-                parse_mode="HTML",
-            )
+        await _show_text_menu(
+            message,
+            message.from_user.id,
+            channel_id,
+            kind,
+            as_new=True,
+        )
     else:
         await message.answer("❌ Не вдалося зберегти")
-    await state.clear()
 
 
 for _k, (_, _, st, _) in _TEXT_KINDS.items():
