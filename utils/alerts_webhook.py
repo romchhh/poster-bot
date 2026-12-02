@@ -236,30 +236,18 @@ async def handle_alerts_status_page(request: web.Request) -> web.Response:
         text=html_body,
         content_type="text/html",
         charset="utf-8",
-        headers={"Cache-Control": "public, max-age=30"},
+        headers={"Cache-Control": "no-store"},
     )
 
 
 async def handle_alerts_status_json(request: web.Request) -> web.Response:
-    from utils.alerts_status_page import load_alerts_snapshot
+    from utils.alerts_status_page import load_alerts_snapshot, snapshot_to_live_payload
 
     view = await load_alerts_snapshot()
-    # JSON без зайвого HTML; sets → lists already
-    payload = {
-        "ok": not bool(view.get("error")),
-        "generated_at": view.get("generated_at"),
-        "cached": view.get("cached"),
-        "error": view.get("error"),
-        "active_oblasts": view.get("active_oblasts"),
-        "quiet_oblasts": view.get("quiet_oblasts"),
-        "total_api_regions": view.get("total_api_regions"),
-        "oblasts_on": view.get("oblasts_on"),
-        "oblasts_off": [
-            {"key": r["key"], "title": r["title"]} for r in (view.get("oblasts_off") or [])
-        ],
-        "orphans": view.get("orphans"),
-    }
-    return web.json_response(payload)
+    return web.json_response(
+        snapshot_to_live_payload(view),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def build_alerts_app() -> web.Application:

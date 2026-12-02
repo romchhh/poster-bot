@@ -209,15 +209,83 @@ def _build_view(
     }
 
 
+def snapshot_to_live_payload(view: dict[str, Any]) -> dict[str, Any]:
+    """JSON для live-оновлення карти/карток без reload."""
+    regions = []
+    for row in view.get("regions_on") or []:
+        regions.append(
+            {
+                "id": row.get("id"),
+                "name": row.get("name"),
+                "region_type": row.get("region_type"),
+                "types": list(row.get("types") or []),
+                "danger": row.get("danger"),
+                "levels": list(row.get("levels") or []),
+                "oblast_key": row.get("oblast_key"),
+                "oblast_name": row.get("oblast_name"),
+                "last_update": row.get("last_update"),
+            }
+        )
+    oblasts_on = []
+    for row in view.get("oblasts_on") or []:
+        oblasts_on.append(
+            {
+                "key": row.get("key"),
+                "title": row.get("title"),
+                "danger": row.get("danger"),
+                "sub_count": row.get("sub_count") or len(row.get("subs") or []),
+                "types": list(row.get("types") or []),
+            }
+        )
+    return {
+        "ok": not bool(view.get("error")),
+        "generated_at": view.get("generated_at"),
+        "db_updated_at": view.get("db_updated_at"),
+        "db_source": view.get("db_source"),
+        "cached": view.get("cached"),
+        "error": view.get("error"),
+        "yellow_regions": view.get("yellow_regions", 0),
+        "red_regions": view.get("red_regions", 0),
+        "active_regions": view.get("active_regions", 0),
+        "active_oblasts": view.get("active_oblasts", 0),
+        "quiet_oblasts": view.get("quiet_oblasts", 0),
+        "total_api_regions": view.get("total_api_regions", 0),
+        "oblasts_on": oblasts_on,
+        "oblasts_off": [
+            {"key": r["key"], "title": r["title"]} for r in (view.get("oblasts_off") or [])
+        ],
+        "regions_on": regions,
+    }
+
+
 def render_alerts_status_html(view: dict[str, Any]) -> str:
     e = html.escape
     err_banner = ""
     if view.get("error"):
-        err_banner = f'<div class="banner warn">{e(view["error"])}</div>'
+        err_banner = (
+            f'<div id="err-banner" class="banner warn">{e(view["error"])}</div>'
+        )
+    else:
+        err_banner = '<div id="err-banner" class="banner warn" hidden></div>'
 
     db_ts = view.get("db_updated_at") or view.get("generated_at")
     db_src = view.get("db_source") or ("db" if view.get("cached") else "live")
     cache_note = f"БД · {db_src}"
+
+    try:
+        from utils.alerts_webhook import alerts_webhook_path
+
+        json_path = alerts_webhook_path().rstrip("/") + "/json"
+    except Exception:
+        json_path = "/webhooks/ukraine-alarm/json"
+
+    import json as _json
+
+    svg_map_json = _json.dumps(_SVG_ID_TO_KEY, ensure_ascii=False)
+    names_json = _json.dumps(region_names, ensure_ascii=False)
+    type_ua_json = _json.dumps(ALERT_TYPE_UA, ensure_ascii=False)
+    region_type_ua_json = _json.dumps(REGION_TYPE_UA, ensure_ascii=False)
+    json_path_json = _json.dumps(json_path, ensure_ascii=False)
 
     # Картки регіонів як на map.ukrainealarm.com: громада/район + рівень AIR
     by_oblast: dict[str, list[dict]] = {}
@@ -303,7 +371,6 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <meta http-equiv="refresh" content="90"/>
   <title>SkyPost · Тривоги</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
@@ -561,6 +628,23 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     .mono {{ font-variant-numeric: tabular-nums; }}
     .empty {{ color: var(--muted); border: 1px dashed var(--line); padding: 18px; }}
     .n.yellow {{ color: var(--yellow); }}
+    .live-dot {{
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      margin-right: 6px;
+      vertical-align: 1px;
+      box-shadow: 0 0 0 0 rgba(61, 186, 110, 0.55);
+      animation: livePulse 1.6s ease-out infinite;
+    }}
+    .live-dot.off {{ background: var(--warn); animation: none; }}
+    @keyframes livePulse {{
+      0% {{ box-shadow: 0 0 0 0 rgba(61, 186, 110, 0.55); }}
+      70% {{ box-shadow: 0 0 0 8px rgba(61, 186, 110, 0); }}
+      100% {{ box-shadow: 0 0 0 0 rgba(61, 186, 110, 0); }}
+    }}
     footer {{
       margin-top: 28px;
       color: var(--muted);
@@ -576,18 +660,23 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
 <body>
   <div class="wrap">
     <h1 class="brand">Sky<span>Post</span> · Alerts</h1>
-    <div class="sub">Ukraine Alarm · знімок БД {e(str(db_ts))} · {e(cache_note)} · регіони API · auto-refresh 90s</div>
+    <div class="sub" id="status-sub">
+      <span class="live-dot" id="live-dot" title="live"></span>
+      Ukraine Alarm · знімок БД <span id="db-ts">{e(str(db_ts))}</span>
+      · <span id="cache-note">{e(cache_note)}</span>
+      · live 5s
+    </div>
     {err_banner}
     <div class="stats">
-      <div class="stat"><div class="n hot">{view.get('red_regions', 0)}</div><div class="l">Червона</div></div>
-      <div class="stat"><div class="n yellow">{view.get('yellow_regions', 0)}</div><div class="l">Жовта</div></div>
-      <div class="stat"><div class="n">{view.get('active_regions', 0)}</div><div class="l">Активних регіонів</div></div>
-      <div class="stat"><div class="n">{view.get('quiet_oblasts', 0)}</div><div class="l">Областей без тривоги</div></div>
+      <div class="stat"><div class="n hot" id="stat-red">{view.get('red_regions', 0)}</div><div class="l">Червона</div></div>
+      <div class="stat"><div class="n yellow" id="stat-yellow">{view.get('yellow_regions', 0)}</div><div class="l">Жовта</div></div>
+      <div class="stat"><div class="n" id="stat-active">{view.get('active_regions', 0)}</div><div class="l">Активних регіонів</div></div>
+      <div class="stat"><div class="n" id="stat-quiet">{view.get('quiet_oblasts', 0)}</div><div class="l">Областей без тривоги</div></div>
     </div>
 
     <section class="map-block">
       <h2>Карта (агрегат по області)</h2>
-      {map_html}
+      <div id="map-root">{map_html}</div>
       <div class="map-legend">
         <span><i class="lg-quiet"></i>тихо</span>
         <span><i class="lg-yellow"></i>жовта</span>
@@ -597,12 +686,12 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
 
     <section class="regions-block">
       <h2>Тривоги по регіонах</h2>
-      {regions_table}
+      <div id="regions-root">{regions_table}</div>
     </section>
 
     <section class="quiet">
       <h2>Області без активної тривоги</h2>
-      <ul>{quiet}</ul>
+      <ul id="quiet-list">{quiet}</ul>
     </section>
 
     <footer>
@@ -610,6 +699,207 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       карта областей: @svg-maps/ukraine (CC BY 4.0) · не офіційний канал ДСНС
     </footer>
   </div>
+  <script>
+  (function () {{
+    const JSON_URL = {json_path_json};
+    const SVG_ID_TO_KEY = {svg_map_json};
+    const REGION_NAMES = {names_json};
+    const TYPE_UA = {type_ua_json};
+    const REGION_TYPE_UA = {region_type_ua_json};
+    const POLL_MS = 5000;
+    let lastSig = "";
+    let failStreak = 0;
+
+    function esc(s) {{
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }}
+    function dangerClass(d) {{
+      if (d === "red") return "alert-red";
+      if (d === "yellow") return "alert-yellow";
+      return "quiet";
+    }}
+    function dangerLabel(d) {{
+      if (d === "red") return "червона";
+      if (d === "yellow") return "жовта";
+      return "тихо";
+    }}
+    function typeLabel(t) {{ return TYPE_UA[t] || t; }}
+    function fmtTs(raw) {{
+      if (!raw) return "—";
+      try {{
+        const s = String(raw).replace("Z", "+00:00");
+        const dt = new Date(s);
+        if (Number.isNaN(dt.getTime())) return esc(String(raw).slice(0, 32));
+        return new Intl.DateTimeFormat("uk-UA", {{
+          timeZone: "Europe/Kyiv",
+          day: "2-digit", month: "2-digit", year: "numeric",
+          hour: "2-digit", minute: "2-digit", second: "2-digit",
+          hour12: false
+        }}).format(dt).replace(",", "");
+      }} catch (_) {{
+        return esc(String(raw).slice(0, 32));
+      }}
+    }}
+
+    function applyMap(oblastsOn) {{
+      const byKey = Object.create(null);
+      (oblastsOn || []).forEach(function (r) {{ byKey[r.key] = r; }});
+      document.querySelectorAll("#map-root path.oblast").forEach(function (path) {{
+        const svgId = path.id;
+        const key = SVG_ID_TO_KEY[svgId];
+        const row = key ? byKey[key] : null;
+        const danger = row ? row.danger : null;
+        path.setAttribute("class", "oblast " + dangerClass(danger));
+        const name = REGION_NAMES[key] || svgId;
+        let title = name + " — тихо";
+        if (row) {{
+          const n = row.sub_count || 0;
+          title = name + " — " + dangerLabel(danger) + " (" + n + " зон)";
+        }}
+        path.setAttribute("aria-label", title);
+        let tEl = path.querySelector("title");
+        if (!tEl) {{
+          tEl = document.createElementNS("http://www.w3.org/2000/svg", "title");
+          path.insertBefore(tEl, path.firstChild);
+        }}
+        tEl.textContent = title;
+      }});
+    }}
+
+    function airLabel(row) {{
+      const types = row.types || [];
+      const danger = row.danger || "red";
+      const hasAir = types.indexOf("AIR") >= 0;
+      if (danger === "yellow") return "Повітряна тривога (жовтий рівень)";
+      if (hasAir && danger === "red") return "Повітряна тривога (червоний рівень)";
+      if (hasAir) return "Повітряна тривога";
+      return "";
+    }}
+
+    function renderRegions(regionsOn) {{
+      const root = document.getElementById("regions-root");
+      if (!root) return;
+      const byOblast = Object.create(null);
+      (regionsOn || []).forEach(function (row) {{
+        const k = row.oblast_name || "Інше";
+        if (!byOblast[k]) byOblast[k] = [];
+        byOblast[k].push(row);
+      }});
+      const titles = Object.keys(byOblast).sort(function (a, b) {{
+        return a.localeCompare(b, "uk");
+      }});
+      if (!titles.length) {{
+        root.innerHTML = "<p class='empty'>Зараз активних тривог по регіонах немає.</p>";
+        return;
+      }}
+      root.innerHTML = titles.map(function (oblastTitle) {{
+        const cards = byOblast[oblastTitle].map(function (row) {{
+          const danger = row.danger || "red";
+          const rtype = REGION_TYPE_UA[row.region_type] || row.region_type || "";
+          const air = airLabel(row);
+          const other = (row.types || []).filter(function (t) {{ return t !== "AIR"; }})
+            .map(typeLabel);
+          let level = air ? "<div class='region-level'>" + esc(air) + "</div>" : "";
+          if (!air && other.length) {{
+            level = "<div class='region-level'>" + esc(other.join(", ")) + "</div>";
+          }}
+          const extras = other.length
+            ? "<div class='region-extra'>" + other.map(function (t) {{
+                return "<span class='tag'>" + esc(t) + "</span>";
+              }}).join("") + "</div>"
+            : "";
+          return (
+            "<article class='region-card danger-" + esc(danger) + "'>" +
+              "<div class='region-badge badge-" + esc(danger) + "'>" + esc(dangerLabel(danger)) + "</div>" +
+              "<div class='region-body'>" +
+                "<h3>" + esc(row.name || row.id || "") + "</h3>" +
+                "<div class='region-meta'>" + esc(rtype) + " · " + esc(oblastTitle) + "</div>" +
+                level + extras +
+                "<div class='region-time mono muted'>" + fmtTs(row.last_update) + "</div>" +
+              "</div>" +
+            "</article>"
+          );
+        }}).join("");
+        return (
+          "<div class='oblast-group'>" +
+            "<h3 class='oblast-title'>" + esc(oblastTitle) +
+            " <span class='muted'>(" + byOblast[oblastTitle].length + ")</span></h3>" +
+            "<div class='region-grid'>" + cards + "</div>" +
+          "</div>"
+        );
+      }}).join("");
+    }}
+
+    function renderQuiet(oblastsOff) {{
+      const ul = document.getElementById("quiet-list");
+      if (!ul) return;
+      ul.innerHTML = (oblastsOff || []).map(function (r) {{
+        return "<li><span>" + esc(r.title) + "</span><span class='ok'>тихо</span></li>";
+      }}).join("");
+    }}
+
+    function applyView(data) {{
+      const sig = JSON.stringify({{
+        y: data.yellow_regions, r: data.red_regions, a: data.active_regions,
+        u: data.db_updated_at || data.generated_at,
+        o: (data.oblasts_on || []).map(function (x) {{ return x.key + ":" + x.danger; }}),
+        n: (data.regions_on || []).map(function (x) {{ return x.id + ":" + x.danger; }})
+      }});
+      const banner = document.getElementById("err-banner");
+      if (banner) {{
+        if (data.error) {{
+          banner.hidden = false;
+          banner.textContent = data.error;
+        }} else {{
+          banner.hidden = true;
+          banner.textContent = "";
+        }}
+      }}
+      const set = function (id, v) {{
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(v == null ? 0 : v);
+      }};
+      set("stat-red", data.red_regions);
+      set("stat-yellow", data.yellow_regions);
+      set("stat-active", data.active_regions);
+      set("stat-quiet", data.quiet_oblasts);
+      const dbTs = document.getElementById("db-ts");
+      if (dbTs) dbTs.textContent = data.db_updated_at || data.generated_at || "—";
+      const note = document.getElementById("cache-note");
+      if (note) note.textContent = "БД · " + (data.db_source || (data.cached ? "db" : "live"));
+      if (sig === lastSig) return;
+      lastSig = sig;
+      applyMap(data.oblasts_on || []);
+      renderRegions(data.regions_on || []);
+      renderQuiet(data.oblasts_off || []);
+    }}
+
+    async function tick() {{
+      const dot = document.getElementById("live-dot");
+      try {{
+        const res = await fetch(JSON_URL, {{ cache: "no-store" }});
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        failStreak = 0;
+        if (dot) dot.classList.remove("off");
+        applyView(data);
+      }} catch (err) {{
+        failStreak += 1;
+        if (dot && failStreak >= 2) dot.classList.add("off");
+      }}
+    }}
+
+    tick();
+    setInterval(tick, POLL_MS);
+    document.addEventListener("visibilitychange", function () {{
+      if (!document.hidden) tick();
+    }});
+  }})();
+  </script>
 </body>
 </html>
 """
