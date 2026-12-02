@@ -23,7 +23,14 @@ from database_functions.clone_db import (
     toggle_copy_bell,
     toggle_copy_pause,
 )
-from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER, list_copy_donors, scope_has_copy_mirror_config
+from database_functions.copy_mirror_db import (
+    SCOPE_CHANNEL,
+    SCOPE_FOLDER,
+    list_copy_donors,
+    remove_copy_donor,
+    scope_has_copy_mirror_config,
+    toggle_copy_donor_active,
+)
 from database_functions.folders_db import get_folder_by_id, get_user_folders
 from database_functions.watermark_db import has_watermark
 from keyboards.client_keyboards.copy_mirror_keyboards import get_copy_manage_keyboard
@@ -385,11 +392,33 @@ async def copy_donor_click_cb(callback: types.CallbackQuery, state: FSMContext) 
 
     donor_title = html.escape((row_d[1] or str(donor_channel_id)).strip())
     donor_url = telegram_tme_chat_url(donor_channel_id)
+    is_active = bool(row_d[3]) if len(row_d) > 3 else True
+    status = (row_d[4] if len(row_d) > 4 else "active") or "active"
+    status_ua = {
+        "active": "Активний",
+        "disabled": "Вимкнений",
+        "error": "Помилка",
+    }.get(str(status), str(status))
 
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from texts import Copy
 
     rows: list[list[InlineKeyboardButton]] = [
         [InlineKeyboardButton(text="Відкрити в Telegram", url=donor_url, icon_custom_emoji_id=Icon.link)],
+        [
+            InlineKeyboardButton(
+                text=Copy.donor_disable if is_active else Copy.donor_enable,
+                callback_data=f"cpy_dtog:{st}:{scope_id}:{donor_channel_id}",
+                icon_custom_emoji_id=Icon.ok if not is_active else Icon.cancel,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.donor_remove,
+                callback_data=f"cpy_drm:{st}:{scope_id}:{donor_channel_id}",
+                icon_custom_emoji_id=Icon.trash,
+            )
+        ],
     ]
     if st == "c":
         rows.append(
@@ -407,12 +436,57 @@ async def copy_donor_click_cb(callback: types.CallbackQuery, state: FSMContext) 
     kb = InlineKeyboardMarkup(inline_keyboard=rows)
     await callback.message.edit_text(
         f"{E.channel} <b>Донор:</b> <a href=\"{html.escape(donor_url, quote=True)}\">{donor_title}</a>\n"
-        f"<code>id {donor_channel_id}</code>",
+        f"<code>id {donor_channel_id}</code>\n\n"
+        f"Статус: <b>{status_ua}</b> ({'увімкнено' if is_active else 'вимкнено'} у парсері)",
         reply_markup=kb,
         parse_mode="HTML",
         disable_web_page_preview=True,
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpy_dtog:"))
+async def copy_donor_toggle_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
+    raw = (callback.data or "").removeprefix("cpy_dtog:")
+    try:
+        st, sid_s, did_s = raw.split(":", 2)
+        scope_id, donor_id = int(sid_s), int(did_s)
+    except ValueError:
+        await callback.answer()
+        return
+    scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
+    user_id = callback.from_user.id
+    new_state = toggle_copy_donor_active(user_id, scope_type, scope_id, donor_id)
+    if new_state is None:
+        await callback.answer("Не знайдено", show_alert=True)
+        return
+    await callback.answer("Увімкнено" if new_state else "Вимкнено")
+    # Re-open manage list (stable); user can tap donor again for details
+    callback_data_backup = callback.data
+    try:
+        # aiogram CallbackQuery.data is typically assignable on the instance
+        callback.data = f"cpy_mg:{st}:{scope_id}"
+        await copy_manage_back_cb(callback, state)
+    finally:
+        callback.data = callback_data_backup
+
+
+@router.callback_query(F.data.startswith("cpy_drm:"))
+async def copy_donor_remove_cb(callback: types.CallbackQuery, state: FSMContext) -> None:
+    raw = (callback.data or "").removeprefix("cpy_drm:")
+    try:
+        st, sid_s, did_s = raw.split(":", 2)
+        scope_id, donor_id = int(sid_s), int(did_s)
+    except ValueError:
+        await callback.answer()
+        return
+    scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
+    user_id = callback.from_user.id
+    ok = remove_copy_donor(user_id, scope_type, scope_id, donor_id)
+    await callback.answer("Видалено" if ok else "Не знайдено", show_alert=not ok)
+    if ok:
+        callback.data = f"cpy_mg:{st}:{scope_id}"
+        await copy_manage_back_cb(callback, state)
 
 
 @router.callback_query(F.data.startswith("cpy_mg:"))

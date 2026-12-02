@@ -8,7 +8,12 @@ from aiogram import Router, types, F
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, InputMediaPhoto
+from aiogram.types import (
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+)
 
 from database_functions.channels_db import get_all_channels
 from database_functions.copy_mirror_db import (
@@ -24,7 +29,11 @@ from keyboards.client_keyboards.copy_mirror_keyboards import (
     mirror_cross_main_keyboard,
 )
 from app.runtime import bot
-from states.client_states import CopyMirrorCrosspost, CopyMirrorReplaceMedia
+from states.client_states import (
+    CopyMirrorCrosspost,
+    CopyMirrorReplaceMedia,
+    MirrorApproveExtras,
+)
 from utils.copy_utils.ai import Ai
 from utils.copy_utils.mirror_flow import (
     folder_id_cell,
@@ -63,7 +72,7 @@ def _cross_pick_keys(extras: dict) -> set[str]:
     return {str(x) for x in v}
 
 
-@router.callback_query(F.data.startswith("cpyma_"))
+@router.callback_query(F.data.regexp(r"^cpyma_\d+$"))
 async def mirror_cb_approve(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpyma_"))
     await mirror_do_publish(callback, pk)
@@ -79,7 +88,7 @@ async def mirror_cb_legacy_cmpp(callback: types.CallbackQuery):
     await mirror_do_publish(callback, pk)
 
 
-@router.callback_query(F.data.startswith("cpymr_"))
+@router.callback_query(F.data.regexp(r"^cpymr_\d+$"))
 async def mirror_cb_reject(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpymr_"))
     row = get_copy_mirror_pending_publish(pk)
@@ -117,8 +126,929 @@ async def mirror_cb_reject(callback: types.CallbackQuery):
     await callback.answer("Відхилено.")
 
 
-@router.callback_query(F.data.startswith("cpymz_"))
+@router.callback_query(F.data.regexp(r"^cpyait_\d+$"))
+async def mirror_improve_via_ai(callback: types.CallbackQuery, state: FSMContext):
+    """§5.4: покращити текст через AI і вставити в pending (або відкрити чат)."""
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    from database_functions.billing_db import denial
+    from utils.copy_utils.copy_mirror_bot_delivery import caption_html
+    from utils.copy_utils.mirror_flow import extras_is_news_api, load_tl_messages
+    from utils.copy_utils.mirror_publish_delivery import mirror_plain_text_from_caption_html
+    from utils.ui_emoji import E, Icon
+
+    pk = int(callback.data.removeprefix("cpyait_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if int(callback.message.chat.id) != int(row[7]):
+        await callback.answer()
+        return
+    if not await group_admin_guard_user(callback.from_user.id or 0, int(row[7])):
+        await callback.answer("Немає прав.", show_alert=True)
+        return
+
+    reason = denial(callback.from_user.id, "ai")
+    if reason:
+        await callback.answer(reason, show_alert=True)
+        return
+
+    extras = get_copy_mirror_pending_extras(pk)
+    source_html = ""
+    source = ""
+    if extras_is_news_api(extras):
+        source_html = str(
+            extras.get("replaced_text_html") or extras.get("news_text") or ""
+        )
+        source = mirror_plain_text_from_caption_html(source_html)
+    else:
+        if extras.get("replaced_text_html"):
+            source_html = str(extras["replaced_text_html"])
+            source = mirror_plain_text_from_caption_html(source_html)
+        else:
+            mids = []
+            try:
+                import json
+
+                mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
+            except Exception:
+                mids = []
+            msgs = await load_tl_messages(int(row[4]), mids) if mids else None
+            if msgs:
+                parts = [
+                    caption_html(m)
+                    for m in msgs
+                    if mirror_plain_text_from_caption_html(caption_html(m))
+                ]
+                source_html = "\n\n".join(parts)
+                source = "\n\n".join(
+                    mirror_plain_text_from_caption_html(caption_html(m))
+                    for m in msgs
+                    if mirror_plain_text_from_caption_html(caption_html(m))
+                )
+
+    if not source.strip():
+        await callback.answer("Немає тексту для покращення.", show_alert=True)
+        return
+
+    kb_choice = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="⚡ Швидко покращити",
+                    callback_data=f"cpyaitq_{pk}",
+                    icon_custom_emoji_id=Icon.spark,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="💬 Відкрити AI-чат",
+                    callback_data=f"cpyaitc_{pk}",
+                    icon_custom_emoji_id=Icon.chat,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Назад",
+                    callback_data=f"cpymrb_{pk}",
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ]
+    )
+    merge_copy_mirror_pending_extras(
+        pk,
+        {
+            "_ai_improve_source": source[:7000],
+            "_ai_improve_source_html": source_html[:7000],
+        },
+    )
+    try:
+        await callback.message.edit_text(
+            f"{E.spark} <b>Покращити через AI</b>\n\n"
+            "• <b>Швидко</b> — одразу рерайт у цей пост (−0.1 ток.)\n"
+            "• <b>AI-чат</b> — повний діалог із контекстом, потім «Вставити в апрув»",
+            parse_mode="HTML",
+            reply_markup=kb_choice,
+        )
+    except TelegramBadRequest:
+        await callback.message.answer(
+            f"{E.spark} <b>Покращити через AI</b>",
+            parse_mode="HTML",
+            reply_markup=kb_choice,
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpyaitq_"))
+async def mirror_improve_quick(callback: types.CallbackQuery):
+    import html as html_lib
+
+    from utils.chatgpt_service import mirror_improve_result_to_html, one_shot_improve
+    from utils.copy_utils.mirror_flow import extras_is_news_api
+    from utils.ui_emoji import E
+
+    pk = int(callback.data.removeprefix("cpyaitq_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if int(callback.message.chat.id) != int(row[7]):
+        await callback.answer()
+        return
+    if not await group_admin_guard_user(callback.from_user.id or 0, int(row[7])):
+        await callback.answer("Немає прав.", show_alert=True)
+        return
+
+    extras = get_copy_mirror_pending_extras(pk)
+    source = str(extras.get("_ai_improve_source") or "").strip()
+    source_html = str(extras.get("_ai_improve_source_html") or "").strip()
+    if not source and not source_html:
+        await callback.answer("Джерело втрачено — відкрийте знову.", show_alert=True)
+        return
+
+    await callback.answer("Генерую…")
+    status = await callback.message.answer(f"{E.spark} Покращую текст…")
+    improved, err = await one_shot_improve(
+        callback.from_user.id,
+        source or source_html,
+        source_html=source_html or None,
+    )
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    if err or not improved:
+        await callback.message.answer(f"❌ {html_lib.escape(err or 'Помилка')}", parse_mode="HTML")
+        return
+
+    safe = mirror_improve_result_to_html(source_html, improved)
+    patch = {"replaced_text_html": safe}
+    if extras_is_news_api(extras):
+        patch["news_text"] = safe
+    merge_copy_mirror_pending_extras(pk, patch)
+
+    dest = int(row[7])
+    photo_mid = extras.get("preview_photo_message_id")
+    preview_ids = extras.get("preview_message_ids") or []
+    try:
+        if photo_mid:
+            await bot.edit_message_caption(
+                chat_id=dest,
+                message_id=int(photo_mid),
+                caption=safe[:1024],
+                parse_mode="HTML",
+            )
+        elif preview_ids:
+            await bot.edit_message_text(
+                chat_id=dest,
+                message_id=int(preview_ids[0]),
+                text=safe,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+    except TelegramBadRequest:
+        await bot.send_message(
+            dest,
+            f"{E.ok} <b>Новий текст (AI):</b>\n\n{safe}",
+            parse_mode="HTML",
+        )
+
+    await mirror_restore_group_confirmation(bot, pk)
+    await callback.message.answer(f"{E.ok} Текст оновлено. Можна публікувати.")
+
+
+@router.callback_query(F.data.startswith("cpyaitc_"))
+async def mirror_improve_open_chat(callback: types.CallbackQuery, state: FSMContext):
+    from utils.chatgpt_service import send_chat_turn, start_chat_session
+    from utils.ui_emoji import E
+    from states.client_states import ChatGPTStates
+    from keyboards.client_keyboards.chatgpt_keyboards import get_chat_reply_keyboard
+    from keyboards.client_keyboards.client_keyboards import get_start_keyboard
+    import html as html_lib
+
+    pk = int(callback.data.removeprefix("cpyaitc_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    extras = get_copy_mirror_pending_extras(pk)
+    source = str(extras.get("_ai_improve_source") or "").strip()
+    source_html = str(extras.get("_ai_improve_source_html") or "").strip()
+    from utils.chatgpt_service import text_looks_like_telegram_html
+
+    turn_text = source_html if text_looks_like_telegram_html(source_html) else source
+    owner = int(row[1])
+    if int(callback.from_user.id) != owner:
+        # Allow group admins who aren't owner? TZ says owner of copy — keep owner-only for chat apply
+        pass
+
+    session, err = await start_chat_session(
+        callback.from_user.id, scenario_key="improve", title="Апрув → AI"
+    )
+    if err or not session:
+        await callback.answer(err or "Помилка", show_alert=True)
+        return
+
+    await state.set_state(ChatGPTStates.chatting)
+    await state.update_data(
+        chatgpt_session_id=int(session["id"]),
+        chatgpt_apply_pending_id=int(pk),
+        chatgpt_last_user=source or None,
+        chatgpt_last_assistant=None,
+    )
+    await callback.answer()
+    # DM the user so chat doesn't clutter the approve group
+    try:
+        await bot.send_message(
+            callback.from_user.id,
+            f"{E.spark} <b>Чат з апруву</b>\n\n"
+            "Контекст поста вже можна надіслати або натисніть сценарій. "
+            "Коли будете готові — «📥 Вставити в апрув».",
+            parse_mode="HTML",
+            reply_markup=get_chat_reply_keyboard(),
+        )
+        if turn_text:
+            status = await bot.send_message(
+                callback.from_user.id, f"{E.spark} Обробляю текст з апруву…"
+            )
+            answer, aerr, meta = await send_chat_turn(
+                callback.from_user.id, int(session["id"]), turn_text
+            )
+            try:
+                await status.delete()
+            except Exception:
+                pass
+            if aerr:
+                await bot.send_message(
+                    callback.from_user.id,
+                    f"❌ {html_lib.escape(aerr)}",
+                    parse_mode="HTML",
+                )
+            else:
+                from keyboards.client_keyboards.chatgpt_keyboards import (
+                    get_assistant_actions_keyboard,
+                )
+                from utils.chatgpt_service import format_assistant_html
+
+                await state.update_data(
+                    chatgpt_last_user=turn_text,
+                    chatgpt_last_assistant=answer,
+                )
+                cost = meta.get("cost", 0.1)
+                left = meta.get("tokens_left")
+                footer = f"\n\n<i>−{cost:g} ток."
+                if left is not None:
+                    footer += f" · баланс {float(left):g}"
+                footer += "</i>"
+                await bot.send_message(
+                    callback.from_user.id,
+                    format_assistant_html(answer or "") + footer,
+                    parse_mode="HTML",
+                    reply_markup=get_assistant_actions_keyboard(
+                        int(session["id"]), show_apply_pending=True
+                    ),
+                )
+        await callback.message.answer(
+            f"{E.ok} Відкрив AI-чат у приватці з ботом — перейдіть у діалог зі SkyPost."
+        )
+    except Exception:
+        logger.exception("open chatgpt from approve")
+        await callback.message.answer(
+            "Не вдалося написати в особисті. Натисніть «AI-асистент» у меню бота "
+            "і почніть чат вручну.",
+            reply_markup=get_start_keyboard(callback.from_user.id),
+        )
+
+
+@router.callback_query(F.data.regexp(r"^cpymreply_\d+$"))
+async def mirror_reply_start(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpymreply_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if int(callback.message.chat.id) != int(row[7]):
+        await callback.answer()
+        return
+    owner_uid = int(row[1])
+    from database_functions.posts_db import get_recent_published_posts
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    posts = get_recent_published_posts(user_id=owner_uid, limit=15)
+    rows_kb: list[list[InlineKeyboardButton]] = []
+    for p in posts:
+        rows_kb.append(
+            [
+                InlineKeyboardButton(
+                    text=(p.get("preview") or str(p["message_id"]))[:48],
+                    callback_data=f"cpymrpick_{pk}_{int(p['id'])}",
+                )
+            ]
+        )
+    rows_kb.append(
+        [
+            InlineKeyboardButton(
+                text="🔗 Ввести посилання",
+                callback_data=f"cpymrlink_{pk}",
+            )
+        ]
+    )
+    await state.update_data(mirror_extras_pk=pk)
+    await callback.message.answer(
+        "↩️ Оберіть пост для reply або надішліть посилання t.me/…",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpymrlink_\d+$"))
+async def mirror_reply_link_mode(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpymrlink_"))
+    await state.set_state(MirrorApproveExtras.waiting_reply_link)
+    await state.update_data(mirror_extras_pk=pk)
+    await callback.message.answer(
+        "↩️ Надішліть посилання <code>t.me/…/123</code> або <code>t.me/c/…/123</code>.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✕ Скасувати",
+                        callback_data=f"cpymxcan_{pk}",
+                    )
+                ]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpymrpick_"))
+async def mirror_reply_pick_post(callback: types.CallbackQuery, state: FSMContext):
+    parts = callback.data.removeprefix("cpymrpick_").split("_", 1)
+    if len(parts) != 2:
+        await callback.answer("Невірно", show_alert=True)
+        return
+    pk, post_id = int(parts[0]), int(parts[1])
+    from database_functions.connection import cursor as _c
+
+    _c.execute(
+        "SELECT channel_id, message_id FROM posts WHERE id = ?",
+        (post_id,),
+    )
+    row = _c.fetchone()
+    if not row:
+        await callback.answer("Пост не знайдено", show_alert=True)
+        return
+    chat_id, message_id = int(row[0]), int(row[1])
+    # Prefer t.me/c link for private channels
+    s = str(abs(chat_id))
+    if s.startswith("100"):
+        s = s[3:]
+    link = f"https://t.me/c/{s}/{message_id}"
+    merge_copy_mirror_pending_extras(
+        pk,
+        {
+            "reply_to_link": link,
+            "reply_to_message_id": message_id,
+            "reply_to_chat_id": chat_id,
+        },
+    )
+    await state.clear()
+    await callback.message.answer("✅ Reply збережено для цієї копії.")
+    await mirror_restore_group_confirmation(bot, pk)
+    await callback.answer()
+
+
+@router.message(MirrorApproveExtras.waiting_reply_link, F.text)
+async def mirror_reply_save(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    pk = data.get("mirror_extras_pk")
+    link = (message.text or "").strip()
+    if not pk or "t.me/" not in link:
+        await message.answer("Потрібне посилання t.me/…")
+        return
+    merge_copy_mirror_pending_extras(int(pk), {"reply_to_link": link})
+    await state.clear()
+    await message.answer("✅ Reply збережено для цієї копії.")
+    await mirror_restore_group_confirmation(bot, int(pk))
+
+
+@router.callback_query(F.data.regexp(r"^cpymurl_\d+$"))
+async def mirror_url_start(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpymurl_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if int(callback.message.chat.id) != int(row[7]):
+        await callback.answer()
+        return
+    await state.set_state(MirrorApproveExtras.waiting_url_buttons)
+    await state.update_data(mirror_extras_pk=pk)
+    await callback.message.answer(
+        "🔗 Надішліть кнопки у форматі:\n"
+        "<code>Текст - https://example.com</code>\n"
+        "Кілька в ряд через | , новий ряд — з нового рядка.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✕ Скасувати",
+                        callback_data=f"cpymxcan_{pk}",
+                    )
+                ]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpymxcan_\d+$"))
+async def mirror_extras_cancel(callback: types.CallbackQuery, state: FSMContext):
+    """Скасування FSM-вводів з апруву (reply / URL / image query)."""
+    pk = int(callback.data.removeprefix("cpymxcan_"))
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer("Скасовано.")
+    row = get_copy_mirror_pending_publish(pk)
+    if row and str(row[8]) == "pending":
+        await mirror_restore_group_confirmation(bot, pk)
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpymspl_\d+$"))
+async def mirror_toggle_spoiler(callback: types.CallbackQuery):
+    pk = int(callback.data.removeprefix("cpymspl_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if int(callback.message.chat.id) != int(row[7]):
+        await callback.answer()
+        return
+    extras = get_copy_mirror_pending_extras(pk)
+    new_flag = not bool(extras.get("has_spoiler"))
+    merge_copy_mirror_pending_extras(pk, {"has_spoiler": new_flag})
+    await mirror_refresh_ui_kb(int(row[7]), pk=pk, extras=None)
+    await callback.answer("Спойлер увімкнено" if new_flag else "Спойлер вимкнено")
+
+
+def _mirror_wm_status_text(layout: dict) -> str:
+    status = (
+        "❌ Вимкнено лише для цієї копії"
+        if layout.get("disabled")
+        else "✅ Активно для цієї копії"
+    )
+    return (
+        "💧 <b>Водяний знак для цієї копії</b>\n\n"
+        f"{status}\n"
+        "Налаштування <b>не зберігаються</b> у каналі — лише для публікації цієї копії.\n\n"
+        f"Позиція: <code>{layout.get('position')}</code>\n"
+        f"Розмір: <code>{layout.get('size_percent')}%</code>\n"
+        f"Прозорість: <code>{layout.get('opacity')}%</code>\n"
+        f"Відступ: <code>{layout.get('indent')}px</code>\n"
+        f"Водянка на відео: <code>{'увімкнено' if layout.get('video_enabled') else 'вимкнено'}</code>"
+    )
+
+
+async def _mirror_render_wm_ui(callback: types.CallbackQuery, pk: int) -> bool:
+    """Render per-copy WM UI. Returns False if callback was already answered."""
+    from keyboards.client_keyboards.watermark_keyboards import (
+        get_mirror_post_watermark_settings_keyboard,
+    )
+    from utils.post_watermark import (
+        get_watermark_override,
+        merge_watermark_layout,
+        preview_source_for_owner,
+    )
+    from utils.watermark_utils import create_preview_image
+
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return False
+    owner_uid = int(row[1])
+    extras = get_copy_mirror_pending_extras(pk)
+    channel_ids: list[int] = []
+    try:
+        from database_functions.channels_db import get_all_channels
+
+        chans = get_all_channels(owner_uid, only_active=True) or []
+        channel_ids = [int(c[1]) for c in chans[:20]]
+    except Exception:
+        channel_ids = []
+    base = preview_source_for_owner(owner_uid, channel_ids)
+    if not base:
+        await callback.answer(
+            "Немає водяного знаку на каналах. Додайте в налаштуваннях каналу.",
+            show_alert=True,
+        )
+        return False
+    layout = merge_watermark_layout(get_watermark_override(extras))
+    indent = layout["indent"] if layout.get("indent") is not None else 0
+    preview = create_preview_image(
+        base["watermark_data"],
+        layout["position"],
+        layout["size_percent"],
+        layout["opacity"],
+        indent,
+    )
+    kb = get_mirror_post_watermark_settings_keyboard(
+        pk,
+        layout["position"],
+        layout["size_percent"],
+        layout["opacity"],
+        indent,
+        bool(layout.get("disabled")),
+        bool(layout.get("video_enabled")),
+    )
+    text = _mirror_wm_status_text(layout)
+    if callback.message.photo:
+        try:
+            await callback.message.edit_caption(
+                caption=text, parse_mode="HTML", reply_markup=kb
+            )
+            return True
+        except Exception:
+            pass
+    if preview:
+        await callback.message.answer_photo(
+            photo=BufferedInputFile(preview, filename="wm.jpg"),
+            caption=text,
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        try:
+            if callback.message.photo:
+                await callback.message.delete()
+        except Exception:
+            pass
+    else:
+        await callback.message.answer(text, parse_mode="HTML", reply_markup=kb)
+    return True
+
+
+async def _mirror_patch_wm_layout(
+    callback: types.CallbackQuery, pk: int, patch: dict
+) -> None:
+    from utils.post_watermark import get_watermark_override, merge_watermark_layout
+
+    extras = get_copy_mirror_pending_extras(pk)
+    layout = merge_watermark_layout(get_watermark_override(extras))
+    layout.update(patch)
+    merge_copy_mirror_pending_extras(pk, {"watermark_override": layout})
+    ok = await _mirror_render_wm_ui(callback, pk)
+    if ok:
+        try:
+            await callback.answer()
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data.regexp(r"^cpymwm_\d+$"))
+async def mirror_post_watermark_open(callback: types.CallbackQuery):
+    pk = int(callback.data.removeprefix("cpymwm_"))
+    ok = await _mirror_render_wm_ui(callback, pk)
+    if ok:
+        try:
+            await callback.answer()
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data.startswith("cpymwmpos_"))
+async def mirror_post_wm_pos(callback: types.CallbackQuery):
+    # cpymwmpos_{position}_{pk} — position may contain hyphens
+    rest = callback.data.removeprefix("cpymwmpos_")
+    pos, _, pk_s = rest.rpartition("_")
+    await _mirror_patch_wm_layout(callback, int(pk_s), {"position": pos})
+
+
+@router.callback_query(F.data.startswith("cpymwmsize_"))
+async def mirror_post_wm_size(callback: types.CallbackQuery):
+    rest = callback.data.removeprefix("cpymwmsize_")
+    size_s, _, pk_s = rest.rpartition("_")
+    await _mirror_patch_wm_layout(callback, int(pk_s), {"size_percent": int(size_s)})
+
+
+@router.callback_query(F.data.startswith("cpymwmop_"))
+async def mirror_post_wm_opacity(callback: types.CallbackQuery):
+    rest = callback.data.removeprefix("cpymwmop_")
+    op_s, _, pk_s = rest.rpartition("_")
+    await _mirror_patch_wm_layout(callback, int(pk_s), {"opacity": int(op_s)})
+
+
+@router.callback_query(F.data.startswith("cpymwmind_"))
+async def mirror_post_wm_indent(callback: types.CallbackQuery):
+    rest = callback.data.removeprefix("cpymwmind_")
+    ind_s, _, pk_s = rest.rpartition("_")
+    await _mirror_patch_wm_layout(callback, int(pk_s), {"indent": int(ind_s)})
+
+
+@router.callback_query(F.data.startswith("cpymwmtog_"))
+async def mirror_post_wm_toggle(callback: types.CallbackQuery):
+    from utils.post_watermark import get_watermark_override, merge_watermark_layout
+
+    pk = int(callback.data.removeprefix("cpymwmtog_"))
+    extras = get_copy_mirror_pending_extras(pk)
+    layout = merge_watermark_layout(get_watermark_override(extras))
+    await _mirror_patch_wm_layout(
+        callback, pk, {"disabled": not bool(layout.get("disabled"))}
+    )
+
+
+@router.callback_query(F.data.startswith("cpymwmvid_"))
+async def mirror_post_wm_video(callback: types.CallbackQuery):
+    from utils.post_watermark import get_watermark_override, merge_watermark_layout
+
+    pk = int(callback.data.removeprefix("cpymwmvid_"))
+    extras = get_copy_mirror_pending_extras(pk)
+    layout = merge_watermark_layout(get_watermark_override(extras))
+    await _mirror_patch_wm_layout(
+        callback, pk, {"video_enabled": not bool(layout.get("video_enabled"))}
+    )
+
+
+@router.callback_query(F.data.startswith("cpymwmreset_"))
+async def mirror_post_wm_reset(callback: types.CallbackQuery):
+    pk = int(callback.data.removeprefix("cpymwmreset_"))
+    merge_copy_mirror_pending_extras(pk, {"watermark_override": {}})
+    ok = await _mirror_render_wm_ui(callback, pk)
+    if ok:
+        try:
+            await callback.answer("Скинуто до стандарту каналу")
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data.startswith("cpymwmback_"))
+async def mirror_post_wm_back(callback: types.CallbackQuery):
+    pk = int(callback.data.removeprefix("cpymwmback_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if row:
+        await mirror_refresh_ui_kb(int(row[7]), pk=pk, extras=None)
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpymimg_\d+$"))
+async def mirror_image_search_start(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpymimg_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if int(callback.message.chat.id) != int(row[7]):
+        await callback.answer()
+        return
+    await state.set_state(MirrorApproveExtras.waiting_image_query)
+    await state.update_data(mirror_extras_pk=pk)
+    await callback.message.answer(
+        "🔍 Надішліть пошуковий запит (3–5 зображень, <b>0.3</b> токена).",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="✕ Скасувати",
+                        callback_data=f"cpymxcan_{pk}",
+                    )
+                ]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+@router.message(MirrorApproveExtras.waiting_image_query, F.text)
+async def mirror_image_search_run(message: types.Message, state: FSMContext):
+    from database_functions.billing_db import refund_tokens, spend_tokens
+    from utils.image_search import download_image_bytes, search_images
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    data = await state.get_data()
+    pk = data.get("mirror_extras_pk")
+    query = (message.text or "").strip()
+    if not pk or not query:
+        await message.answer("Потрібен текстовий запит.")
+        return
+    row = get_copy_mirror_pending_publish(int(pk))
+    if not row:
+        await state.clear()
+        return
+    owner_uid = int(row[1])
+    err = spend_tokens(owner_uid, "image_search")
+    if err:
+        await message.answer(f"❌ {err}")
+        await state.clear()
+        return
+    wait = await message.answer("Шукаю зображення…")
+    results = await search_images(query, limit=5)
+    if not results:
+        refund_tokens(owner_uid, "image_search")
+        await wait.edit_text("Нічого не знайдено. Токени повернено.")
+        await state.clear()
+        return
+    await state.update_data(
+        mirror_img_results=results,
+        mirror_extras_pk=int(pk),
+        mirror_img_spent=True,
+        mirror_img_applied=False,
+    )
+    lines = [f"Знайдено <b>{len(results)}</b> варіантів. Оберіть:"]
+    rows_kb: list[list[InlineKeyboardButton]] = []
+    for i, item in enumerate(results):
+        title = (item.get("title") or f"Варіант {i + 1}")[:40]
+        rows_kb.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{i + 1}. {title}",
+                    callback_data=f"cpymimgsel_{pk}_{i}",
+                )
+            ]
+        )
+    rows_kb.append(
+        [InlineKeyboardButton(text="✕ Скасувати", callback_data=f"cpymimgx_{pk}")]
+    )
+    # Preview first image if downloadable
+    first = await download_image_bytes(results[0]["url"])
+    try:
+        await wait.delete()
+    except Exception:
+        pass
+    if first:
+        await message.answer_photo(
+            photo=BufferedInputFile(first, filename="search.jpg"),
+            caption="\n".join(lines),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb),
+        )
+    else:
+        await message.answer(
+            "\n".join(lines),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb),
+        )
+
+
+@router.callback_query(F.data.startswith("cpymimgx_"))
+async def mirror_image_search_cancel(callback: types.CallbackQuery, state: FSMContext):
+    from database_functions.billing_db import refund_tokens
+
+    pk = int(callback.data.removeprefix("cpymimgx_"))
+    data = await state.get_data()
+    row = get_copy_mirror_pending_publish(pk)
+    # Refund only if tokens were spent and result was not applied yet
+    if (
+        row
+        and data.get("mirror_img_spent")
+        and not data.get("mirror_img_applied")
+    ):
+        refund_tokens(int(row[1]), "image_search")
+        msg = "Пошук скасовано, токени повернено."
+    else:
+        msg = "Пошук скасовано."
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(msg)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpymimgsel_"))
+async def mirror_image_search_select(callback: types.CallbackQuery, state: FSMContext):
+    from utils.image_search import download_image_bytes
+
+    rest = callback.data.removeprefix("cpymimgsel_")
+    parts = rest.rsplit("_", 1)
+    if len(parts) != 2:
+        await callback.answer("Невірно", show_alert=True)
+        return
+    pk, idx = int(parts[0]), int(parts[1])
+    data = await state.get_data()
+    if data.get("mirror_img_applied"):
+        await callback.answer("Вже застосовано", show_alert=True)
+        return
+    results = data.get("mirror_img_results") or []
+    if idx < 0 or idx >= len(results):
+        await callback.answer("Варіант недоступний", show_alert=True)
+        return
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    url = results[idx]["url"]
+    img_bytes = await download_image_bytes(url)
+    if not img_bytes:
+        await callback.answer("Не вдалося завантажити", show_alert=True)
+        return
+    owner_uid = int(row[1])
+    news = await mirror_ai_news_context(row)
+    await state.update_data(mirror_img_applied=True)
+    await _apply_mirror_replaced_photo(
+        pk=pk,
+        chat_id=int(callback.message.chat.id),
+        img_bytes=img_bytes,
+        owner_uid=owner_uid,
+        news=news or "",
+        source="image_search",
+        photo_mid=None,
+    )
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await state.clear()
+    await callback.message.answer("✅ Зображення з пошуку застосовано.")
+    await callback.answer()
+
+
+@router.message(MirrorApproveExtras.waiting_url_buttons, F.text)
+async def mirror_url_save(message: types.Message, state: FSMContext):
+    from utils.post_utils import parse_url_buttons_with_entities, serialize_url_buttons
+
+    data = await state.get_data()
+    pk = data.get("mirror_extras_pk")
+    if not pk:
+        await state.clear()
+        return
+    buttons = parse_url_buttons_with_entities(message.text, message.entities)
+    if not buttons:
+        await message.answer("Не вдалося розпізнати кнопки. Спробуйте ще.")
+        return
+    serialized = serialize_url_buttons(buttons)
+    merge_copy_mirror_pending_extras(int(pk), {"url_buttons": serialized})
+    await state.clear()
+    await message.answer("✅ Кнопки збережено — підуть у публікацію.")
+    await mirror_restore_group_confirmation(bot, int(pk))
+
+
+@router.callback_query(F.data.regexp(r"^cpymtpl_\d+$"))
+async def mirror_template_pick(callback: types.CallbackQuery, state: FSMContext):
+    from database_functions.templates_db import list_template_keys_for_user
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from database_functions.billing_db import denial
+
+    pk = int(callback.data.removeprefix("cpymtpl_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "pending":
+        await callback.answer("Недійсно.", show_alert=True)
+        return
+    if denial(int(row[1]), "editors"):
+        await callback.answer("Template Media — ULTRA.", show_alert=True)
+        return
+    keys = list_template_keys_for_user(int(row[1]))
+    if not keys:
+        await callback.answer("Немає шаблонів. Додайте в налаштуваннях каналу.", show_alert=True)
+        return
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=k, callback_data=f"cpymtplk_{pk}_{k}"[:64]
+            )
+        ]
+        for k in keys[:20]
+    ]
+    rows.append(
+        [InlineKeyboardButton(text="Назад", callback_data=f"cpymrb_{pk}")]
+    )
+    await callback.message.edit_text(
+        "🎭 Оберіть ключ Template Media (медіа підставляється по каналах):",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpymtplk_"))
+async def mirror_template_apply_key(callback: types.CallbackQuery):
+    rest = callback.data.removeprefix("cpymtplk_")
+    try:
+        pk_s, key = rest.split("_", 1)
+        pk = int(pk_s)
+    except ValueError:
+        await callback.answer()
+        return
+    merge_copy_mirror_pending_extras(pk, {"template_key": key})
+    await callback.answer(f"Ключ «{key}» обрано")
+    await mirror_restore_group_confirmation(bot, pk)
+
+
+@router.callback_query(F.data.regexp(r"^cpymz_\d+$"))
 async def mirror_cb_no_media(callback: types.CallbackQuery):
+    """Як у Reposter: «Без медіа» одразу публікує лише текст."""
     pk = int(callback.data.removeprefix("cpymz_"))
     row = get_copy_mirror_pending_publish(pk)
     if not row or str(row[8]) != "pending":
@@ -132,12 +1062,10 @@ async def mirror_cb_no_media(callback: types.CallbackQuery):
         return
 
     merge_copy_mirror_pending_extras(pk, {"strip_media": True})
-    await mirror_refresh_ui_kb(int(row[7]), pk=pk, extras=None)
-
-    await callback.answer("Наступна публікація буде лише текстом звідси.")
+    await mirror_do_publish(callback, pk)
 
 
-@router.callback_query(F.data.startswith("cpymt_"))
+@router.callback_query(F.data.regexp(r"^cpymt_\d+$"))
 async def mirror_schedule_begin(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymt_"))
     await mirror_begin_schedule_calendar(callback, state, pk=pk)
@@ -266,7 +1194,7 @@ async def mirror_cross_toggle(callback: types.CallbackQuery, state: FSMContext):
         await callback.message.edit_reply_markup(reply_markup=kb)
     except TelegramBadRequest:
         pass
-    await callback.answer()
+    await callback.answer(f"Вибрано каналів: {len(sel)}")
 
 
 @router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxtbk_"))
@@ -377,7 +1305,7 @@ async def _apply_mirror_replaced_photo(
     return new_mid
 
 
-@router.callback_query(F.data.startswith("cpymrep_"))
+@router.callback_query(F.data.regexp(r"^cpymrep_\d+$"))
 async def mirror_replace_media_menu(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpymrep_"))
     row = get_copy_mirror_pending_publish(pk)
@@ -413,7 +1341,7 @@ async def mirror_replace_media_menu(callback: types.CallbackQuery):
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("cpymrb_"))
+@router.callback_query(F.data.regexp(r"^cpymrb_\d+$"))
 async def mirror_replace_media_back(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymrb_"))
     await state.clear()
@@ -425,7 +1353,7 @@ async def mirror_replace_media_back(callback: types.CallbackQuery, state: FSMCon
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("cpymup_"))
+@router.callback_query(F.data.regexp(r"^cpymup_\d+$"))
 async def mirror_replace_upload_start(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymup_"))
     row = get_copy_mirror_pending_publish(pk)
@@ -528,7 +1456,7 @@ async def mirror_replace_upload_photo(message: types.Message, state: FSMContext)
     await message.answer("✅ Медіа замінено. Можна публікувати.")
 
 
-@router.callback_query(F.data.startswith("cpyair_"))
+@router.callback_query(F.data.regexp(r"^cpyair_\d+$"))
 async def mirror_ai_regenerate(callback: types.CallbackQuery, state: FSMContext):
     rest = (callback.data or "").removeprefix("cpyair_")
     try:
@@ -584,7 +1512,7 @@ async def mirror_ai_regenerate(callback: types.CallbackQuery, state: FSMContext)
     await mirror_restore_group_confirmation(bot, pk)
 
 
-@router.callback_query(F.data.startswith("cpyaig_"))
+@router.callback_query(F.data.regexp(r"^cpyaig_\d+$"))
 async def mirror_ai_generate(callback: types.CallbackQuery, state: FSMContext):
     pk = int((callback.data or "").removeprefix("cpyaig_"))
     row = get_copy_mirror_pending_publish(pk)

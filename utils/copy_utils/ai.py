@@ -150,6 +150,17 @@ class Ai:
                     logger.exception(
                         "OpenAI async_get_response failed: %s", last_exception
                     )
+                    try:
+                        from utils.admin_notifications import (
+                            notify_openai_error,
+                            schedule_admin_notify,
+                        )
+
+                        schedule_admin_notify(
+                            notify_openai_error(last_exception, "Ai.async_get_response")
+                        )
+                    except Exception:
+                        pass
         return "Помилка API"
 
     async def generate_image_from_news(

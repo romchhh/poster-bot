@@ -239,12 +239,19 @@ class MirrorBotDelivery:
         messages: list,
         extra_markup: InlineKeyboardMarkup | None = None,
         attach_markup_to_media: bool = True,
+        has_spoiler: bool | None = None,
+        first_caption_html: str | None = None,
+        wm_owner_id: int | None = None,
+        wm_channel_id: int | None = None,
+        wm_extras: dict | None = None,
     ) -> list[Message]:
         """Дублює telethon-пости в чат. Повертає надіслані повідомлення Bot API.
 
         Для медіагрупи inline-кнопки завжди окремим повідомленням після групи.
         Для одного медіа: за attach_markup_to_media=False кнопки лише в окремому повідомленні.
         """
+        from utils.media_meta import message_has_media_spoiler, spoiler_send_kwargs
+
         msgs = sorted(messages, key=lambda x: getattr(x, "id", 0))
         sent: list[Message] = []
 
@@ -263,6 +270,43 @@ class MirrorBotDelivery:
         all_photo = msgs and all(getattr(x, "photo", None) for x in msgs)
         all_video = msgs and all(getattr(x, "video", None) for x in msgs)
 
+        def _spoiler_for(m, media_type: str) -> dict:
+            flag = (
+                bool(has_spoiler)
+                if has_spoiler is not None
+                else message_has_media_spoiler(m)
+            )
+            return spoiler_send_kwargs(media_type, flag)
+
+        def _caption_for(m, *, is_first: bool) -> str:
+            if is_first and first_caption_html is not None:
+                return (first_caption_html or "").strip()
+            return caption_html(m).strip()
+
+        async def _wm_photo(raw: bytes) -> bytes:
+            if wm_owner_id is None or wm_channel_id is None or not raw:
+                return raw
+            from utils.copy_utils.mirror_publish_delivery import (
+                mirror_try_watermark_photo_bytes,
+            )
+
+            out = await mirror_try_watermark_photo_bytes(
+                int(wm_owner_id), int(wm_channel_id), raw, extras=wm_extras
+            )
+            return out or raw
+
+        async def _wm_video(raw: bytes) -> bytes:
+            if wm_owner_id is None or wm_channel_id is None or not raw:
+                return raw
+            from utils.copy_utils.mirror_publish_delivery import (
+                mirror_try_watermark_video_bytes,
+            )
+
+            out = await mirror_try_watermark_video_bytes(
+                int(wm_owner_id), int(wm_channel_id), raw, extras=wm_extras
+            )
+            return out or raw
+
         async def _send_actions_bar() -> None:
             if trailing_markup:
                 bar = await self.bot.send_message(
@@ -276,27 +320,29 @@ class MirrorBotDelivery:
             imgs: list[InputMediaPhoto] = []
             for i, m in enumerate(msgs):
                 raw, _ = await download_bytes(self.client, m)
+                raw = await _wm_photo(raw)
                 fn = f"photo{i}.jpg"
-                cap = (
-                    caption_html(m)
-                    if getattr(m, "message", "") or getattr(m, "raw_text", "")
-                    else ""
-                )
                 if i == 0:
-                    cap = (cap or "").strip()
+                    cap = _caption_for(m, is_first=True)
                 else:
-                    cap = cap or ""
+                    cap = (
+                        caption_html(m)
+                        if getattr(m, "message", "") or getattr(m, "raw_text", "")
+                        else ""
+                    )
                 inp = BufferedInputFile(raw, filename=fn)
+                skw = _spoiler_for(m, "photo")
                 if i == 0 and cap:
                     imgs.append(
                         InputMediaPhoto(
                             media=inp,
                             caption=fit_telegram_html(cap, TELEGRAM_CAPTION_HTML_MAX),
                             parse_mode="HTML",
+                            **skw,
                         )
                     )
                 else:
-                    imgs.append(InputMediaPhoto(media=inp))
+                    imgs.append(InputMediaPhoto(media=inp, **skw))
             grp = await self.bot.send_media_group(chat_id=dest_chat_id, media=imgs)
             sent.extend(grp if isinstance(grp, list) else [grp])
             await _send_actions_bar()
@@ -306,28 +352,30 @@ class MirrorBotDelivery:
             imgs: list[InputMediaVideo] = []
             for i, m in enumerate(msgs):
                 raw, fn = await download_bytes(self.client, m)
+                raw = await _wm_video(raw)
                 if not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                     fn = "clip.mp4"
-                cap = (
-                    caption_html(m)
-                    if getattr(m, "message", "") or getattr(m, "raw_text", "")
-                    else ""
-                )
                 if i == 0:
-                    cap = (cap or "").strip()
+                    cap = _caption_for(m, is_first=True)
                 else:
-                    cap = cap or ""
+                    cap = (
+                        caption_html(m)
+                        if getattr(m, "message", "") or getattr(m, "raw_text", "")
+                        else ""
+                    )
                 inp = BufferedInputFile(raw, filename=fn)
+                skw = _spoiler_for(m, "video")
                 if i == 0 and cap:
                     imgs.append(
                         InputMediaVideo(
                             media=inp,
                             caption=fit_telegram_html(cap, TELEGRAM_CAPTION_HTML_MAX),
                             parse_mode="HTML",
+                            **skw,
                         )
                     )
                 else:
-                    imgs.append(InputMediaVideo(media=inp))
+                    imgs.append(InputMediaVideo(media=inp, **skw))
             grp = await self.bot.send_media_group(chat_id=dest_chat_id, media=imgs)
             sent.extend(grp if isinstance(grp, list) else [grp])
             await _send_actions_bar()
@@ -341,12 +389,17 @@ class MirrorBotDelivery:
                     messages=[m],
                     extra_markup=extra_markup if tail else None,
                     attach_markup_to_media=attach_markup_to_media if tail else True,
+                    has_spoiler=has_spoiler,
+                    first_caption_html=first_caption_html if i == 0 else None,
+                    wm_owner_id=wm_owner_id,
+                    wm_channel_id=wm_channel_id,
+                    wm_extras=wm_extras,
                 )
                 sent.extend(sub)
             return sent
 
         m = msgs[0]
-        cap = caption_html(m).strip()
+        cap = _caption_for(m, is_first=True)
         cap_photo = fit_telegram_html(cap, TELEGRAM_CAPTION_HTML_MAX) if cap else ""
         cap_text = fit_telegram_html(cap, TELEGRAM_MESSAGE_HTML_MAX) if cap else ""
 
@@ -354,12 +407,14 @@ class MirrorBotDelivery:
 
         if getattr(m, "photo", None):
             raw, _ = await download_bytes(self.client, m)
+            raw = await _wm_photo(raw)
             msg_out = await self.bot.send_photo(
                 chat_id=dest_chat_id,
                 photo=BufferedInputFile(raw, filename="photo.jpg"),
                 caption=cap_photo if cap_photo else None,
                 parse_mode="HTML" if cap_photo else None,
                 reply_markup=inline_on_media if len(msgs) == 1 else None,
+                **_spoiler_for(m, "photo"),
             )
             sent.append(msg_out)
             await _send_actions_bar()
@@ -367,6 +422,7 @@ class MirrorBotDelivery:
 
         if getattr(m, "video", None):
             raw, fn = await download_bytes(self.client, m)
+            raw = await _wm_video(raw)
             if not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                 fn = "video.mp4"
             msg_out = await self.bot.send_video(
@@ -375,6 +431,7 @@ class MirrorBotDelivery:
                 caption=cap_photo if cap_photo else None,
                 parse_mode="HTML" if cap_photo else None,
                 reply_markup=inline_on_media,
+                **_spoiler_for(m, "video"),
             )
             sent.append(msg_out)
             await _send_actions_bar()
@@ -401,6 +458,7 @@ class MirrorBotDelivery:
                 caption=cap_photo if cap_photo else None,
                 parse_mode="HTML" if cap_photo else None,
                 reply_markup=inline_on_media,
+                **_spoiler_for(m, "animation"),
             )
             sent.append(msg_out)
             await _send_actions_bar()

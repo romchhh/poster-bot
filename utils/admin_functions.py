@@ -160,6 +160,16 @@ def format_statistics_message() -> str:
         else 0
     )
 
+    from database_functions.billing_db import business_analytics
+
+    biz = business_analytics()
+    plan_lines = ""
+    for plan, cnt in sorted(biz["by_plan"].items(), key=lambda x: (-x[1], x[0])):
+        plan_lines += f"   • {plan}: <b>{cnt}</b>\n"
+    if not plan_lines:
+        plan_lines = "   Немає даних\n"
+    log_bits = ", ".join(f"{k}={v}" for k, v in sorted(biz["log_30d"].items())[:8]) or "—"
+
     return f"""<b>📊 ДЕТАЛЬНА СТАТИСТИКА БОТА</b>
 
 <b>👥 ЗАГАЛЬНА ІНФОРМАЦІЯ</b>
@@ -175,6 +185,14 @@ def format_statistics_message() -> str:
 • За сьогодні: <b>{stats['active_today']}</b>
 • За тиждень: <b>{stats['active_week']}</b>
 • За місяць: <b>{stats['active_month']}</b>
+
+<b>💼 БІЛІНГ / SaaS (§14.2)</b>
+• Записів білінгу: <b>{biz['users_billing']}</b> · блок: <b>{biz['blocked']}</b>
+• Сума токенів на балансах: <b>{biz['tokens_sum']:g}</b>
+• Spend-подій за 30 дн.: <b>{biz['spends_30d']}</b>
+• Канали / папки / редактори: <b>{biz['channels']}</b> / <b>{biz['folders']}</b> / <b>{biz['editors']}</b>
+• По тарифах:
+{plan_lines}• Журнал 30д: {log_bits}
 
 <b>🌍 СТАТИСТИКА ПО МОВАХ</b>
 {languages_text}

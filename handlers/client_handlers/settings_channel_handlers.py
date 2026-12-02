@@ -34,16 +34,20 @@ from database_functions.channels_db import (
 )
 from database_functions.auto_signatures_db import get_auto_signature
 from database_functions.channel_start_emoji_db import (
+    count_channel_start_emoji_pool,
     get_channel_start_emoji,
+    list_channel_start_emoji_pool,
     remove_channel_start_emoji,
     save_channel_start_emoji,
 )
 from database_functions.folders_db import (
     add_folder,
     check_folder_exists,
+    clone_folder,
     delete_folder,
     get_folder_by_id,
     get_user_folders,
+    merge_folders_into,
     update_channels_count,
     update_folder_name,
 )
@@ -57,6 +61,7 @@ from states.client_states import (
     SettingsFolders,
 )
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from texts import Btn, Settings
 from handlers.client_handlers.clone_settings_handlers import (
     navigate_copy_unified_for_channel,
 )
@@ -325,6 +330,214 @@ async def settings_folder_delete(callback: types.CallbackQuery, state: FSMContex
         reply_markup=get_settings_folders_manage_keyboard(folders),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("settings_folder_clone:"))
+async def settings_folder_clone(callback: types.CallbackQuery, state: FSMContext):
+    folder_id = int(callback.data.split(":")[1])
+    new_id, err = clone_folder(folder_id, callback.from_user.id, move_channels=False)
+    if err:
+        await callback.answer(err, show_alert=True)
+        return
+    folders = get_user_folders(callback.from_user.id)
+    await callback.message.edit_text(
+        f"{E.ok} Створено копію папки (id <code>{new_id}</code>) без переносу каналів.\n"
+        "Щоб зібрати канали — скористайтесь «Злити канали в нову».",
+        parse_mode="HTML",
+        reply_markup=get_settings_folders_manage_keyboard(folders),
+    )
+    await callback.answer("Склоновано")
+
+
+@router.callback_query(F.data.startswith("settings_folder_merge:"))
+async def settings_folder_merge(callback: types.CallbackQuery, state: FSMContext):
+    """Merge this folder + other selected folders into a new one. Prompt for extra ids."""
+    folder_id = int(callback.data.split(":")[1])
+    await state.set_state(SettingsFolders.waiting_merge_sources)
+    await state.update_data(merge_primary_folder_id=folder_id)
+    await callback.message.edit_text(
+        f"{E.folder} <b>Злиття папок</b>\n\n"
+        f"Базова папка: <code>{folder_id}</code>\n\n"
+        "Надішліть id інших папок через пробіл/кому (або «—» щоб злити лише цю "
+        "в нову порожню ціль із переносом її каналів).\n"
+        "Канали переїдуть у нову папку; порожні джерела буде вимкнено.",
+        parse_mode="HTML",
+        reply_markup=get_back_to_settings_keyboard(),
+    )
+    await callback.answer()
+
+
+@router.message(SettingsFolders.waiting_merge_sources, F.text)
+async def settings_folder_merge_receive(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    primary = data.get("merge_primary_folder_id")
+    if not primary:
+        await state.clear()
+        await message.answer("Сесію втрачено.")
+        return
+    raw = (message.text or "").strip()
+    extra_ids: list[int] = []
+    if raw not in ("—", "-", "ні", "no", ""):
+        for part in re.split(r"[\s,;]+", raw):
+            if part.isdigit():
+                extra_ids.append(int(part))
+    sources = [int(primary), *extra_ids]
+    dest, err = merge_folders_into(
+        message.from_user.id,
+        sources,
+        new_name=f"Злита {datetime_stamp()}",
+    )
+    if err:
+        await message.answer(f"❌ {err}")
+        return
+    await state.clear()
+    folders = get_user_folders(message.from_user.id)
+    await message.answer(
+        f"{E.ok} Канали злито в папку <code>{dest}</code>.",
+        parse_mode="HTML",
+        reply_markup=get_settings_folders_manage_keyboard(folders),
+    )
+
+
+def datetime_stamp() -> str:
+    from datetime import datetime
+
+    return datetime.now().strftime("%d.%m %H:%M")
+
+
+@router.callback_query(F.data.startswith("settings_folder_editors:"))
+async def settings_folder_editors(callback: types.CallbackQuery, state: FSMContext):
+    from database_functions.billing_db import denial, snapshot
+    from database_functions.folder_editors_db import list_folder_editors
+
+    folder_id = int(callback.data.split(":")[1])
+    reason = denial(callback.from_user.id, "editors")
+    if reason:
+        await callback.answer(reason, show_alert=True)
+        return
+    editors = list_folder_editors(folder_id)
+    lines = "\n".join(f"• <code>{e}</code>" for e in editors) or "<i>поки немає</i>"
+    tokens = snapshot(callback.from_user.id).get("tokens")
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Settings.add_editor,
+                    callback_data=f"settings_folder_ed_add:{folder_id}",
+                    icon_custom_emoji_id=Icon.add,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.transfer_tokens,
+                    callback_data=f"settings_folder_tok:{folder_id}",
+                    icon_custom_emoji_id=Icon.gem,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Btn.back,
+                    callback_data=f"settings_folder_panel:{folder_id}",
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ]
+    )
+    await callback.message.edit_text(
+        f"{E.editors} <b>Редактори папки</b> <code>{folder_id}</code>\n\n"
+        f"{lines}\n\n🪙 Ваш баланс: <b>{float(tokens or 0):g}</b>",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("settings_folder_ed_add:"))
+async def settings_folder_ed_add(callback: types.CallbackQuery, state: FSMContext):
+    from database_functions.billing_db import denial
+
+    if denial(callback.from_user.id, "editors"):
+        await callback.answer("Лише ULTRA", show_alert=True)
+        return
+    folder_id = int(callback.data.split(":")[1])
+    await state.set_state(SettingsFolders.waiting_folder_editor_id)
+    await state.update_data(folder_editor_folder_id=folder_id)
+    await callback.message.edit_text(
+        "Надішліть Telegram ID або @username редактора (має бути зареєстрований у боті):",
+        reply_markup=get_back_to_settings_keyboard(),
+    )
+    await callback.answer()
+
+
+@router.message(SettingsFolders.waiting_folder_editor_id, F.text)
+async def settings_folder_ed_receive(message: types.Message, state: FSMContext):
+    from database_functions.folder_editors_db import add_folder_editor
+
+    data = await state.get_data()
+    folder_id = data.get("folder_editor_folder_id")
+    if not folder_id:
+        await state.clear()
+        return
+    uid = resolve_registered_user_id_from_input((message.text or "").strip())
+    if not uid:
+        await message.answer("Користувача не знайдено в боті.")
+        return
+    ok = add_folder_editor(int(folder_id), int(uid))
+    await state.clear()
+    folders = get_user_folders(message.from_user.id)
+    await message.answer(
+        f"{'✅ Додано' if ok else '⚠️ Вже був у списку'} редактора <code>{uid}</code>.",
+        parse_mode="HTML",
+        reply_markup=get_settings_folders_manage_keyboard(folders),
+    )
+
+
+@router.callback_query(F.data.startswith("settings_folder_tok:"))
+async def settings_folder_tok_start(callback: types.CallbackQuery, state: FSMContext):
+    from database_functions.billing_db import denial
+
+    if denial(callback.from_user.id, "editors"):
+        await callback.answer("Лише ULTRA", show_alert=True)
+        return
+    folder_id = int(callback.data.split(":")[1])
+    await state.set_state(SettingsFolders.waiting_token_transfer)
+    await state.update_data(token_transfer_folder_id=folder_id)
+    await callback.message.edit_text(
+        "Формат: <code>USER_ID СУМА</code>\nНаприклад: <code>123456789 10</code>",
+        parse_mode="HTML",
+        reply_markup=get_back_to_settings_keyboard(),
+    )
+    await callback.answer()
+
+
+@router.message(SettingsFolders.waiting_token_transfer, F.text)
+async def settings_folder_tok_receive(message: types.Message, state: FSMContext):
+    from database_functions.billing_db import transfer_tokens
+    from database_functions.folder_editors_db import log_editor_token_transfer
+
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        await message.answer("Формат: USER_ID СУМА")
+        return
+    try:
+        editor_id = int(parts[0])
+        amount = float(parts[1].replace(",", "."))
+    except ValueError:
+        await message.answer("Некоректні числа.")
+        return
+    err = transfer_tokens(message.from_user.id, editor_id, amount)
+    if err:
+        await message.answer(f"❌ {err}")
+        return
+    log_editor_token_transfer(message.from_user.id, editor_id, amount, "folder panel")
+    await state.clear()
+    await message.answer(
+        f"{E.ok} Передано <b>{amount:g}</b> ток. користувачу <code>{editor_id}</code>.",
+        parse_mode="HTML",
+        reply_markup=get_settings_folders_manage_keyboard(
+            get_user_folders(message.from_user.id)
+        ),
+    )
 
 
 @router.callback_query(
@@ -621,18 +834,34 @@ async def channel_start_emoji_menu(callback: types.CallbackQuery, state: FSMCont
         return
     channel_title = html.escape(channel_info[2])
     channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
-    emoji_id, emoji_text = get_channel_start_emoji(channel_id)
+    pool = list_channel_start_emoji_pool(channel_id)
+    pool_n = len(pool)
     if op == "m":
-        if emoji_id and emoji_text:
-            emoji_display = f"<tg-emoji emoji-id='{emoji_id}'>{emoji_text}</tg-emoji>"
-            body = f"{E.art} <b>Емодзі на початку поста</b>\n\n{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n🎭 Поточне емодзі: {emoji_display}\n🆔 ID: <code>{emoji_id}</code>"
+        from database_functions.billing_db import snapshot
+
+        limit = int(snapshot(user_id).get("emoji_limit") or 0)
+        if pool:
+            shown = " ".join(
+                f"<tg-emoji emoji-id='{eid}'>{html.escape(et)}</tg-emoji>"
+                for eid, et in pool[:10]
+            )
+            body = (
+                f"{E.art} <b>Пул premium-емодзі</b>\n\n"
+                f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
+                f"У пулі: <b>{pool_n}</b> / {limit} (рандом при публікації)\n{shown}"
+            )
         else:
-            body = f"{E.art} <b>Емодзі на початку поста</b>\n\n{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n❌ Не налаштовано\n\n💡 Додайте одне преміум емодзі — воно буде на початку тексту поста."
+            body = (
+                f"{E.art} <b>Пул premium-емодзі</b>\n\n"
+                f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
+                f"❌ Порожньо (ліміт тарифу: {limit})\n\n"
+                "Додавайте емодзі в пул — при пості бот обере випадкове."
+            )
         await callback.message.edit_text(
             text=body,
             parse_mode="HTML",
             reply_markup=get_channel_start_emoji_keyboard(
-                channel_id, bool(emoji_id and emoji_text), from_copy_manage=from_copy
+                channel_id, pool_n > 0, from_copy_manage=from_copy
             ),
             disable_web_page_preview=True,
         )

@@ -12,6 +12,7 @@ from typing import Any
 
 from aiogram.types import Message
 
+from utils.media_meta import SPOILER_MEDIA_TYPES, message_has_media_spoiler
 from utils.message_html import message_to_html
 
 MAX_ALBUM_ITEMS = 10
@@ -79,6 +80,8 @@ def album_to_post_parts(messages: list[Message]) -> tuple[str, list[dict[str, An
         if item:
             if html:
                 item["caption"] = html
+            if message_has_media_spoiler(message) and item.get("type") in SPOILER_MEDIA_TYPES:
+                item["has_spoiler"] = True
             files.append(item)
     if len(files) > MAX_ALBUM_ITEMS:
         trimmed = True

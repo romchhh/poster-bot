@@ -27,6 +27,7 @@ from database_functions.client_db import (
     user_timezone_label,
 )
 from database_functions.copy_mirror_db import (
+    claim_copy_mirror_pending_publish,
     get_copy_mirror_pending_extras,
     get_copy_mirror_pending_publish,
     insert_copy_mirror_ai_image,
@@ -45,11 +46,14 @@ from utils.post_utils import send_post_preview
 from utils.copy_utils.copy_mirror_bot_delivery import caption_html, download_bytes
 from utils.copy_utils.telethon_copy_client import get_telethon_client
 from utils.copy_utils.mirror_publish_delivery import (
+    build_news_schedule_payload,
+    mirror_caption_for_target,
     mirror_file_id_for_photo_bytes,
-    mirror_format_caption_html,
     mirror_plain_text_from_caption_html,
     mirror_try_watermark_photo_bytes,
     publish_mirror_messages_to_targets,
+    publish_news_api_to_targets,
+    resolve_news_photo_bytes,
 )
 
 logger = logging.getLogger(__name__)
@@ -122,13 +126,17 @@ def mirror_confirmation_html(
     posted_at,
     scope_type: str,
     scope_id: int,
+    is_from_news_api: bool = False,
 ) -> str:
     donor_label = (donor_title or "").strip()
-    donor_html = chat_title_html_link_by_id(donor_label or None, int(donor_chat_id))
+    if is_from_news_api:
+        donor_html = html_lib.escape(donor_label or "База новин GEO")
+    else:
+        donor_html = chat_title_html_link_by_id(donor_label or None, int(donor_chat_id))
 
     tz_name = get_user_timezone(owner_uid)
     zi = ZoneInfo(tz_name)
-    dt = posted_at
+    dt = posted_at or datetime.now(timezone.utc)
     if getattr(dt, "tzinfo", None) is None:
         dt = dt.replace(tzinfo=timezone.utc)
     local = dt.astimezone(zi)
@@ -145,12 +153,18 @@ def mirror_confirmation_html(
     if len(targets) > max_lines:
         targets_block += f"\n• <i>… ще {len(targets) - max_lines}</i>"
 
+    source_label = "База новин GEO" if is_from_news_api else "Канал-донор"
+    time_label = "Отримано" if is_from_news_api else "Опубліковано у джерелі"
     return (
         "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.\n\n"
-        f"📢 <b>Канал-донор:</b> {donor_html}\n"
-        f"{E.clock} <b>Опубліковано у джерелі:</b> {time_line} ({tz_hint})\n\n"
+        f"📢 <b>{source_label}:</b> {donor_html}\n"
+        f"{E.clock} <b>{time_label}:</b> {time_line} ({tz_hint})\n\n"
         f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}"
     )
+
+
+def extras_is_news_api(extras: dict | None) -> bool:
+    return bool(extras and extras.get("is_from_news_api"))
 
 
 async def mirror_delete_group_preview_messages(bot: Bot, chat_id: int, extras: dict) -> None:
@@ -184,13 +198,17 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         return
     dest_gid = int(row[7])
     extras = get_copy_mirror_pending_extras(pk)
-    mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
-    tg_msgs = await load_tl_messages(int(row[4]), mids)
-    if not tg_msgs:
-        return
-    tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
-    msg0 = tl_list[0]
-    posted_at = getattr(msg0, "date", None) or datetime.now(timezone.utc)
+    is_news = extras_is_news_api(extras)
+    posted_at = datetime.now(timezone.utc)
+    tl_list = None
+    if not is_news:
+        mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
+        tg_msgs = await load_tl_messages(int(row[4]), mids)
+        if not tg_msgs:
+            return
+        tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
+        msg0 = tl_list[0]
+        posted_at = getattr(msg0, "date", None) or datetime.now(timezone.utc)
     text = mirror_confirmation_html(
         owner_uid=int(row[1]),
         donor_title=row[5],
@@ -198,6 +216,7 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         posted_at=posted_at,
         scope_type=str(row[2]),
         scope_id=int(row[3]),
+        is_from_news_api=is_news,
     )
     await mirror_refresh_ui_kb(
         dest_gid,
@@ -276,45 +295,55 @@ async def mirror_refresh_ui_kb(
     if not cmid:
         return
 
-    tg_msgs = tl_msgs_hint
-    if tg_msgs is None:
-        row = get_copy_mirror_pending_publish(pk)
-        if not row:
-            return
-        mids = json.loads(row[6] or "[]")
-        mids = [int(x) for x in mids]
-        tg_msgs = await load_tl_messages(int(row[4]), mids)
-        if not tg_msgs:
-            return
-
-    tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
-    is_grp = len(tl_list) > 1
-
-    def _has_any(media_list: list) -> bool:
-        for m in media_list:
-            if getattr(m, "photo", None) or getattr(m, "video", None):
-                return True
-            if getattr(m, "document", None) or getattr(m, "animation", None):
-                return True
-        return False
-
     pm = extras.get("preview_photo_message_id")
     if pm:
         try:
             pm = int(pm)
         except (TypeError, ValueError):
             pm = None
-    has_photo_single = len(tl_list) == 1 and bool(getattr(tl_list[0], "photo", None))
+
+    is_news = extras_is_news_api(extras)
+    if is_news:
+        has_media = bool(pm) and not bool(extras.get("strip_media"))
+        is_grp = False
+        has_photo_single = has_media
+        has_any = has_media
+    else:
+        tg_msgs = tl_msgs_hint
+        if tg_msgs is None:
+            row = get_copy_mirror_pending_publish(pk)
+            if not row:
+                return
+            mids = json.loads(row[6] or "[]")
+            mids = [int(x) for x in mids]
+            tg_msgs = await load_tl_messages(int(row[4]), mids)
+            if not tg_msgs:
+                return
+
+        tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
+        is_grp = len(tl_list) > 1
+
+        def _has_any(media_list: list) -> bool:
+            for m in media_list:
+                if getattr(m, "photo", None) or getattr(m, "video", None):
+                    return True
+                if getattr(m, "document", None) or getattr(m, "animation", None):
+                    return True
+            return False
+
+        has_any = _has_any(tl_list)
+        has_photo_single = len(tl_list) == 1 and bool(getattr(tl_list[0], "photo", None))
 
     me = await bot.get_me()
     bot_uname = (me.username or "").strip().lstrip("@") or None
     kb = get_mirror_pending_ui_keyboard(
         pk,
-        has_any_media=_has_any(tl_list),
+        has_any_media=has_any,
         has_photo_single=has_photo_single,
         photo_message_id=pm,
         is_media_group=is_grp,
         bot_username=bot_uname,
+        has_spoiler=bool(extras.get("has_spoiler")),
     )
     try:
         if text_override is not None:
@@ -348,6 +377,17 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
 
     extras = get_copy_mirror_pending_extras(pk)
     owner_uid = int(row[1])
+    from database_functions.billing_db import denial
+
+    deny_reason = denial(owner_uid, "posting")
+    if deny_reason:
+        await callback.answer(deny_reason, show_alert=True)
+        return
+
+    if not claim_copy_mirror_pending_publish(pk):
+        await callback.answer("Вже публікується або оброблено.", show_alert=True)
+        return
+
     scope_type = str(row[2])
     scope_id = int(row[3])
     donor_chat_id = int(row[4])
@@ -356,33 +396,164 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
     mids = sorted(int(x) for x in mids)
     targets = merge_mirror_targets(owner_uid, scope_type, scope_id, extras)
     if not targets:
+        set_copy_mirror_pending_publish_status(pk, "pending")
         await callback.answer("Немає цільових каналів.", show_alert=True)
-        return
-
-    msgs = await load_tl_messages(donor_chat_id, mids)
-    if not msgs:
-        await callback.answer("Не вдалося прочитати джерело.", show_alert=True)
         return
 
     strip_media = bool(extras.get("strip_media"))
     replaced_photo_file_id = extras.get("replaced_photo_file_id")
     if replaced_photo_file_id is not None:
         replaced_photo_file_id = str(replaced_photo_file_id)
-    tl_client = await get_telethon_client()
-    if not tl_client:
-        await callback.answer("Сервіс публікації недоступний (Telethon).", show_alert=True)
-        return
 
-    failed = await publish_mirror_messages_to_targets(
-        bot,
-        tl_client,
-        owner_user_id=owner_uid,
-        msgs=msgs,
-        target_channel_ids=targets,
-        strip_media=strip_media,
-        upload_chat_id=owner_uid,
-        replaced_photo_file_id=replaced_photo_file_id,
-    )
+    # §7: auto-rewrite when scope toggle is on and user hasn't already replaced text
+    replaced_text_html = extras.get("replaced_text_html")
+    if replaced_text_html is not None:
+        replaced_text_html = str(replaced_text_html)
+    try:
+        from database_functions.clone_db import get_copy_scope_settings
+
+        scope_ai = get_copy_scope_settings(scope_type, scope_id).get("ai_rewrite")
+    except Exception:
+        scope_ai = False
+    if scope_ai and not (replaced_text_html and str(replaced_text_html).strip()):
+        try:
+            from utils.chatgpt_service import (
+                mirror_improve_result_to_html,
+                one_shot_improve,
+            )
+            from utils.copy_utils.mirror_publish_delivery import (
+                mirror_plain_text_from_caption_html,
+            )
+
+            source_html = ""
+            source_plain = ""
+            if extras_is_news_api(extras):
+                source_html = str(extras.get("news_text") or "")
+                source_plain = mirror_plain_text_from_caption_html(source_html)
+            else:
+                preview_msgs = await load_tl_messages(donor_chat_id, mids)
+                if preview_msgs:
+                    parts_html = [
+                        caption_html(m)
+                        for m in preview_msgs
+                        if mirror_plain_text_from_caption_html(caption_html(m))
+                    ]
+                    source_html = "\n\n".join(parts_html)
+                    source_plain = "\n\n".join(
+                        mirror_plain_text_from_caption_html(caption_html(m))
+                        for m in preview_msgs
+                        if mirror_plain_text_from_caption_html(caption_html(m))
+                    )
+            if source_plain.strip():
+                improved, _err = await one_shot_improve(
+                    owner_uid,
+                    source_plain,
+                    source_html=source_html or None,
+                )
+                if improved:
+                    replaced_text_html = mirror_improve_result_to_html(
+                        source_html, improved
+                    )
+                    merge_copy_mirror_pending_extras(
+                        pk, {"replaced_text_html": replaced_text_html}
+                    )
+                    if extras_is_news_api(extras):
+                        merge_copy_mirror_pending_extras(
+                            pk, {"news_text": replaced_text_html}
+                        )
+        except Exception:
+            logger.exception("auto ai_rewrite failed pk=%s", pk)
+
+    url_markup = None
+    raw_url = extras.get("url_buttons")
+    if raw_url:
+        try:
+            from utils.post_utils import load_url_buttons_markup
+
+            url_markup = load_url_buttons_markup(raw_url)
+        except Exception:
+            logger.exception("url_buttons deserialize pk=%s", pk)
+
+    from utils.reply_utils import resolve_reply_to_message_id
+
+    reply_mid_global = resolve_reply_to_message_id(None, extras=extras)
+
+    template_key = extras.get("template_key")
+    if isinstance(template_key, str):
+        template_key = template_key.strip().lower() or None
+    else:
+        template_key = None
+
+    async def _photo_for_channel(channel_id: int) -> str | None:
+        if template_key:
+            try:
+                from database_functions.templates_db import get_template
+
+                tpl = get_template(int(channel_id), template_key)
+                if tpl and tpl.get("media_file_id"):
+                    return str(tpl["media_file_id"])
+            except Exception:
+                logger.exception("template lookup ch=%s", channel_id)
+        return replaced_photo_file_id
+
+    if extras_is_news_api(extras):
+        photo_bytes, photo_fid = await resolve_news_photo_bytes(bot, extras)
+        if replaced_photo_file_id:
+            photo_fid = replaced_photo_file_id
+        news_html = str(
+            replaced_text_html or extras.get("news_text") or ""
+        )
+        failed = []
+        for cid in targets:
+            per_photo = await _photo_for_channel(int(cid))
+            reply_mid = resolve_reply_to_message_id(
+                None, target_chat_id=int(cid), extras=extras
+            ) or reply_mid_global
+            one = await publish_news_api_to_targets(
+                bot,
+                owner_user_id=owner_uid,
+                target_channel_ids=[int(cid)],
+                news_text_html=news_html,
+                strip_media=strip_media,
+                photo_file_id=per_photo or photo_fid,
+                photo_bytes=None if per_photo else photo_bytes,
+                reply_markup=url_markup,
+                reply_to_message_id=reply_mid,
+                extras=extras,
+            )
+            failed.extend(one)
+    else:
+        msgs = await load_tl_messages(donor_chat_id, mids)
+        if not msgs:
+            await callback.answer("Не вдалося прочитати джерело.", show_alert=True)
+            return
+
+        tl_client = await get_telethon_client()
+        if not tl_client:
+            await callback.answer("Сервіс публікації недоступний (Telethon).", show_alert=True)
+            return
+
+        failed = []
+        for cid in targets:
+            per_photo = await _photo_for_channel(int(cid))
+            reply_mid = resolve_reply_to_message_id(
+                None, target_chat_id=int(cid), extras=extras
+            ) or reply_mid_global
+            one = await publish_mirror_messages_to_targets(
+                bot,
+                tl_client,
+                owner_user_id=owner_uid,
+                msgs=msgs,
+                target_channel_ids=[int(cid)],
+                strip_media=strip_media,
+                upload_chat_id=owner_uid,
+                replaced_photo_file_id=per_photo,
+                replaced_text_html=replaced_text_html,
+                reply_markup_override=url_markup,
+                reply_to_message_id=reply_mid,
+                extras=extras,
+            )
+            failed.extend(one)
 
     if failed:
         set_copy_mirror_pending_publish_status(pk, "partial_failed")
@@ -436,12 +607,35 @@ async def mirror_build_schedule_payload(
     owner_uid: int,
     channel_id: int,
     replaced_photo_file_id: str | None = None,
+    replaced_text_html: str | None = None,
+    extras: dict | None = None,
 ) -> dict:
-    cap0 = mirror_format_caption_html(
-        caption_html(msgs[0]) if msgs else "", channel_id
-    )
+    from utils.post_utils import url_buttons_to_storage
+    from utils.reply_utils import reply_settings_from_extras
+
+    extras = extras or {}
+    settings: dict = {}
+    if extras.get("has_spoiler"):
+        settings["has_spoiler"] = True
+    if isinstance(extras.get("watermark_override"), dict):
+        settings["watermark_override"] = extras["watermark_override"]
+    reply_cfg = reply_settings_from_extras(extras)
+    if reply_cfg:
+        settings["reply_to"] = reply_cfg
+    url_buttons = url_buttons_to_storage(extras.get("url_buttons"))
+
+    if replaced_text_html is not None and str(replaced_text_html).strip():
+        base_cap = str(replaced_text_html).strip()
+    else:
+        base_cap = caption_html(msgs[0]) if msgs else ""
+    cap0 = mirror_caption_for_target(base_cap, channel_id, owner_uid)
     if strip_media or not msgs:
-        return {"text": cap0, "media_files": [], "url_buttons": [], "settings": {}}
+        return {
+            "text": cap0,
+            "media_files": [],
+            "url_buttons": url_buttons,
+            "settings": settings,
+        }
 
     if replaced_photo_file_id:
         return {
@@ -453,15 +647,17 @@ async def mirror_build_schedule_payload(
                     "caption": cap0,
                 }
             ],
-            "url_buttons": [],
-            "settings": {},
+            "url_buttons": url_buttons,
+            "settings": settings,
         }
 
     media_files = []
     for i, m in enumerate(sorted(msgs, key=lambda z: getattr(z, "id", 0))):
         if getattr(m, "photo", None):
             raw, _ = await download_bytes(tl, m)
-            wb = mirror_try_watermark_photo_bytes(owner_uid, channel_id, raw)
+            wb = await mirror_try_watermark_photo_bytes(
+                owner_uid, channel_id, raw, extras=extras
+            )
             fid = await mirror_file_id_for_photo_bytes(
                 bot, owner_uid, wb or raw, filename=f"p{i}.jpg"
             )
@@ -474,14 +670,47 @@ async def mirror_build_schedule_payload(
                     "caption": cap0 if i == 0 else "",
                 }
             )
+        elif getattr(m, "video", None):
+            from utils.copy_utils.mirror_publish_delivery import (
+                mirror_try_watermark_video_bytes,
+            )
+
+            raw, fn = await download_bytes(tl, m)
+            if not str(fn).lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
+                fn = "clip.mp4"
+            wb = await mirror_try_watermark_video_bytes(
+                owner_uid, channel_id, raw, extras=extras
+            )
+            out = wb or raw
+            try:
+                msg = await bot.send_video(
+                    chat_id=owner_uid,
+                    video=BufferedInputFile(out, filename=fn[-64:] or "video.mp4"),
+                )
+                fid = msg.video.file_id if msg.video else None
+                try:
+                    await bot.delete_message(owner_uid, msg.message_id)
+                except Exception:
+                    pass
+            except Exception:
+                fid = None
+            if not fid:
+                continue
+            media_files.append(
+                {
+                    "type": "video",
+                    "file_id": fid,
+                    "caption": cap0 if i == 0 else "",
+                }
+            )
         elif i == 0:
             continue
 
     return {
         "text": cap0,
         "media_files": media_files,
-        "url_buttons": [],
-        "settings": {},
+        "url_buttons": url_buttons,
+        "settings": settings,
     }
 
 
@@ -521,6 +750,9 @@ async def mirror_merge_cross_pick_into_extras(callback: types.CallbackQuery, pk:
 
 
 async def mirror_ai_news_context(row: tuple) -> str:
+    extras = get_copy_mirror_pending_extras(int(row[0]))
+    if extras_is_news_api(extras):
+        return mirror_plain_text_from_caption_html(str(extras.get("news_text") or ""))
     mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
     tl_msgs = await load_tl_messages(int(row[4]), mids)
     if not tl_msgs:
@@ -782,17 +1014,6 @@ async def mirror_finalize_schedule_save(
             await reply_msg.answer("❌ Потрібні права адміністратора.")
         return
 
-    tl = await get_telethon_client()
-    if not tl:
-        await reply_msg.answer("Telethon недоступний.")
-        return
-
-    mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
-    msgs = await load_tl_messages(int(row[4]), mids)
-    if not msgs:
-        await reply_msg.answer("Не вдалося прочитати оригінал.")
-        return
-
     extras = get_copy_mirror_pending_extras(int(pk))
     targets = merge_mirror_targets(int(row[1]), str(row[2]), int(row[3]), extras)
     if not targets:
@@ -806,16 +1027,57 @@ async def mirror_finalize_schedule_save(
     schedule_datetime_naive = datetime.strptime(schedule_datetime_str, "%Y-%m-%d %H:%M:%S")
     db_dt = schedule_datetime_naive.strftime("%Y-%m-%d %H:%M:%S")
 
+    is_news = extras_is_news_api(extras)
+    msgs = None
+    tl = None
+    news_photo_fid = None
+    if is_news:
+        photo_bytes, news_photo_fid = await resolve_news_photo_bytes(bot, extras)
+        if replaced_photo_file_id:
+            news_photo_fid = replaced_photo_file_id
+        elif photo_bytes and not news_photo_fid:
+            news_photo_fid = await mirror_file_id_for_photo_bytes(
+                bot, int(row[1]), photo_bytes, filename="news_sched.jpg"
+            )
+    else:
+        tl = await get_telethon_client()
+        if not tl:
+            await reply_msg.answer("Telethon недоступний.")
+            return
+        mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
+        msgs = await load_tl_messages(int(row[4]), mids)
+        if not msgs:
+            await reply_msg.answer("Не вдалося прочитати оригінал.")
+            return
+
+    replaced_text_html = extras.get("replaced_text_html")
+    if replaced_text_html is not None:
+        replaced_text_html = str(replaced_text_html)
+
     scheduled_count = 0
     for channel_id in targets:
-        pdata = await mirror_build_schedule_payload(
-            tl,
-            msgs,
-            strip_media=strip_media,
-            owner_uid=int(row[1]),
-            channel_id=int(channel_id),
-            replaced_photo_file_id=replaced_photo_file_id,
-        )
+        if is_news:
+            pdata = build_news_schedule_payload(
+                news_text_html=str(
+                    replaced_text_html or extras.get("news_text") or ""
+                ),
+                channel_id=int(channel_id),
+                strip_media=strip_media,
+                photo_file_id=news_photo_fid,
+                owner_user_id=int(row[1]),
+                extras=extras,
+            )
+        else:
+            pdata = await mirror_build_schedule_payload(
+                tl,
+                msgs,
+                strip_media=strip_media,
+                owner_uid=int(row[1]),
+                channel_id=int(channel_id),
+                replaced_photo_file_id=replaced_photo_file_id,
+                replaced_text_html=replaced_text_html,
+                extras=extras,
+            )
         try:
             add_scheduled_post(
                 user_id=int(row[1]),
@@ -823,12 +1085,25 @@ async def mirror_finalize_schedule_save(
                 scheduled_time=db_dt,
                 post_text=pdata.get("text", ""),
                 media_files=pdata.get("media_files") or [],
-                url_buttons="",
+                url_buttons=pdata.get("url_buttons") or "",
                 settings=pdata.get("settings") or {},
             )
             scheduled_count += 1
         except Exception:
             logger.exception("mirror schedule add channel %s", channel_id)
+
+    if scheduled_count <= 0:
+        set_copy_mirror_pending_publish_status(int(pk), "pending")
+        fail_text = (
+            f"{E.warn} <b>Не вдалося запланувати</b>\n\n"
+            f"Жоден канал не прийняв розклад. Спробуйте ще раз."
+        )
+        if is_cb:
+            await reply_msg.edit_text(text=fail_text, parse_mode="HTML")
+            await event.answer("Помилка планування", show_alert=True)
+        else:
+            await reply_msg.answer(fail_text, parse_mode="HTML")
+        return
 
     tz_note = user_timezone_label(int(owner_uid))
     zi = ZoneInfo(get_user_timezone(int(owner_uid)))
@@ -901,17 +1176,6 @@ async def mirror_open_editor_from_pending_start(
         )
         return True
 
-    tl = await get_telethon_client()
-    if not tl:
-        await message.answer("❌ Сервіс копій тимчасово недоступний (Telethon).")
-        return True
-
-    mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
-    msgs = await load_tl_messages(int(row[4]), mids)
-    if not msgs:
-        await message.answer("❌ Не вдалося завантажити оригінал з каналу-донора.")
-        return True
-
     extras = get_copy_mirror_pending_extras(int(pk))
     targets = merge_mirror_targets(int(row[1]), str(row[2]), int(row[3]), extras)
     if not targets:
@@ -923,25 +1187,62 @@ async def mirror_open_editor_from_pending_start(
     if replaced_photo_file_id is not None:
         replaced_photo_file_id = str(replaced_photo_file_id)
     first_ch = int(targets[0])
-    pdata = await mirror_build_schedule_payload(
-        tl,
-        msgs,
-        strip_media=strip_media,
-        owner_uid=int(row[1]),
-        channel_id=first_ch,
-        replaced_photo_file_id=replaced_photo_file_id,
-    )
 
+    replaced_text_html = extras.get("replaced_text_html")
+    if replaced_text_html is not None:
+        replaced_text_html = str(replaced_text_html)
+
+    if extras_is_news_api(extras):
+        photo_bytes, news_fid = await resolve_news_photo_bytes(bot, extras)
+        if replaced_photo_file_id:
+            news_fid = replaced_photo_file_id
+        elif photo_bytes and not news_fid:
+            news_fid = await mirror_file_id_for_photo_bytes(
+                bot, int(row[1]), photo_bytes, filename="news_edit.jpg"
+            )
+        pdata = build_news_schedule_payload(
+            news_text_html=str(replaced_text_html or extras.get("news_text") or ""),
+            channel_id=first_ch,
+            strip_media=strip_media,
+            photo_file_id=news_fid,
+            owner_user_id=int(row[1]),
+            extras=extras,
+        )
+    else:
+        tl = await get_telethon_client()
+        if not tl:
+            await message.answer("❌ Сервіс копій тимчасово недоступний (Telethon).")
+            return True
+
+        mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
+        msgs = await load_tl_messages(int(row[4]), mids)
+        if not msgs:
+            await message.answer("❌ Не вдалося завантажити оригінал з каналу-донора.")
+            return True
+
+        pdata = await mirror_build_schedule_payload(
+            tl,
+            msgs,
+            strip_media=strip_media,
+            owner_uid=int(row[1]),
+            channel_id=first_ch,
+            replaced_photo_file_id=replaced_photo_file_id,
+            replaced_text_html=replaced_text_html,
+            extras=extras,
+        )
+
+    ub_raw = pdata.get("url_buttons") or extras.get("url_buttons") or ""
     post_data: dict = {
         "text": pdata.get("text") or "",
         "media_files": list(pdata.get("media_files") or []),
         "url_buttons": [],
-        "url_buttons_raw_text": "",
+        "url_buttons_raw_text": ub_raw if isinstance(ub_raw, str) else "",
         "url_buttons_entities": [],
         "settings": {
             "notification": True,
             "pin_message": False,
             "disable_comments": False,
+            **(pdata.get("settings") or {}),
         },
     }
 

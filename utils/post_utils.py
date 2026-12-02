@@ -3,6 +3,8 @@ from typing import Optional
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from utils.media_meta import SPOILER_MEDIA_TYPES, coerce_has_spoiler, spoiler_send_kwargs
+
 from texts.messages.post import URL_BUTTONS_INSTRUCTION as URL_BUTTONS_INSTRUCTION_HTML
 
 MAX_URL_BUTTONS = 5
@@ -329,6 +331,76 @@ def deserialize_url_buttons(serialized_data):
     return keyboard_rows
 
 
+def url_buttons_to_storage(raw) -> str:
+    """Нормалізує кнопки у рядок для scheduled_posts / extras (JSON list або plain text)."""
+    import json as _json
+
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, list):
+        # already InlineKeyboardButton rows?
+        try:
+            if raw and raw[0] and hasattr(raw[0][0], "url"):
+                ser = serialize_url_buttons(raw)
+                return _json.dumps(ser, ensure_ascii=False) if ser else ""
+        except (IndexError, TypeError, AttributeError):
+            pass
+        # list of dicts from serialize_url_buttons
+        try:
+            return _json.dumps(raw, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def load_url_buttons_markup(raw):
+    """З extras/БД → InlineKeyboardMarkup або None."""
+    import json as _json
+
+    if not raw:
+        return None
+    data = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        if text.startswith("["):
+            try:
+                data = _json.loads(text)
+            except (TypeError, ValueError):
+                rows = parse_url_buttons(text)
+                return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+        else:
+            rows = parse_url_buttons(text)
+            return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    if isinstance(data, list):
+        try:
+            if data and data[0] and hasattr(data[0][0], "url"):
+                return InlineKeyboardMarkup(inline_keyboard=data)
+        except (IndexError, TypeError, AttributeError):
+            pass
+        rows = deserialize_url_buttons(data)
+        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    return None
+
+
+def load_url_buttons_rows(raw):
+    """З БД → list[list[InlineKeyboardButton]] для post_data."""
+    markup = load_url_buttons_markup(raw)
+    return list(markup.inline_keyboard) if markup else []
+
+
+def _item_has_spoiler(post_data: dict, item: dict | None = None) -> bool:
+    settings = (post_data or {}).get("settings") or {}
+    if coerce_has_spoiler(settings.get("has_spoiler")):
+        return True
+    if item is not None and coerce_has_spoiler(item.get("has_spoiler")):
+        return True
+    return False
+
+
 def _album_bucket(media_type: str) -> str:
     if media_type in {"photo", "video", "animation"}:
         return "visual"
@@ -339,7 +411,9 @@ def _album_bucket(media_type: str) -> str:
     return "single"
 
 
-def _input_media(media_type: str, file_id: str, caption: str):
+def _input_media(
+    media_type: str, file_id: str, caption: str, *, has_spoiler: bool = False
+):
     from aiogram.types import (
         InputMediaAnimation,
         InputMediaAudio,
@@ -358,27 +432,54 @@ def _input_media(media_type: str, file_id: str, caption: str):
     media_cls = classes.get(media_type)
     if media_cls is None:
         return None
+    spoiler_kw = spoiler_send_kwargs(media_type, has_spoiler)
     if caption:
-        return media_cls(media=file_id, caption=caption, parse_mode="HTML")
+        return media_cls(
+            media=file_id, caption=caption, parse_mode="HTML", **spoiler_kw
+        )
+    if spoiler_kw:
+        return media_cls(media=file_id, **spoiler_kw)
     return media_cls(media=file_id)
 
 
-async def _send_album(bot, chat_id, media_files, caption, *, disable_notification, protect_content):
+async def _send_album(
+    bot,
+    chat_id,
+    media_files,
+    caption,
+    *,
+    disable_notification,
+    protect_content,
+    reply_to_message_id: int | None = None,
+    post_data: dict | None = None,
+):
     """Send up to 10 files, keeping order. Incompatible kinds become separate albums."""
     sent = []
     caption_left = caption or ""
     pending: list = []
     pending_kind = None
+    reply_used = False
+
+    def _reply_kw() -> dict:
+        nonlocal reply_used
+        if reply_to_message_id is None or reply_used:
+            return {}
+        reply_used = True
+        return {"reply_to_message_id": int(reply_to_message_id)}
 
     async def _one(item, cap):
         media_type = item.get("type")
         file_id = item["file_id"]
+        spoiler_kw = spoiler_send_kwargs(
+            media_type, _item_has_spoiler(post_data or {}, item)
+        )
         if media_type == "video_note":
             return await bot.send_video_note(
                 chat_id=chat_id,
                 video_note=file_id,
                 disable_notification=disable_notification,
                 protect_content=protect_content,
+                **_reply_kw(),
             )
         payload = {
             "chat_id": chat_id,
@@ -386,6 +487,8 @@ async def _send_album(bot, chat_id, media_files, caption, *, disable_notificatio
             "parse_mode": "HTML",
             "disable_notification": disable_notification,
             "protect_content": protect_content,
+            **_reply_kw(),
+            **spoiler_kw,
         }
         if media_type == "photo":
             return await bot.send_photo(photo=file_id, **payload)
@@ -417,6 +520,7 @@ async def _send_album(bot, chat_id, media_files, caption, *, disable_notificatio
                     item.get("type") or "",
                     item["file_id"],
                     caption_left if index == 0 else "",
+                    has_spoiler=_item_has_spoiler(post_data or {}, item),
                 )
                 if built is not None:
                     group.append(built)
@@ -427,6 +531,7 @@ async def _send_album(bot, chat_id, media_files, caption, *, disable_notificatio
                     media=group,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **_reply_kw(),
                 )
                 sent.extend(messages)
             else:
@@ -460,6 +565,7 @@ async def _send_album(bot, chat_id, media_files, caption, *, disable_notificatio
             parse_mode="HTML",
             disable_notification=disable_notification,
             protect_content=protect_content,
+            **_reply_kw(),
         )
         sent.append(msg)
     return sent
@@ -480,6 +586,7 @@ async def send_post_preview(
     """
     try:
         from aiogram.exceptions import TelegramBadRequest
+        from utils.reply_utils import resolve_reply_to_message_id
         
         text = post_data.get('text', '')
         media_files = post_data.get('media_files', [])
@@ -489,6 +596,15 @@ async def send_post_preview(
         settings = post_data.get("settings") or {}
         disable_notification = not settings.get("notification", True)
         protect_content = settings.get("content_protection", False)
+        # Reply only when publishing to a channel/group (not private preview draft chat)
+        reply_mid = None
+        if isinstance(chat_id, int) and chat_id < 0:
+            reply_mid = resolve_reply_to_message_id(
+                settings, target_chat_id=int(chat_id)
+            )
+        reply_kw = (
+            {"reply_to_message_id": int(reply_mid)} if reply_mid is not None else {}
+        )
 
         async def _try_pin(sent_message):
             if not settings.get("pin_message") or not sent_message:
@@ -519,6 +635,8 @@ async def send_post_preview(
                 text or "",
                 disable_notification=disable_notification,
                 protect_content=protect_content,
+                reply_to_message_id=reply_mid,
+                post_data=post_data,
             )
             main_msg = sent_messages[0] if sent_messages else None
             await _try_pin(main_msg)
@@ -530,6 +648,9 @@ async def send_post_preview(
         # Якщо одне медіа
         elif media_files and len(media_files) == 1:
             media = media_files[0]
+            spoiler_kw = spoiler_send_kwargs(
+                media.get("type"), _item_has_spoiler(post_data, media)
+            )
             if media['type'] == 'photo':
                 msg = await bot.send_photo(
                     chat_id=chat_id,
@@ -539,6 +660,8 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
+                    **spoiler_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -553,6 +676,8 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
+                    **spoiler_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -567,6 +692,7 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -581,6 +707,8 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
+                    **spoiler_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -595,6 +723,7 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -609,6 +738,7 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -620,6 +750,7 @@ async def send_post_preview(
                     video_note=media['file_id'],
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -628,6 +759,9 @@ async def send_post_preview(
 
         # Якщо старий формат (один медіафайл)
         elif media_file_id:
+            spoiler_kw = spoiler_send_kwargs(
+                media_type, _item_has_spoiler(post_data or {})
+            )
             if media_type == 'photo':
                 msg = await bot.send_photo(
                     chat_id=chat_id,
@@ -637,6 +771,8 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
+                    **spoiler_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -651,6 +787,8 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
+                    **spoiler_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -665,6 +803,23 @@ async def send_post_preview(
                     reply_markup=reply_markup,
                     disable_notification=disable_notification,
                     protect_content=protect_content,
+                    **reply_kw,
+                )
+                if preview_message_ids is not None:
+                    preview_message_ids.append(msg.message_id)
+                await _try_pin(msg)
+                return msg
+            elif media_type == 'animation':
+                msg = await bot.send_animation(
+                    chat_id=chat_id,
+                    animation=media_file_id,
+                    caption=text or "",
+                    parse_mode="HTML",
+                    reply_markup=reply_markup,
+                    disable_notification=disable_notification,
+                    protect_content=protect_content,
+                    **reply_kw,
+                    **spoiler_kw,
                 )
                 if preview_message_ids is not None:
                     preview_message_ids.append(msg.message_id)
@@ -684,6 +839,7 @@ async def send_post_preview(
             disable_web_page_preview=True,
             disable_notification=disable_notification,
             protect_content=protect_content,
+            **reply_kw,
         )
         if preview_message_ids is not None:
             preview_message_ids.append(msg.message_id)

@@ -121,8 +121,12 @@ class PostPublisher:
         try:
             to_send = post_data_with_channel_signature(payload, channel_id)
             from modules.autolink.apply import apply_autolinks_to_post
+            from utils.post_watermark import prepare_post_data_for_channel_publish
 
             to_send = apply_autolinks_to_post(to_send, channel_id)
+            to_send = await prepare_post_data_for_channel_publish(
+                self.bot, user_id, channel_id, to_send
+            )
             sent_message_ids: list[int] = []
             sent_message = await send_post_preview(
                 self.bot, channel_id, to_send, preview_message_ids=sent_message_ids
@@ -216,26 +220,63 @@ class PostPublisher:
         return results
 
 
-def _blacklist_word(user_id: int, channel_id: int, text: str) -> str | None:
-    import re
-
+def _copy_blacklist_rows(user_id: int, channel_id: int) -> list[tuple[int, str]]:
     from database_functions.clone_db import get_copy_blacklist
     from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER
 
     channel = get_channel_by_id(channel_id)
     if not channel:
-        return None
+        return []
     words = list(get_copy_blacklist(user_id, SCOPE_CHANNEL, channel_id))
     folder_id = channel[11] if len(channel) > 11 else None
     if folder_id:
         words.extend(get_copy_blacklist(user_id, SCOPE_FOLDER, folder_id))
+    return words
+
+
+def _blacklist_word(user_id: int, channel_id: int, text: str) -> str | None:
+    import re
+
     plain = re.sub(r"<[^>]+>", " ", text or "")
     folded = plain.casefold()
-    for _word_id, word in words:
+    for _word_id, word in _copy_blacklist_rows(user_id, channel_id):
         token = (word or "").strip().casefold()
         if token and token in folded:
             return word
     return None
+
+
+def strip_copy_blacklist_html(user_id: int, channel_id: int, text: str) -> str:
+    """Прибирає фрази чорного списку лише з текстових вузлів HTML (не з тегів/атрибутів)."""
+    import re
+
+    rows = _copy_blacklist_rows(user_id, channel_id)
+    if not rows or not (text or "").strip():
+        return text or ""
+
+    phrases = sorted(
+        {(word or "").strip() for _wid, word in rows if (word or "").strip()},
+        key=len,
+        reverse=True,
+    )
+    if not phrases:
+        return text or ""
+
+    parts = re.split(r"(<[^>]+>)", text)
+    out: list[str] = []
+    for part in parts:
+        if part.startswith("<") and part.endswith(">"):
+            out.append(part)
+            continue
+        chunk = part
+        for phrase in phrases:
+            chunk = re.sub(re.escape(phrase), "", chunk, flags=re.IGNORECASE)
+        out.append(chunk)
+    result = "".join(out)
+    result = re.sub(r"[ \t]+\n", "\n", result)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    result = re.sub(r" {2,}", " ", result)
+    return result.strip()
 
 
 def post_link_for_channel(channel_id: int, message_id: int) -> tuple[str | None, str | None]:

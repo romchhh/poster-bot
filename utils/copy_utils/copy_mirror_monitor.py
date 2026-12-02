@@ -172,6 +172,9 @@ class CopyMirrorMonitor:
             photo_mid = (
                 self._first_sent_photo_message_id(sent) if has_photo_single else None
             )
+            from utils.media_meta import message_has_media_spoiler
+
+            donor_spoiler = any(message_has_media_spoiler(m) for m in tl_msgs)
             me = await bot.get_me()
             bot_uname = (me.username or "").strip().lstrip("@") or None
             kb = get_mirror_pending_ui_keyboard(
@@ -181,6 +184,7 @@ class CopyMirrorMonitor:
                 photo_message_id=photo_mid,
                 is_media_group=is_album,
                 bot_username=bot_uname,
+                has_spoiler=donor_spoiler,
             )
             try:
                 preview_ids = [
@@ -208,6 +212,7 @@ class CopyMirrorMonitor:
                         "preview_photo_message_id": photo_mid,
                         "is_media_group_preview": is_album,
                         "preview_message_ids": preview_ids,
+                        "has_spoiler": donor_spoiler,
                     },
                 )
             except Exception as exc:

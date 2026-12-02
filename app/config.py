@@ -114,6 +114,14 @@ def get_settings() -> Settings:
 settings = get_settings()
 token = settings.token
 administrators = list(settings.administrators)
+
+# Чат/група для критичних помилок бота (як у ReposterBot)
+_raw_error_chat = _env("ADMIN_ERROR_CHAT_ID", "") or ""
+try:
+    ADMIN_ERROR_CHAT_ID: int | None = int(_raw_error_chat) if _raw_error_chat else None
+except ValueError:
+    ADMIN_ERROR_CHAT_ID = None
+ADMIN_ALERT_COOLDOWN_SECONDS = _env_int("ADMIN_ALERT_COOLDOWN_SECONDS", 3600)
 API_ID = str(settings.api_id) if settings.api_id is not None else None
 API_HASH = settings.api_hash
 DEFAULT_OPENAI_MODEL = settings.openai_model

@@ -197,6 +197,25 @@ def update_scheduled_post_status(post_id: int, status: str,
 update_post_status = update_scheduled_post_status
 
 
+def claim_scheduled_post(
+    post_id: int,
+    *,
+    from_status: str = "pending",
+    to_status: str = "publishing",
+) -> bool:
+    """Атомарно резервує scheduled post перед публікацією."""
+    cursor.execute(
+        """
+        UPDATE scheduled_posts
+        SET status = ?
+        WHERE id = ? AND status = ?
+        """,
+        (to_status, post_id, from_status),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
 def delete_scheduled_post(post_id: int):
     cursor.execute('DELETE FROM scheduled_posts WHERE id = ?', (post_id,))
     conn.commit()
@@ -249,6 +268,27 @@ def _safe_json_loads(raw, default=None):
         return json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return default
+
+
+def merge_scheduled_post_settings(post_id: int, patch: dict) -> bool:
+    """Deep-merge keys into scheduled_posts.settings JSON."""
+    row = get_scheduled_post_by_id(post_id)
+    if not row:
+        return False
+    settings = dict(row.get("settings") or {})
+    for key, value in patch.items():
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    update_scheduled_post_content(
+        post_id,
+        row.get("post_text") or "",
+        row.get("media_files") or [],
+        row.get("url_buttons") or "",
+        settings,
+    )
+    return True
 
 
 def get_scheduled_post_by_id(post_id: int):
@@ -350,6 +390,50 @@ def search_published_posts(
             }
         )
     return rows
+
+
+def get_recent_published_posts(
+    *,
+    user_id: int | None = None,
+    channel_id: int | None = None,
+    limit: int = 20,
+) -> list[dict]:
+    """Last N published posts for reply picker (§4.3)."""
+    limit = max(1, min(int(limit), 20))
+    clauses = ["COALESCE(is_deleted, 0) = 0"]
+    args: list = []
+    if channel_id is not None:
+        clauses.append("channel_id = ?")
+        args.append(int(channel_id))
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        args.append(int(user_id))
+    where = " AND ".join(clauses)
+    cursor.execute(
+        f"""
+        SELECT id, user_id, channel_id, message_id, post_text, published_date
+        FROM posts
+        WHERE {where}
+        ORDER BY published_date DESC, id DESC
+        LIMIT ?
+        """,
+        (*args, limit),
+    )
+    out = []
+    for row in cursor.fetchall():
+        text = (row[4] or "").replace("\n", " ").strip()
+        out.append(
+            {
+                "id": int(row[0]),
+                "user_id": int(row[1]),
+                "channel_id": int(row[2]),
+                "message_id": int(row[3]),
+                "post_text": text,
+                "preview": (text[:60] + "…") if len(text) > 60 else (text or f"msg {row[3]}"),
+                "published_date": row[5] or "",
+            }
+        )
+    return out
 
 
 def get_last_published_post(channel_id: int) -> dict | None:

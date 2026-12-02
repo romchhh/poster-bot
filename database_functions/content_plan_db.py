@@ -118,7 +118,9 @@ def _build_content_json_from_row(row: tuple) -> str:
     media_files = json.loads(media_files_json) if media_files_json else []
     settings = json.loads(settings_json) if settings_json else {}
 
-    url_buttons_parsed = parse_url_buttons(url_buttons_text) if url_buttons_text else []
+    from utils.post_utils import load_url_buttons_rows
+
+    url_buttons_parsed = load_url_buttons_rows(url_buttons_text) if url_buttons_text else []
     serialized_buttons = (
         serialize_url_buttons(url_buttons_parsed) if url_buttons_parsed else []
     )
@@ -392,6 +394,44 @@ def get_posts_for_date_channels(
     return posts
 
 
+def get_published_dates_for_channel(
+    channel_id: int, start_date: str, end_date: str
+) -> List[Tuple[str]]:
+    cursor.execute(
+        """
+        SELECT DISTINCT substr(published_date, 1, 10) AS d
+        FROM posts
+        WHERE channel_id = ? AND is_deleted = 0
+          AND substr(published_date, 1, 10) >= ?
+          AND substr(published_date, 1, 10) <= ?
+        ORDER BY d
+        """,
+        (channel_id, start_date, end_date),
+    )
+    return cursor.fetchall()
+
+
+def get_published_dates_for_channels(
+    channel_ids: Sequence[int], start_date: str, end_date: str
+) -> List[Tuple[str]]:
+    ids = [int(x) for x in channel_ids if x is not None]
+    if not ids:
+        return []
+    placeholders = ",".join("?" * len(ids))
+    cursor.execute(
+        f"""
+        SELECT DISTINCT substr(published_date, 1, 10) AS d
+        FROM posts
+        WHERE channel_id IN ({placeholders}) AND is_deleted = 0
+          AND substr(published_date, 1, 10) >= ?
+          AND substr(published_date, 1, 10) <= ?
+        ORDER BY d
+        """,
+        (*ids, start_date, end_date),
+    )
+    return cursor.fetchall()
+
+
 def get_scheduled_dates_for_channel(
     channel_id: int, start_date: str, end_date: str
 ) -> List[Tuple[str]]:
@@ -425,8 +465,9 @@ def update_scheduled_post_time(post_id: int, new_time_iso: str) -> None:
     normalized = new_time_iso.replace("T", " ") if "T" in new_time_iso else new_time_iso
     if len(normalized) == 16:
         normalized = normalized + ":00"
+    # Re-arm as pending so «скасувати відкладку» + повторне планування знову працює.
     cursor.execute(
-        "UPDATE scheduled_posts SET scheduled_time = ? WHERE id = ?",
+        "UPDATE scheduled_posts SET scheduled_time = ?, status = 'pending' WHERE id = ?",
         (normalized, post_id),
     )
     conn.commit()

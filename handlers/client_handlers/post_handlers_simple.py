@@ -26,6 +26,7 @@ from keyboards.client_keyboards.post_keyboards import (
     get_post_ai_keyboard,
     get_post_editing_keyboard,
     get_publishing_menu_keyboard,
+    get_reply_picker_keyboard,
     get_auto_delete_keyboard,
     get_confirmation_keyboard,
     get_channels_main_menu_keyboard,
@@ -34,6 +35,7 @@ from keyboards.client_keyboards.post_keyboards import (
     get_step_cancel_keyboard,
     get_url_buttons_prompt_keyboard,
 )
+from database_functions.posts_db import get_recent_published_posts
 from texts.messages import post as post_msg
 from utils.album import album_to_post_parts, clear_url_buttons, take_album
 from utils.post_utils import (
@@ -46,6 +48,8 @@ from utils.post_utils import (
 )
 from utils.post_schedule_utils import ensure_post_url_buttons_in_state
 from utils.watermark_utils import apply_watermark_to_telegram_photo
+from utils.media_meta import SPOILER_MEDIA_TYPES, coerce_has_spoiler
+from database_functions.posts_db import merge_scheduled_post_settings
 from utils.client_functions import check_bot_permissions, get_chat_link, get_permission_check_message
 from states.client_states import PostCreation, PostEditing
 
@@ -309,7 +313,12 @@ Telegram - https://t.me/channel</code>
 @router.message(F.text == "Створити пост")
 async def create_post_start(message: types.Message, state: FSMContext):
     """Початок створення поста"""
-    user_id = message.from_user.id
+    # У private chat id = user; при виклику з callback.message from_user може бути бот.
+    user_id = (
+        message.chat.id
+        if getattr(message.chat, "type", None) == "private"
+        else message.from_user.id
+    )
     update_user_activity(user_id)
     from database_functions.billing_db import denial
 
@@ -897,6 +906,9 @@ async def process_post_content(message: types.Message, state: FSMContext):
         post_data['media_files'] = media_files
     if len(media_files) > 1:
         clear_url_buttons(post_data)
+    settings = post_data.setdefault("settings", default_post_settings())
+    if any(coerce_has_spoiler(i.get("has_spoiler")) for i in media_files):
+        settings["has_spoiler"] = True
 
     await state.update_data(post_data=post_data)
 
@@ -1431,6 +1443,11 @@ async def process_new_media(message: types.Message, state: FSMContext):
         post_data['text'] = text
     if len(media_files) > 1:
         clear_url_buttons(post_data)
+    settings = post_data.setdefault("settings", default_post_settings())
+    if any(coerce_has_spoiler(i.get("has_spoiler")) for i in media_files):
+        settings["has_spoiler"] = True
+    elif not media_files:
+        settings.pop("has_spoiler", None)
 
     await state.update_data(post_data=post_data)
     if trimmed:
@@ -1632,7 +1649,14 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
         fid = item.get("file_id")
         if not fid:
             continue
-        new_fid = await apply_watermark_to_telegram_photo(bot, chat_id, user_id, channel_id, fid)
+        new_fid = await apply_watermark_to_telegram_photo(
+            bot,
+            chat_id,
+            user_id,
+            channel_id,
+            fid,
+            extras=post_data.get("settings"),
+        )
         if new_fid:
             media_files[index]["file_id"] = new_fid
             wm_changed = True
@@ -1671,6 +1695,39 @@ _EDITOR_TOGGLES = {
     "protect": ("content_protection", False),
     "review": ("review", False),
 }
+
+
+@router.callback_query(F.data == "toggle_post_spoiler", PostCreation.editing_post)
+async def toggle_post_spoiler(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    post_data = data.get("post_data") or _empty_post_data()
+    settings = post_data.get("settings") or default_post_settings()
+    new_flag = not bool(settings.get("has_spoiler"))
+    if new_flag:
+        settings["has_spoiler"] = True
+    else:
+        settings.pop("has_spoiler", None)
+    for item in post_data.get("media_files") or []:
+        if (item.get("type") or "") in SPOILER_MEDIA_TYPES:
+            if new_flag:
+                item["has_spoiler"] = True
+            else:
+                item.pop("has_spoiler", None)
+    post_data["settings"] = settings
+    await state.update_data(post_data=post_data)
+
+    editing_id = data.get("editing_scheduled_post_id")
+    if editing_id:
+        merge_scheduled_post_settings(
+            int(editing_id),
+            {"has_spoiler": True} if new_flag else {"has_spoiler": None},
+        )
+
+    await _replace_editing_post_preview(bot, callback.message.chat.id, post_data, state)
+    await callback.message.edit_reply_markup(reply_markup=get_post_editing_keyboard(post_data))
+    await callback.answer(
+        "🔒 Спойлер увімкнено (для публікації)" if new_flag else "🔓 Спойлер вимкнено"
+    )
 
 
 @router.callback_query(F.data.startswith("toggle_"), PostCreation.editing_post)
@@ -1791,13 +1848,105 @@ async def publishing_option_callback(callback: types.CallbackQuery, state: FSMCo
 
 @router.callback_query(F.data == "pub_reply", PostCreation.editing_post)
 async def publishing_reply_callback(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    selected = data.get("selected_channels") or data.get("channel_ids") or []
+    channel_id = None
+    if isinstance(selected, (list, tuple, set)) and selected:
+        try:
+            channel_id = int(next(iter(selected)))
+        except (TypeError, ValueError, StopIteration):
+            channel_id = None
+    posts = get_recent_published_posts(
+        user_id=callback.from_user.id,
+        channel_id=channel_id,
+        limit=20,
+    )
+    if not posts and channel_id is not None:
+        posts = get_recent_published_posts(user_id=callback.from_user.id, limit=20)
+    text = (
+        "↩️ <b>Пост-відповідь</b>\n\n"
+        "Оберіть один з останніх опублікованих постів або надішліть посилання / forward."
+    )
+    if not posts:
+        text += "\n\nПоки немає опублікованих постів у журналі — використайте посилання."
+    await callback.message.answer(
+        text,
+        parse_mode="HTML",
+        reply_markup=get_reply_picker_keyboard(posts),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "pub_reply_link", PostCreation.editing_post)
+async def publishing_reply_link_callback(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(PostCreation.waiting_for_reply)
     await callback.message.answer(
-        "Перешліть пост, на який треба відповісти, або надішліть посилання на нього.",
+        "Перешліть пост, на який треба відповісти, або надішліть посилання t.me/…/123.",
         parse_mode="HTML",
         reply_markup=get_step_cancel_keyboard("post_reply_cancel"),
     )
     await callback.answer()
+
+
+@router.callback_query(F.data == "pub_reply_clear", PostCreation.editing_post)
+async def publishing_reply_clear(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    post_data = data.get("post_data") or _empty_post_data()
+    settings = post_data.get("settings") or default_post_settings()
+    settings["reply_to"] = None
+    post_data["settings"] = settings
+    await state.update_data(post_data=post_data)
+    await safe_edit_text(
+        callback.message,
+        text=post_msg.PUBLISH_SETTINGS,
+        parse_mode="HTML",
+        reply_markup=get_publishing_menu_keyboard(post_data),
+    )
+    await callback.answer("Reply скинуто")
+
+
+@router.callback_query(F.data.startswith("pub_reply_pick_"), PostCreation.editing_post)
+async def publishing_reply_pick(callback: types.CallbackQuery, state: FSMContext):
+    try:
+        post_id = int(callback.data.removeprefix("pub_reply_pick_"))
+    except ValueError:
+        await callback.answer("Невірно", show_alert=True)
+        return
+    rows = get_recent_published_posts(user_id=callback.from_user.id, limit=20)
+    chosen = next((r for r in rows if int(r["id"]) == post_id), None)
+    if not chosen:
+        # fallback direct lookup
+        from database_functions.connection import cursor as _c
+
+        _c.execute(
+            "SELECT id, channel_id, message_id FROM posts WHERE id = ? AND user_id = ?",
+            (post_id, callback.from_user.id),
+        )
+        row = _c.fetchone()
+        if not row:
+            await callback.answer("Пост не знайдено", show_alert=True)
+            return
+        chosen = {
+            "id": int(row[0]),
+            "channel_id": int(row[1]),
+            "message_id": int(row[2]),
+        }
+    data = await state.get_data()
+    post_data = data.get("post_data") or _empty_post_data()
+    settings = post_data.get("settings") or default_post_settings()
+    settings["reply_to"] = {
+        "chat_id": int(chosen["channel_id"]),
+        "message_id": int(chosen["message_id"]),
+        "post_id": int(chosen["id"]),
+    }
+    post_data["settings"] = settings
+    await state.update_data(post_data=post_data)
+    await callback.message.answer(
+        text=post_msg.PUBLISH_SETTINGS,
+        parse_mode="HTML",
+        reply_markup=get_publishing_menu_keyboard(post_data),
+    )
+    await callback.answer("Reply збережено")
 
 
 @router.message(PostCreation.waiting_for_reply)

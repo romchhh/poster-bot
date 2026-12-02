@@ -67,10 +67,24 @@ class Main:
     content_plan = "Контент-план"
     search_posts = "Пошук постів"
     edit_post = "Редагувати пост"
+    ai_assistant = "AI-асистент"
     settings = Btn.settings
     support = Btn.support
     my_profile = "Мій профіль"
     admin_panel = "Адмін панель"
+
+
+class ChatGPT:
+    new_chat = "Новий чат"
+    continue_chat = "Продовжити"
+    scenarios = "Сценарії"
+    prompts = "Бібліотека промптів"
+    sessions = "Мої чати"
+    end_chat = "Завершити чат"
+    hub = "До AI-меню"
+    save_prompt = "💾 Зберегти як промпт"
+    regenerate = "🔄 Ще раз"
+    apply_pending = "📥 Вставити в апрув"
 
 
 class Support:
@@ -196,8 +210,14 @@ def post_flag_label(title: str, enabled: bool) -> str:
 class Copy:
     settings = "Налаштування каналу"
     add_donor = "Додати канал донор"
-    change_receiver_group = "Змінити групу-отримувач"
-    pick_receiver_group = "Оберіть групу для копії"
+    change_receiver_group = "Змінити чат апруву"
+    pick_receiver_group = "Оберіть чат апруву"
+    news_base = "База новин GEO"
+    news_set_chat = "Чат для новин"
+    pick_news_chat = "Оберіть чат для новин"
+    news_enable = "Увімкнути базу новин"
+    news_disable = "Вимкнути базу новин"
+    news_save_geos = "Зберегти регіони"
     publish_yes = "Так, опублікувати"
     publish_no = "Ні, відхилити"
     edit_post = "Редагувати пост"
@@ -208,6 +228,17 @@ class Copy:
     gen_new_ai = "Згенерувати нове (AI)"
     gen_photo_ai = "Згенерувати фото (AI)"
     change_image_ai = "Змінити зображення (AI)"
+    improve_ai = "Покращити через AI"
+    reply_post = "Відповісти на пост"
+    add_url_buttons = "Додати кнопки"
+    search_images = "Пошук зображень"
+    spoiler_on = "🔒 Увімкнути спойлер"
+    spoiler_off = "🔓 Вимкнути спойлер"
+    post_watermark = "💧 Водяний знак (для поста)"
+    donor_enable = "Увімкнути донора"
+    donor_disable = "Вимкнути донора"
+    donor_remove = "Видалити донора"
+    use_template = "Template Media"
     send_own_photo = "Надіслати своє фото"
     copy_to_channels = "Копіювати в інші канали"
     schedule_publish = "Запланувати публікацію"
@@ -255,6 +286,11 @@ class Settings:
     channel_settings = "Налаштування каналу"
     editors = "Редактори"
     add_editor = "Додати редактора"
+    clone_folder = "Клонувати папку"
+    merge_folder = "Злити канали в нову"
+    folder_editors = "Редактори папки"
+    transfer_tokens = "Передати токени"
+    templates = "Template Media"
     delete_channel = "Видалити канал"
     delete_last_post = "Видалити останній пост"
     delete_last_folder = "Видалити останній пост з усіх каналів"
@@ -283,6 +319,7 @@ class Settings:
     yes_delete = "Так, видалити"
     datetime_btn = "Дата та час"
     autolinks = "Автопосилання"
+    air_raid_alerts = "Тривоги"
 
 
 class Folder:

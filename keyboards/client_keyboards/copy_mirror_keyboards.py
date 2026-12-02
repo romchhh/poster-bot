@@ -1,5 +1,5 @@
 from utils.ui_emoji import Icon
-from texts import Btn, Copy, Post, Settings
+from texts import Btn, Copy, Settings
 from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -12,6 +12,7 @@ from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER, list_
 
 # Окремо від «Додати канал» (1) та «Додати групу» (2)
 COPY_DESTINATION_GROUP_REQUEST_ID = 10
+COPY_NEWS_CHAT_REQUEST_ID = 11
 
 
 def get_copy_mirror_scope_keyboard(
@@ -102,6 +103,13 @@ def get_copy_manage_keyboard(
                 icon_custom_emoji_id=Icon.folder,
             )
         ],
+        [
+            InlineKeyboardButton(
+                text=Copy.news_base,
+                callback_data=f"cpy_news_{st}_{sid}",
+                icon_custom_emoji_id=Icon.news,
+            )
+        ],
     ]
     if user_id is not None:
         if scope_type == SCOPE_CHANNEL:
@@ -114,9 +122,12 @@ def get_copy_manage_keyboard(
                     )
                 ]
             )
-        for did, dtitle, _ad in list_copy_donors(int(user_id), scope_type, int(scope_id)):
+        for drow in list_copy_donors(int(user_id), scope_type, int(scope_id)):
+            did, dtitle = drow[0], drow[1]
+            active = bool(drow[3]) if len(drow) > 3 else True
             raw = (dtitle or Copy.fallback_donor).strip() or Copy.fallback_donor
-            label = raw[:38] + ("…" if len(raw) > 38 else "")
+            mark = "✅ " if active else "⏸ "
+            label = mark + (raw[:36] + ("…" if len(raw) > 36 else ""))
             prefix = "cpy_df" if scope_type == SCOPE_FOLDER else "cpy_dc"
             rows.append(
                 [
@@ -166,6 +177,119 @@ def get_copy_destination_group_reply_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
+def get_copy_news_chat_reply_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text=Copy.pick_news_chat,
+                    icon_custom_emoji_id=Icon.news,
+                    request_chat=KeyboardButtonRequestChat(
+                        request_id=COPY_NEWS_CHAT_REQUEST_ID,
+                        chat_is_channel=False,
+                        bot_administrator_rights=None,
+                        user_administrator_rights=None,
+                    ),
+                ),
+            ],
+            [
+                KeyboardButton(
+                    text=Settings.to_main,
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+    )
+
+
+def get_news_api_geos_keyboard(
+    scope_type: str,
+    scope_id: int,
+    selected_geos: list[str] | None = None,
+    *,
+    news_active: bool = False,
+) -> InlineKeyboardMarkup:
+    from utils.news_api import AVAILABLE_GEOS, get_geo_flag, get_geo_name
+
+    selected = set(selected_geos or [])
+    st = "f" if scope_type == "folder" else "c"
+    sid = str(scope_id)
+    rows: list[list[InlineKeyboardButton]] = []
+    all_on = len(selected) == len(AVAILABLE_GEOS) and len(AVAILABLE_GEOS) > 0
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🧹 Очистити всі" if all_on else "✅ Обрати всі регіони",
+                callback_data=f"cpy_news_all_{st}_{sid}",
+            )
+        ]
+    )
+    geo_row: list[InlineKeyboardButton] = []
+    for geo in AVAILABLE_GEOS:
+        mark = "✅" if geo in selected else "☐"
+        geo_row.append(
+            InlineKeyboardButton(
+                text=f"{mark} {get_geo_flag(geo)} {get_geo_name(geo)}",
+                callback_data=f"cpy_news_geo_{st}_{sid}_{geo}",
+            )
+        )
+        if len(geo_row) == 2:
+            rows.append(geo_row)
+            geo_row = []
+    if geo_row:
+        rows.append(geo_row)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.news_set_chat,
+                callback_data=f"cpy_news_chat_{st}_{sid}",
+                icon_custom_emoji_id=Icon.chat,
+            )
+        ]
+    )
+    if news_active:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.news_disable,
+                    callback_data=f"cpy_news_off_{st}_{sid}",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        )
+    else:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.news_enable,
+                    callback_data=f"cpy_news_on_{st}_{sid}",
+                    icon_custom_emoji_id=Icon.ok,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.news_save_geos,
+                callback_data=f"cpy_news_save_{st}_{sid}",
+                icon_custom_emoji_id=Icon.ok,
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data=f"cpy_news_back_{st}_{sid}",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 
 
 def get_mirror_pending_ui_keyboard(
@@ -176,6 +300,7 @@ def get_mirror_pending_ui_keyboard(
     photo_message_id: int | None,
     is_media_group: bool,
     bot_username: str | None = None,
+    has_spoiler: bool = False,
 ):
     """Підтвердження копії з донора: префікси cpyma_/cpymr_/… не перетинаються з approve_post_."""
     pk = int(pending_id)
@@ -214,6 +339,22 @@ def get_mirror_pending_ui_keyboard(
             )
             ]
         )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.spoiler_off if has_spoiler else Copy.spoiler_on,
+                    callback_data=f"cpymspl_{pk}",
+                )
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.post_watermark,
+                    callback_data=f"cpymwm_{pk}",
+                )
+            ]
+        )
 
     if not is_media_group and has_any_media and (has_photo_single or photo_message_id):
         rows.append(
@@ -236,6 +377,49 @@ def get_mirror_pending_ui_keyboard(
             )
             ]
         )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.improve_ai,
+                callback_data=f"cpyait_{pk}",
+                icon_custom_emoji_id=Icon.spark,
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.reply_post,
+                callback_data=f"cpymreply_{pk}",
+                icon_custom_emoji_id=Icon.link,
+            ),
+            InlineKeyboardButton(
+                text=Copy.add_url_buttons,
+                callback_data=f"cpymurl_{pk}",
+                icon_custom_emoji_id=Icon.link,
+            ),
+        ]
+    )
+    if not is_media_group:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.search_images,
+                    callback_data=f"cpymimg_{pk}",
+                    icon_custom_emoji_id=Icon.art,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.use_template,
+                callback_data=f"cpymtpl_{pk}",
+                icon_custom_emoji_id=Icon.art,
+            )
+        ]
+    )
 
     rows.append(
         [
@@ -374,237 +558,5 @@ def mirror_cross_folder_keyboard(
         ]
     )
     keyboard.append([InlineKeyboardButton(text=Btn.cancel, callback_data=f"cpxcan_{pk}", icon_custom_emoji_id=Icon.cancel)])
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-
-
-def get_post_approval_keyboard(
-    post_id: int,
-    has_media: bool = False,
-    is_from_news_api: bool = False,
-    photo_message_id: int = None,
-    chat_id: str = None,
-    *,
-    bot_username: str | None = None,
-):
-    """Якщо потрібні кнопки «Редагувати пост», передайте bot_username з await get_bot_username_for_tme(bot)."""
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                text=Copy.publish_yes, 
-                callback_data=f"approve_news_api_post_{post_id}" if is_from_news_api else f"approve_post_{post_id}",
-            icon_custom_emoji_id=Icon.ok,
-        ),
-            InlineKeyboardButton(
-                text=Copy.publish_no, 
-                callback_data=f"reject_post_{post_id}",
-            icon_custom_emoji_id=Icon.cancel,
-        )
-        ]
-    ]
-    
-    # Додаємо кнопки для видалення медіа, якщо є медіа
-    if has_media:
-        keyboard.append([
-            InlineKeyboardButton(
-                text=Copy.publish_without_media,
-                callback_data=f"approve_news_api_post_no_media_{post_id}" if is_from_news_api else f"approve_post_no_media_{post_id}",
-            icon_custom_emoji_id=Icon.ok,
-        )
-        ])
-    
-    if is_from_news_api and has_media and photo_message_id and chat_id:
-        callback_data = f"regenerate_news_api_image_{post_id}|{photo_message_id}|{chat_id}"
-        keyboard.append([
-            InlineKeyboardButton(
-                text=Copy.change_image_ai,
-                callback_data=callback_data,
-            icon_custom_emoji_id=Icon.refresh,
-        )
-        ])
-    
-    if is_from_news_api and not has_media and chat_id:
-        callback_data = f"generate_news_api_image_{post_id}|{chat_id}"
-        keyboard.append([
-            InlineKeyboardButton(
-                text=Copy.gen_photo_ai,
-                callback_data=callback_data,
-            icon_custom_emoji_id=Icon.art,
-        )
-        ])
-    
-    if not is_from_news_api and has_media and photo_message_id and chat_id:
-        callback_data = f"regenerate_telegram_image_{post_id}|{photo_message_id}|{chat_id}"
-        keyboard.append([
-            InlineKeyboardButton(
-                text=Copy.change_image_ai,
-                callback_data=callback_data,
-            icon_custom_emoji_id=Icon.refresh,
-        )
-        ])
-
-    if not is_from_news_api and chat_id and (not has_media or not photo_message_id):
-        callback_data = f"generate_telegram_image_{post_id}|{chat_id}"
-        keyboard.append([
-            InlineKeyboardButton(
-                text=Copy.gen_media_ai,
-                callback_data=callback_data,
-            icon_custom_emoji_id=Icon.art,
-        )
-        ])
-    
-    # Кнопки «Копіювання в інші канали» та «Планування публікації»
-    keyboard.append([
-        InlineKeyboardButton(
-            text=Copy.copy_to_channels,
-            callback_data=f"copy_c_start_{post_id}",
-        icon_custom_emoji_id=Icon.channel,
-    ),
-        InlineKeyboardButton(
-            text=Copy.schedule_publish,
-            callback_data=f"copy_c_start_schedule_{post_id}",
-        icon_custom_emoji_id=Icon.ok,
-    )
-    ])
-    u = (bot_username or "").strip().lstrip("@")
-    if u:
-        if is_from_news_api:
-            keyboard.append(
-                [
-                    InlineKeyboardButton(
-                        text=Copy.edit_post_news,
-                        url=f"https://t.me/{u}?start=edit_news_api_{post_id}",
-                    icon_custom_emoji_id=Icon.sign,
-                )
-                ]
-            )
-        else:
-            keyboard.append(
-                [
-                    InlineKeyboardButton(
-                        text=Copy.edit_post,
-                        url=f"https://t.me/{u}?start=edit_{post_id}",
-                    icon_custom_emoji_id=Icon.sign,
-                )
-                ]
-            )
-
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-def get_media_group_approval_keyboard(
-    post_ids, *, bot_username: str | None = None
-):
-    """bot_username — з await get_bot_username_for_tme(bot); без нього рядок «Редагувати пост» не додається."""
-    main_post_id = post_ids[0]
-    post_ids_str = ",".join(map(str, post_ids))
-    
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                text=Copy.publish_yes, 
-                callback_data=f"approve_media_group_{post_ids_str}",
-            icon_custom_emoji_id=Icon.ok,
-        ),
-            InlineKeyboardButton(
-                text=Copy.publish_no, 
-                callback_data=f"reject_media_group_{post_ids_str}",
-            icon_custom_emoji_id=Icon.cancel,
-        )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Copy.copy_to_channels,
-                callback_data=f"copy_c_start_mg_{post_ids_str}",
-            icon_custom_emoji_id=Icon.channel,
-        ),
-            InlineKeyboardButton(
-                text=Copy.schedule_publish,
-                callback_data=f"copy_c_start_mg_schedule_{post_ids_str}",
-            icon_custom_emoji_id=Icon.ok,
-        )
-        ],
-    ]
-    u = (bot_username or "").strip().lstrip("@")
-    if u:
-        keyboard.append([
-            InlineKeyboardButton(
-                text=Copy.edit_post,
-                url=f"https://t.me/{u}?start=edit_{main_post_id}",
-            icon_custom_emoji_id=Icon.sign,
-        )
-        ])
-
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-def get_copy_channels_main_keyboard(post_id: int, folders: list):
-    """Головне меню: Обрати всі + список папок донорів."""
-    keyboard = [
-        [InlineKeyboardButton(text=Copy.select_all_channels, callback_data=f"copy_c_all_{post_id}", icon_custom_emoji_id=Icon.ok)]
-    ]
-    for i, row in enumerate(folders, 1):
-        fid, folder_name = row[0], row[1] or f"{Copy.fallback_folder} {fid}"
-        text = f"{i}) {folder_name}"
-        if len(text) > 55:
-            text = text[:52] + "..."
-        keyboard.append([
-            InlineKeyboardButton(
-                text=text,
-                callback_data=f"copy_c_folder_{post_id}_{fid}",
-                icon_custom_emoji_id=Icon.folder,
-            )
-        ])
-    keyboard.append([InlineKeyboardButton(text=Btn.cancel, callback_data=f"copy_c_cancel_{post_id}", icon_custom_emoji_id=Icon.cancel)])
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-def get_copy_channels_folder_keyboard(post_id: int, folder_id: int, channels: list, selected_keys: set):
-    """Список каналів папки з перемикачем ✅/❌ та кнопкою підтвердження."""
-    keyboard = []
-    for ch in channels:
-        ch_id, title = str(ch[0]), (ch[1] or str(ch[0]))[:40]
-        key = f"{folder_id}_{ch_id}"
-        is_on = key in selected_keys
-        btn_text = title
-        if len(btn_text) > 55:
-            btn_text = btn_text[:52] + "..."
-        keyboard.append([InlineKeyboardButton(
-            text=btn_text,
-            callback_data=f"copy_c_tog_{post_id}_{folder_id}_{ch_id}",
-            icon_custom_emoji_id=Icon.ok if is_on else Icon.cancel,
-        )])
-    keyboard.append([InlineKeyboardButton(
-        text=Copy.confirm_and_publish,
-        callback_data=f"copy_c_ok_{post_id}",
-    icon_custom_emoji_id=Icon.ok,
-)])
-    keyboard.append([InlineKeyboardButton(
-        text=Copy.schedule_on_date,
-        callback_data=f"copy_c_sched_{post_id}",
-    icon_custom_emoji_id=Icon.ok,
-)])
-    keyboard.append([InlineKeyboardButton(text=Copy.back_to_folders, callback_data=f"copy_c_back_{post_id}", icon_custom_emoji_id=Icon.back)])
-    keyboard.append([InlineKeyboardButton(text=Btn.cancel, callback_data=f"copy_c_cancel_{post_id}", icon_custom_emoji_id=Icon.cancel)])
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-def get_copy_channels_confirm_keyboard(post_id: int):
-    """Підтвердження після «Обрати всі» або з папки: опублікувати зараз або запланувати."""
-    keyboard = [
-        [InlineKeyboardButton(
-            text=Copy.confirm_and_publish,
-            callback_data=f"copy_c_ok_{post_id}",
-        icon_custom_emoji_id=Icon.ok,
-    )],
-        [InlineKeyboardButton(
-            text=Copy.schedule_on_date,
-            callback_data=f"copy_c_sched_{post_id}",
-        icon_custom_emoji_id=Icon.ok,
-    )],
-        [InlineKeyboardButton(text=Copy.back_to_folders, callback_data=f"copy_c_back_{post_id}", icon_custom_emoji_id=Icon.back)],
-        [InlineKeyboardButton(text=Btn.cancel, callback_data=f"copy_c_cancel_{post_id}", icon_custom_emoji_id=Icon.cancel)]
-    ]
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 

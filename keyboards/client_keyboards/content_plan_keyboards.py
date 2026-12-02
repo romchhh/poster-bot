@@ -143,9 +143,11 @@ def get_content_plan_calendar_keyboard(
     month,
     channel_id,
     scheduled_dates,
+    published_dates=None,
     language=None,
     tz_name: str | None = None,
 ):
+    published_dates = published_dates or set()
     tz = tz_name or "Europe/Kyiv"
     now_local = datetime.now(ZoneInfo(tz))
     today_day = (
@@ -195,11 +197,14 @@ def get_content_plan_calendar_keyboard(
                 row.append(InlineKeyboardButton(text=" ", callback_data="ignore"))
             else:
                 d_str = f"{year}-{month:02d}-{day:02d}"
-                markers = "•" if d_str in scheduled_dates else ""
-                if day == today_day:
-                    label = f"{markers}{day}" if markers else f"◇{day}"
+                if d_str in scheduled_dates:
+                    label = f"📅{day}"
+                elif d_str in published_dates:
+                    label = f"✅{day}"
+                elif day == today_day:
+                    label = f"◇{day}"
                 else:
-                    label = f"{markers}{day}" if markers else str(day)
+                    label = str(day)
                 row.append(
                     InlineKeyboardButton(
                         text=label,
@@ -228,8 +233,15 @@ def get_content_plan_calendar_keyboard(
 
 
 def get_content_plan_folder_calendar_keyboard(
-    year, month, folder_id, scheduled_dates, language=None, tz_name: str | None = None
+    year,
+    month,
+    folder_id,
+    scheduled_dates,
+    published_dates=None,
+    language=None,
+    tz_name: str | None = None,
 ):
+    published_dates = published_dates or set()
     tz = tz_name or "Europe/Kyiv"
     now_local = datetime.now(ZoneInfo(tz))
     today_day = (
@@ -279,11 +291,14 @@ def get_content_plan_folder_calendar_keyboard(
                 row.append(InlineKeyboardButton(text=" ", callback_data="ignore"))
             else:
                 d_str = f"{year}-{month:02d}-{day:02d}"
-                markers = "•" if d_str in scheduled_dates else ""
-                if day == today_day:
-                    label = f"{markers}{day}" if markers else f"◇{day}"
+                if d_str in scheduled_dates:
+                    label = f"📅{day}"
+                elif d_str in published_dates:
+                    label = f"✅{day}"
+                elif day == today_day:
+                    label = f"◇{day}"
                 else:
-                    label = f"{markers}{day}" if markers else str(day)
+                    label = str(day)
                 row.append(
                     InlineKeyboardButton(
                         text=label,
@@ -323,15 +338,6 @@ def build_content_plan_day_keyboard(
                 )
             ]
         )
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=ContentPlan.clear_plan,
-                    icon_custom_emoji_id=Icon.trash,
-                    callback_data=f"cp_clear_plan_confirm:{channel_id}",
-                )
-            ]
-        )
     else:
         rows.append(
             [
@@ -366,6 +372,16 @@ def build_content_plan_day_keyboard(
             )
             nav.append(InlineKeyboardButton(text=Btn.next, callback_data=next_cb, icon_custom_emoji_id=Icon.next))
         rows.append(nav)
+    if scope == "channel":
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=ContentPlan.clear_plan,
+                    icon_custom_emoji_id=Icon.trash,
+                    callback_data=f"cp_clear_plan_confirm:{channel_id}",
+                )
+            ]
+        )
     rows.append(
         [
             InlineKeyboardButton(
@@ -398,24 +414,37 @@ def get_content_plan_post_actions_keyboard(post_type, post_id, language=None):
                 icon_custom_emoji_id=Icon.sign,
                 callback_data=f"cp_edit_post_draft:{post_id}",
             ),
-            InlineKeyboardButton(
-                text=ContentPlan.from_plan,
-                icon_custom_emoji_id=Icon.cancel,
-                callback_data=f"cp_delete_confirm:{post_type}:{post_id}",
-            ),
         ],
-        [InlineKeyboardButton(text=ContentPlan.to_day, callback_data="cp_back_to_date", icon_custom_emoji_id=Icon.back)],
     ]
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-def get_content_plan_post_details_keyboard(post_type, post_id, language=None):
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=Btn.delete, callback_data=f"cp_delete_confirm:{post_type}:{post_id}", icon_custom_emoji_id=Icon.cancel)],
-            [InlineKeyboardButton(text=ContentPlan.to_day, callback_data="cp_back_to_date", icon_custom_emoji_id=Icon.back)],
+    if post_type == "scheduled":
+        keyboard.append(
+            [
+                InlineKeyboardButton(
+                    text="↩️ Скасувати відкладку",
+                    icon_custom_emoji_id=Icon.cancel,
+                    callback_data=f"cp_unschedule:{post_id}",
+                )
+            ]
+        )
+    keyboard.extend(
+        [
+            [
+                InlineKeyboardButton(
+                    text=ContentPlan.from_plan,
+                    icon_custom_emoji_id=Icon.trash,
+                    callback_data=f"cp_delete_confirm:{post_type}:{post_id}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=ContentPlan.to_day,
+                    callback_data="cp_back_to_date",
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
 def get_content_plan_delete_confirmation_keyboard(post_type, post_id, language=None):
@@ -512,7 +541,11 @@ def get_clear_content_plan_first_confirmation_keyboard(channel_id, language=None
         inline_keyboard=[
             [
                 InlineKeyboardButton(text=ContentPlan.clear_yes, callback_data=f"cp_clear_plan_second:{channel_id}", icon_custom_emoji_id=Icon.ok_alt),
-                InlineKeyboardButton(text=Btn.cancel, callback_data="cp_back_to_date", icon_custom_emoji_id=Icon.cancel),
+                InlineKeyboardButton(
+                    text=Btn.cancel,
+                    callback_data=f"cp_back_to_calendar:{channel_id}",
+                    icon_custom_emoji_id=Icon.cancel,
+                ),
             ]
         ]
     )
@@ -523,7 +556,11 @@ def get_clear_content_plan_second_confirmation_keyboard(channel_id, language=Non
         inline_keyboard=[
             [
                 InlineKeyboardButton(text=ContentPlan.clear_exact, callback_data=f"cp_clear_plan_execute:{channel_id}", icon_custom_emoji_id=Icon.ok_alt),
-                InlineKeyboardButton(text=Btn.cancel, callback_data="cp_back_to_date", icon_custom_emoji_id=Icon.cancel),
+                InlineKeyboardButton(
+                    text=Btn.cancel,
+                    callback_data=f"cp_back_to_calendar:{channel_id}",
+                    icon_custom_emoji_id=Icon.cancel,
+                ),
             ]
         ]
     )

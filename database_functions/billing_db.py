@@ -63,9 +63,30 @@ def create_billing_tables() -> None:
             created_at TEXT NOT NULL,
             PRIMARY KEY (user_id, reward_key)
         );
+        CREATE TABLE IF NOT EXISTS stars_payments (
+            charge_id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            payload TEXT,
+            created_at TEXT NOT NULL
+        );
         """
     )
     conn.commit()
+
+
+def try_record_stars_payment(charge_id: str, user_id: int, payload: str) -> bool:
+    """True якщо charge_id новий (можна нараховувати). False = вже оброблено."""
+    if not charge_id:
+        return False
+    cursor.execute(
+        """
+        INSERT OR IGNORE INTO stars_payments (charge_id, user_id, payload, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (str(charge_id), int(user_id), payload or "", _fmt(_now())),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
 
 
 def _now() -> datetime:
@@ -242,7 +263,12 @@ def grant_plan(user_id: int, plan: str, days: int, actor_id: int | None = None) 
     if plan not in PLANS or plan == "none":
         raise ValueError(plan)
     _ensure(user_id)
-    ends = _now() + timedelta(days=int(days))
+    info = snapshot(user_id)
+    base = _now()
+    current_ends = _parse(info.get("ends_at"))
+    if current_ends and current_ends > base and info.get("stored_plan") not in (None, "none"):
+        base = current_ends
+    ends = base + timedelta(days=int(days))
     included = PLANS[plan]["tokens"]
     cursor.execute(
         """
@@ -326,30 +352,46 @@ def can_add_channel(user_id: int) -> str | None:
 
 
 def can_save_emoji(user_id: int, channel_id: int) -> str | None:
+    """§7.1: пул на канал — START 1 / PRO 3 / ULTRA 10."""
     info = snapshot(user_id)
     reason = _reason(info, "posting")
     if reason:
         return reason
-    limit = info["emoji_limit"]
+    limit = int(info["emoji_limit"] or 0)
+    from database_functions.channel_start_emoji_db import count_channel_start_emoji_pool
+
+    used = count_channel_start_emoji_pool(int(channel_id))
+    if used >= limit:
+        return (
+            f"Ліміт пулу premium-емодзі для каналу на тарифі {info['title']}: "
+            f"{limit} (зараз {used})."
+        )
+    return None
+
+
+def transfer_tokens(
+    owner_id: int, editor_id: int, amount: float, actor_id: int | None = None
+) -> str | None:
+    """ULTRA: власник передає токени редактору."""
+    if amount <= 0:
+        return "Сума має бути додатною."
+    info = snapshot(owner_id)
+    if not info.get("editors"):
+        return "Передача токенів доступна лише на ULTRA."
+    if info["tokens"] + 1e-9 < amount:
+        return f"Не вистачає токенів: на балансі {info['tokens']:g}."
     cursor.execute(
-        """
-        SELECT
-          EXISTS(SELECT 1 FROM channel_start_emoji WHERE channel_id = ?),
-          (
-            SELECT COUNT(*)
-            FROM channel_start_emoji e
-            JOIN channel_memberships m ON m.channel_id = e.channel_id
-            JOIN channels c ON c.channel_id = e.channel_id
-            WHERE m.user_id = ? AND c.is_active = 1
-          )
-        """,
-        (int(channel_id), int(user_id)),
+        "UPDATE user_billing SET token_balance = token_balance - ? WHERE user_id = ?",
+        (float(amount), int(owner_id)),
     )
-    has_here, used = cursor.fetchone()
-    if has_here:
-        return None
-    if int(used or 0) >= limit:
-        return f"Ліміт premium-емодзі тарифу {info['title']}: {limit}."
+    _ensure(editor_id)
+    cursor.execute(
+        "UPDATE user_billing SET token_balance = token_balance + ? WHERE user_id = ?",
+        (float(amount), int(editor_id)),
+    )
+    conn.commit()
+    _log(owner_id, "editor_transfer_out", f"{amount:g}→{editor_id}", actor_id or owner_id)
+    _log(editor_id, "editor_transfer_in", f"{amount:g}←{owner_id}", actor_id or owner_id)
     return None
 
 
@@ -480,3 +522,70 @@ def recent_log(user_id: int, limit: int = 6) -> list[tuple]:
         (int(user_id), limit),
     )
     return cursor.fetchall()
+
+
+def business_analytics() -> dict:
+    """Owner aggregates for §14.2 (plans, tokens, spend/grant, channels/folders)."""
+    cursor.execute(
+        """
+        SELECT COALESCE(plan, 'none') AS p, COUNT(*)
+        FROM user_billing
+        GROUP BY p
+        """
+    )
+    by_plan = {str(r[0]): int(r[1]) for r in cursor.fetchall()}
+
+    cursor.execute(
+        """
+        SELECT COUNT(*), COALESCE(SUM(token_balance), 0),
+               SUM(CASE WHEN blocked = 1 THEN 1 ELSE 0 END)
+        FROM user_billing
+        """
+    )
+    row = cursor.fetchone() or (0, 0, 0)
+    users_billing, tokens_sum, blocked = int(row[0] or 0), float(row[1] or 0), int(row[2] or 0)
+
+    cursor.execute(
+        """
+        SELECT action, COUNT(*) FROM billing_log
+        WHERE datetime(created_at) >= datetime('now', '-30 days')
+        GROUP BY action
+        """
+    )
+    log_30d = {str(r[0]): int(r[1]) for r in cursor.fetchall()}
+
+    cursor.execute(
+        """
+        SELECT COUNT(*) FROM billing_log
+        WHERE action = 'spend' AND datetime(created_at) >= datetime('now', '-30 days')
+        """
+    )
+    spends_30d = int((cursor.fetchone() or (0,))[0] or 0)
+
+    try:
+        cursor.execute("SELECT COUNT(*) FROM channels WHERE COALESCE(is_active, 1) = 1")
+        channels = int((cursor.fetchone() or (0,))[0] or 0)
+    except Exception:
+        channels = 0
+    try:
+        cursor.execute("SELECT COUNT(*) FROM folders")
+        folders = int((cursor.fetchone() or (0,))[0] or 0)
+    except Exception:
+        folders = 0
+    try:
+        cursor.execute("SELECT COUNT(*) FROM folder_editors")
+        editors = int((cursor.fetchone() or (0,))[0] or 0)
+    except Exception:
+        editors = 0
+
+    return {
+        "by_plan": by_plan,
+        "users_billing": users_billing,
+        "tokens_sum": tokens_sum,
+        "blocked": blocked,
+        "log_30d": log_30d,
+        "spends_30d": spends_30d,
+        "channels": channels,
+        "folders": folders,
+        "editors": editors,
+    }

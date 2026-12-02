@@ -16,4 +16,4 @@ python main.py
 
 ## Документація
 
-Детальніше — `SkyPost_TZ_v1.3.md`.
+Усе в папці [`docs/`](./docs/): ТЗ, gap-план, webhook тривог.

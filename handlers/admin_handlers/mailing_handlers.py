@@ -82,7 +82,6 @@ async def handle_content(message: types.Message, state: FSMContext):
 
     if content_type == "text":
         html_content = message_to_html(message)
-        print(html_content)
         await message.answer(
             html_content,
             parse_mode="HTML",

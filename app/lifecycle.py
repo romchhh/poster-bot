@@ -12,7 +12,10 @@ logger = logging.getLogger(__name__)
 
 async def register_jobs(bot_instance: Bot) -> None:
     from utils.copy_utils.copy_donor_pending_poll import poll_pending_copy_mirror_donors
+    from utils.copy_utils.news_api_poll import poll_news_api_and_deliver
+    from utils.news_api import ODB_NEWS_POLL_INTERVAL_MINUTES
     from utils.scheduler import check_and_publish_scheduled_posts
+    from utils.alerts_service import process_collection_posts
 
     ensure_scheduler_started()
 
@@ -23,6 +26,8 @@ async def register_jobs(bot_instance: Bot) -> None:
         args=[bot_instance],
         id="check_scheduled_posts",
         replace_existing=True,
+        max_instances=1,
+        coalesce=True,
     )
     scheduler.add_job(
         poll_pending_copy_mirror_donors,
@@ -32,27 +37,106 @@ async def register_jobs(bot_instance: Bot) -> None:
         id="poll_copy_mirror_donor_joins",
         replace_existing=True,
     )
+    poll_minutes = max(1.0, float(ODB_NEWS_POLL_INTERVAL_MINUTES or 2))
+    scheduler.add_job(
+        poll_news_api_and_deliver,
+        "interval",
+        minutes=poll_minutes,
+        args=[bot_instance],
+        id="poll_news_api_geo",
+        replace_existing=True,
+    )
+    # Start/end alerts come via Ukraine Alarm webhook; only collection posts stay on cron.
+    scheduler.add_job(
+        process_collection_posts,
+        "interval",
+        minutes=5,
+        id="alerts_collection_posts",
+        replace_existing=True,
+    )
+
+    def _purge_geo_seen() -> None:
+        from database_functions.copy_mirror_news_db import purge_old_news_seen
+
+        deleted = purge_old_news_seen(days=7)
+        if deleted:
+            logger.info("GEO news seen purged: %s rows", deleted)
+
+    scheduler.add_job(
+        _purge_geo_seen,
+        "interval",
+        hours=12,
+        id="purge_geo_news_seen_7d",
+        replace_existing=True,
+    )
 
 
 async def on_startup(*_args) -> None:
     from database_functions.create_dbs import create_dbs
     from utils.copy_utils.copy_mirror_monitor import start_copy_mirror_monitor
+    from utils.alerts_service import process_alert_changes
+    from utils.alerts_webhook import (
+        alerts_webhook_url,
+        register_ukraine_alarm_webhook,
+        start_alerts_http_server,
+    )
 
     ensure_runtime_dirs()
     create_dbs()
     await register_jobs(bot)
     await start_copy_mirror_monitor(bot)
 
+    from utils.news_api import probe_odb_news_api_on_startup
     from utils.referral_share import ensure_referral_photo_file_id
 
     me = await bot.get_me()
     await ensure_referral_photo_file_id(bot)
+    try:
+        ok = await probe_odb_news_api_on_startup()
+        logger.info("ODB News API probe: %s", "ok" if ok else "skipped/failed")
+    except Exception as e:
+        logger.exception("ODB News API startup probe failed")
+        try:
+            from utils.admin_notifications import notify_critical_error
+
+            await notify_critical_error("ODB News API (startup)", e)
+        except Exception:
+            pass
+
+    try:
+        await start_alerts_http_server()
+        registered = await register_ukraine_alarm_webhook()
+        logger.info(
+            "Ukraine Alarm webhook %s → %s",
+            "OK" if registered else "FAILED",
+            alerts_webhook_url(),
+        )
+        if not registered:
+            from utils.admin_notifications import notify_service_unavailable
+
+            await notify_service_unavailable(
+                "Ukraine Alarm webhook",
+                f"Не вдалося зареєструвати webhook → {alerts_webhook_url()}",
+                alert_key="ukraine_alarm_webhook_register",
+            )
+        # Initial sync once at boot (webhook may be quiet)
+        await process_alert_changes()
+    except Exception as e:
+        logger.exception("Ukraine Alarm webhook startup failed")
+        try:
+            from utils.admin_notifications import notify_critical_error
+
+            await notify_critical_error("Ukraine Alarm (startup)", e)
+        except Exception:
+            pass
+
     logger.info("Bot @%s is up", me.username)
 
 
 async def on_shutdown(*_args) -> None:
     from utils.copy_utils.copy_mirror_monitor import stop_copy_mirror_monitor
     from utils.copy_utils.telethon_copy_client import disconnect_telethon
+    from utils.alerts_webhook import stop_alerts_http_server
 
     username = None
     try:
@@ -63,6 +147,10 @@ async def on_shutdown(*_args) -> None:
 
     await stop_copy_mirror_monitor()
     await disconnect_telethon()
+    try:
+        await stop_alerts_http_server()
+    except Exception:
+        logger.exception("alerts HTTP shutdown failed")
 
     if scheduler.running:
         try:

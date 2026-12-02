@@ -50,11 +50,25 @@ class WatermarkStates(StatesGroup):
 class SettingsFolders(StatesGroup):
     waiting_new_folder_name = State()
     waiting_rename_folder = State()
+    waiting_merge_sources = State()
+    waiting_folder_editor_id = State()
+    waiting_token_transfer = State()
 
 
 class ChannelEditorsSettings(StatesGroup):
     waiting_for_editor_identifier = State()
     waiting_for_editor_add_confirm = State()
+
+
+class TemplateMediaStates(StatesGroup):
+    waiting_key = State()
+    waiting_media = State()
+
+
+class MirrorApproveExtras(StatesGroup):
+    waiting_reply_link = State()
+    waiting_url_buttons = State()
+    waiting_image_query = State()
 
 
 class PostEditing(StatesGroup):
@@ -70,8 +84,10 @@ class CopySetup(StatesGroup):
     """Копіювання: вибір scope, група-отримувач (також реєструється в SkyPost для постингу)."""
     selecting_scope = State()
     waiting_for_destination_group = State()
+    waiting_for_news_chat = State()
     waiting_for_donor_link = State()
     managing = State()
+    news_geos = State()
 
 
 class CopyMirrorCrosspost(StatesGroup):
@@ -92,3 +108,18 @@ class AutolinkSetup(StatesGroup):
     waiting_phrases = State()
     waiting_extra_phrase = State()
     waiting_preview = State()
+
+
+class ChatGPTStates(StatesGroup):
+    hub = State()
+    chatting = State()
+    waiting_prompt_title = State()
+    waiting_prompt_body = State()
+    waiting_save_from_reply = State()
+
+
+class AlertsStates(StatesGroup):
+    waiting_start_text = State()
+    waiting_end_text = State()
+    waiting_direction_text = State()
+    waiting_collection_text = State()

@@ -12,7 +12,10 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from database_functions.channels_db import get_channels_by_folder
 from database_functions.client_db import get_user_timezone
 from texts import Btn, Calendar, Post, post_autodel_button_label, post_flag_label
+from texts.buttons import Copy
+from utils.media_meta import SPOILER_MEDIA_TYPES, coerce_has_spoiler
 from utils.ui_emoji import Icon, Plus
+from utils.watermark_utils import WATERMARKABLE_MEDIA_TYPES
 
 
 def _folder_row_prefix(folder_id: int, selected_ids: Optional[list]) -> str:
@@ -265,6 +268,30 @@ def _switch(on: bool) -> str:
     return Plus.switch_on if on else Plus.switch_off
 
 
+def _post_has_spoilerable_media(post_data: dict) -> bool:
+    for item in post_data.get("media_files") or []:
+        if (item.get("type") or "") in SPOILER_MEDIA_TYPES:
+            return True
+    return False
+
+
+def _post_has_watermarkable_media(post_data: dict) -> bool:
+    for item in post_data.get("media_files") or []:
+        if (item.get("type") or "") in WATERMARKABLE_MEDIA_TYPES:
+            return True
+    return False
+
+
+def _post_spoiler_on(post_data: dict) -> bool:
+    settings = post_data.get("settings") or {}
+    if coerce_has_spoiler(settings.get("has_spoiler")):
+        return True
+    return any(
+        coerce_has_spoiler(item.get("has_spoiler"))
+        for item in post_data.get("media_files") or []
+    )
+
+
 def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
     post_data = post_data or {}
     settings = post_data.get("settings") or {}
@@ -362,14 +389,77 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
                     icon_custom_emoji_id=_switch(bool(settings.get("skip_channel_format"))),
                 )
             ],
+    ])
+    if _post_has_spoilerable_media(post_data):
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text=Btn.back, callback_data="post_back", icon_custom_emoji_id=Icon.back
-                ),
+                    text=Copy.spoiler_off if _post_spoiler_on(post_data) else Copy.spoiler_on,
+                    callback_data="toggle_post_spoiler",
+                )
+            ]
+        )
+    if _post_has_watermarkable_media(post_data):
+        rows.append(
+            [
                 InlineKeyboardButton(
-                    text=Btn.next, callback_data="post_next", icon_custom_emoji_id=Icon.next
-                ),
-            ],
+                    text=Copy.post_watermark,
+                    callback_data="post_wm_open",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back, callback_data="post_back", icon_custom_emoji_id=Icon.back
+            ),
+            InlineKeyboardButton(
+                text=Btn.next, callback_data="post_next", icon_custom_emoji_id=Icon.next
+            ),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_reply_picker_keyboard(
+    posts: list[dict], *, cancel_callback: str = "post_reply_cancel"
+) -> InlineKeyboardMarkup:
+    """Last published posts for reply (§4.3). Callback: pub_reply_pick_{id}."""
+    rows: list[list[InlineKeyboardButton]] = []
+    for p in posts[:20]:
+        label = (p.get("preview") or f"msg {p.get('message_id')}")[:48]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=f"pub_reply_pick_{int(p['id'])}",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🔗 Посилання / forward",
+                callback_data="pub_reply_link",
+                icon_custom_emoji_id=Icon.link,
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="✕ Скинути reply",
+                callback_data="pub_reply_clear",
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data=cancel_callback,
+                icon_custom_emoji_id=Icon.back,
+            )
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)

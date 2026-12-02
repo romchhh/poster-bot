@@ -14,7 +14,6 @@ from database_functions.posts_db import (
 from database_functions.client_db import get_user_notifications_status
 from database_functions.channels_db import get_channel_by_id
 from services.posts.delivery import deliver_post_to_channel
-from utils.post_utils import parse_url_buttons
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +64,9 @@ async def check_and_publish_scheduled_posts(bot: Bot):
         if pending_posts:
             logger.info("Pending scheduled posts: %s", len(pending_posts))
 
+        from database_functions.posts_db import claim_scheduled_post
+        from utils.post_utils import load_url_buttons_rows
+
         for post in pending_posts:
             post_id = post[0]
             try:
@@ -75,6 +77,8 @@ async def check_and_publish_scheduled_posts(bot: Bot):
                 if reason:
                     update_post_status(post_id, "failed", error_message=reason)
                     continue
+                if not claim_scheduled_post(post_id):
+                    continue
                 channel_id = post[2]
                 post_text = post[3]
                 media_files_json = post[6]
@@ -83,9 +87,7 @@ async def check_and_publish_scheduled_posts(bot: Bot):
 
                 media_files = json.loads(media_files_json) if media_files_json else []
                 settings = json.loads(settings_json) if settings_json else {}
-                url_buttons = (
-                    parse_url_buttons(url_buttons_text) if url_buttons_text else []
-                )
+                url_buttons = load_url_buttons_rows(url_buttons_text)
 
                 post_data = {
                     "text": post_text,

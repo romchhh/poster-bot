@@ -189,3 +189,158 @@ def get_watermark_settings_keyboard(
             ],
         ]
     )
+
+
+def get_post_watermark_settings_keyboard(
+    post_id: int,
+    position: str = "bottom-right",
+    size_percent: int = 50,
+    opacity: int = 100,
+    indent: int = 0,
+    disabled: bool = False,
+    video_enabled: bool = True,
+) -> InlineKeyboardMarkup:
+    """Per-post watermark UI (create-post / content-plan), callbacks post_wm_*."""
+    return _post_watermark_settings_keyboard(
+        post_id=post_id,
+        position=position,
+        size_percent=size_percent,
+        opacity=opacity,
+        indent=indent,
+        disabled=disabled,
+        video_enabled=video_enabled,
+        prefix="post_wm",
+    )
+
+
+def get_mirror_post_watermark_settings_keyboard(
+    pk: int,
+    position: str = "bottom-right",
+    size_percent: int = 50,
+    opacity: int = 100,
+    indent: int = 0,
+    disabled: bool = False,
+    video_enabled: bool = True,
+) -> InlineKeyboardMarkup:
+    """Approve-chat per-copy watermark UI, callbacks cpymwm*."""
+    return _post_watermark_settings_keyboard(
+        post_id=pk,
+        position=position,
+        size_percent=size_percent,
+        opacity=opacity,
+        indent=indent,
+        disabled=disabled,
+        video_enabled=video_enabled,
+        prefix="cpymwm",
+    )
+
+
+def _post_watermark_settings_keyboard(
+    *,
+    post_id: int,
+    position: str,
+    size_percent: int,
+    opacity: int,
+    indent: int,
+    disabled: bool,
+    video_enabled: bool,
+    prefix: str,
+) -> InlineKeyboardMarkup:
+    positions = {
+        "top-left": "↖️",
+        "top-center": "⬆️",
+        "top-right": "↗️",
+        "center-left": "⬅️",
+        "center": "🎯",
+        "center-right": "➡️",
+        "bottom-left": "↙️",
+        "bottom-center": "⬇️",
+        "bottom-right": "↘️",
+    }
+    # create/plan: post_wm_*; mirror approve: cpymwm*
+    if prefix == "cpymwm":
+        vid_cb = f"cpymwmvid_{post_id}"
+        pos_cb = lambda pos: f"cpymwmpos_{pos}_{post_id}"
+        size_cb = lambda size: f"cpymwmsize_{size}_{post_id}"
+        op_cb = lambda op: f"cpymwmop_{op}_{post_id}"
+        ind_cb = lambda ind: f"cpymwmind_{ind}_{post_id}"
+        tog_cb = f"cpymwmtog_{post_id}"
+        reset_cb = f"cpymwmreset_{post_id}"
+        back_cb = f"cpymwmback_{post_id}"
+    else:
+        vid_cb = f"post_wm_vid_{post_id}"
+        pos_cb = lambda pos: f"post_wm_pos_{pos}_{post_id}"
+        size_cb = lambda size: f"post_wm_size_{size}_{post_id}"
+        op_cb = lambda op: f"post_wm_opacity_{op}_{post_id}"
+        ind_cb = lambda ind: f"post_wm_indent_{ind}_{post_id}"
+        tog_cb = f"post_wm_toggle_{post_id}"
+        reset_cb = f"post_wm_reset_{post_id}"
+        back_cb = f"post_wm_back_{post_id}"
+
+    keyboard: list = []
+    video_label = (
+        "🎬 Водянка на відео: увімкнено"
+        if video_enabled
+        else "🎬 Водянка на відео: вимкнено"
+    )
+    keyboard.append([InlineKeyboardButton(text=video_label, callback_data=vid_cb)])
+    keyboard.append(
+        [InlineKeyboardButton(text="— Позиція (лише цей пост) —", callback_data="ignore")]
+    )
+    for row in (
+        ["top-left", "top-center", "top-right"],
+        ["center-left", "center", "center-right"],
+        ["bottom-left", "bottom-center", "bottom-right"],
+    ):
+        keyboard.append(
+            [
+                InlineKeyboardButton(
+                    text="🔘" if pos == position else positions[pos],
+                    callback_data=pos_cb(pos),
+                )
+                for pos in row
+            ]
+        )
+    keyboard.append(
+        [InlineKeyboardButton(text=f"— Розмір: {size_percent}% —", callback_data="ignore")]
+    )
+    size_buttons = [
+        InlineKeyboardButton(
+            text=f"{'🔘' if size == size_percent else '⚪'} {size}%",
+            callback_data=size_cb(size),
+        )
+        for size in (10, 15, 25, 50, 75, 100)
+    ]
+    keyboard.append(size_buttons[:3])
+    keyboard.append(size_buttons[3:])
+    keyboard.append(
+        [InlineKeyboardButton(text=f"— Прозорість: {opacity}% —", callback_data="ignore")]
+    )
+    opacity_buttons = [
+        InlineKeyboardButton(
+            text=f"{'🔘' if op == opacity else '⚪'} {op}%",
+            callback_data=op_cb(op),
+        )
+        for op in (25, 50, 75, 100)
+    ]
+    keyboard.append(opacity_buttons)
+    keyboard.append(
+        [InlineKeyboardButton(text=f"— Відступ: {indent}px —", callback_data="ignore")]
+    )
+    indent_buttons = [
+        InlineKeyboardButton(
+            text=f"{'🔘' if ind == indent else '⚪'} {ind}px",
+            callback_data=ind_cb(ind),
+        )
+        for ind in (0, 10, 20, 30)
+    ]
+    keyboard.append(indent_buttons)
+    toggle = "✅ Увімкнути для поста" if disabled else "❌ Вимкнути для поста"
+    keyboard.append([InlineKeyboardButton(text=toggle, callback_data=tog_cb)])
+    keyboard.append(
+        [InlineKeyboardButton(text="↩️ Стандарт каналу", callback_data=reset_cb)]
+    )
+    keyboard.append(
+        [InlineKeyboardButton(text="← Назад до поста", callback_data=back_cb)]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)

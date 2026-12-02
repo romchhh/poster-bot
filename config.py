@@ -1,6 +1,8 @@
 """Compatibility shim — prefer `app.config` in new code."""
 
 from app.config import (  # noqa: F401
+    ADMIN_ALERT_COOLDOWN_SECONDS,
+    ADMIN_ERROR_CHAT_ID,
     API_HASH,
     API_ID,
     DEFAULT_OPENAI_MODEL,

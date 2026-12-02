@@ -7,6 +7,20 @@ SCOPE_FOLDER = "folder"
 SCOPE_CHANNEL = "channel"
 
 
+def _migrate_copy_mirror_donor_columns() -> None:
+    cursor.execute("PRAGMA table_info(copy_mirror_donors)")
+    cols = {r[1] for r in cursor.fetchall()}
+    if "is_active" not in cols:
+        cursor.execute(
+            "ALTER TABLE copy_mirror_donors ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1"
+        )
+    if "status" not in cols:
+        cursor.execute(
+            "ALTER TABLE copy_mirror_donors ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+        )
+    conn.commit()
+
+
 def create_copy_mirror_tables():
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS copy_mirror_destinations (
@@ -29,9 +43,12 @@ def create_copy_mirror_tables():
             donor_channel_id INTEGER NOT NULL,
             donor_title TEXT,
             added_at TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'active',
             UNIQUE(user_id, scope_type, scope_id, donor_channel_id)
         )
         """)
+    _migrate_copy_mirror_donor_columns()
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS copy_mirror_donor_join_pending (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -293,9 +310,11 @@ def scope_has_copy_mirror_config(user_id: int, scope_type: str, scope_id: int) -
 
 
 def list_copy_donors(user_id: int, scope_type: str, scope_id: int) -> list[tuple]:
+    """(donor_channel_id, donor_title, added_at, is_active, status)."""
     cursor.execute(
         """
-        SELECT donor_channel_id, donor_title, added_at
+        SELECT donor_channel_id, donor_title, added_at,
+               COALESCE(is_active, 1), COALESCE(status, 'active')
         FROM copy_mirror_donors
         WHERE user_id = ? AND scope_type = ? AND scope_id = ?
         ORDER BY added_at ASC
@@ -317,8 +336,9 @@ def try_add_copy_donor(
     cursor.execute(
         """
         INSERT OR IGNORE INTO copy_mirror_donors
-            (user_id, scope_type, scope_id, donor_channel_id, donor_title, added_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+            (user_id, scope_type, scope_id, donor_channel_id, donor_title, added_at,
+             is_active, status)
+        VALUES (?, ?, ?, ?, ?, ?, 1, 'active')
         """,
         (
             user_id,
@@ -331,6 +351,80 @@ def try_add_copy_donor(
     )
     conn.commit()
     return cursor.rowcount > 0
+
+
+def remove_copy_donor(
+    user_id: int, scope_type: str, scope_id: int, donor_channel_id: int
+) -> bool:
+    cursor.execute(
+        """
+        DELETE FROM copy_mirror_donors
+        WHERE user_id = ? AND scope_type = ? AND scope_id = ? AND donor_channel_id = ?
+        """,
+        (int(user_id), scope_type, int(scope_id), int(donor_channel_id)),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def toggle_copy_donor_active(
+    user_id: int, scope_type: str, scope_id: int, donor_channel_id: int
+) -> bool | None:
+    """Flip is_active. Returns new active state or None if missing."""
+    cursor.execute(
+        """
+        SELECT COALESCE(is_active, 1) FROM copy_mirror_donors
+        WHERE user_id = ? AND scope_type = ? AND scope_id = ? AND donor_channel_id = ?
+        """,
+        (int(user_id), scope_type, int(scope_id), int(donor_channel_id)),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None
+    new_val = 0 if int(row[0]) else 1
+    status = "active" if new_val else "disabled"
+    cursor.execute(
+        """
+        UPDATE copy_mirror_donors
+        SET is_active = ?, status = ?
+        WHERE user_id = ? AND scope_type = ? AND scope_id = ? AND donor_channel_id = ?
+        """,
+        (
+            new_val,
+            status,
+            int(user_id),
+            scope_type,
+            int(scope_id),
+            int(donor_channel_id),
+        ),
+    )
+    conn.commit()
+    return bool(new_val)
+
+
+def set_copy_donor_status(
+    user_id: int,
+    scope_type: str,
+    scope_id: int,
+    donor_channel_id: int,
+    status: str,
+) -> None:
+    cursor.execute(
+        """
+        UPDATE copy_mirror_donors
+        SET status = ?, is_active = CASE WHEN ? = 'active' THEN 1 ELSE is_active END
+        WHERE user_id = ? AND scope_type = ? AND scope_id = ? AND donor_channel_id = ?
+        """,
+        (
+            status,
+            status,
+            int(user_id),
+            scope_type,
+            int(scope_id),
+            int(donor_channel_id),
+        ),
+    )
+    conn.commit()
 
 
 def insert_copy_mirror_donor_pending(
@@ -396,10 +490,14 @@ def delete_copy_mirror_donor_pending(pending_id: int) -> None:
 
 
 def mirror_routes_for_donor_channel(donor_channel_id: int) -> list[tuple]:
-    """(owner_user_id, scope_type, scope_id, destination_group_id, donor_title_hint)."""
+    """(owner_user_id, scope_type, scope_id, destination_group_id, donor_title_hint).
+
+    Лише активні донори; scope з paused у copy_scope_settings пропускається.
+    """
     cursor.execute(
         """
-        SELECT d.user_id, d.scope_type, d.scope_id, dest.destination_group_id, COALESCE(d.donor_title, '')
+        SELECT d.user_id, d.scope_type, d.scope_id, dest.destination_group_id,
+               COALESCE(d.donor_title, ''), COALESCE(d.is_active, 1)
         FROM copy_mirror_donors d
         INNER JOIN copy_mirror_destinations dest ON
             dest.user_id = d.user_id AND dest.scope_type = d.scope_type
@@ -409,16 +507,25 @@ def mirror_routes_for_donor_channel(donor_channel_id: int) -> list[tuple]:
         (donor_channel_id,),
     )
     rows = cursor.fetchall()
-    return [
-        (
-            int(r[0]),
-            str(r[1]),
-            int(r[2]),
-            int(r[3]),
-            str(r[4] or "") or None,
+    out = []
+    from database_functions.clone_db import get_copy_scope_settings
+
+    for r in rows:
+        if not int(r[5] or 0):
+            continue
+        settings = get_copy_scope_settings(str(r[1]), int(r[2]))
+        if settings.get("paused"):
+            continue
+        out.append(
+            (
+                int(r[0]),
+                str(r[1]),
+                int(r[2]),
+                int(r[3]),
+                str(r[4] or "") or None,
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 def insert_copy_mirror_pending_publish(
@@ -474,6 +581,25 @@ def set_copy_mirror_pending_publish_status(publish_id: int, status: str) -> None
         (status, publish_id),
     )
     conn.commit()
+
+
+def claim_copy_mirror_pending_publish(
+    publish_id: int,
+    *,
+    from_status: str = "pending",
+    to_status: str = "publishing",
+) -> bool:
+    """Атомарно захоплює pending для publish/schedule (захист від подвійного кліку)."""
+    cursor.execute(
+        """
+        UPDATE copy_mirror_pending_publish
+        SET status = ?
+        WHERE id = ? AND status = ?
+        """,
+        (to_status, publish_id, from_status),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
 
 
 def try_claim_mirror_route(

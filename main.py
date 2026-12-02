@@ -32,8 +32,14 @@ async def run() -> None:
     while True:
         try:
             await dp.start_polling(bot)
-        except Exception:
+        except Exception as e:
             logger.exception("Polling crashed; restarting in 5s")
+            try:
+                from utils.admin_notifications import notify_critical_error
+
+                await notify_critical_error("Бот (polling)", e)
+            except Exception as notify_err:
+                logger.error("Failed to notify about polling crash: %s", notify_err)
             await asyncio.sleep(5)
 
 

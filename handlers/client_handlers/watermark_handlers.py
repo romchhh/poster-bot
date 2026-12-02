@@ -122,6 +122,7 @@ async def watermark_edit_callback(callback: types.CallbackQuery, state: FSMConte
             watermark_data["position"],
             watermark_data["size_percent"],
             watermark_data["opacity"],
+            watermark_data["indent"] if watermark_data.get("indent") is not None else 10,
         )
         if preview_data:
             chat_id = callback.message.chat.id
@@ -225,6 +226,7 @@ async def _refresh_wm_settings_keyboard(
         watermark_data["position"],
         watermark_data["size_percent"],
         watermark_data["opacity"],
+        watermark_data["indent"] if watermark_data.get("indent") is not None else 10,
     )
     if preview_data:
         state_data = await state.get_data()

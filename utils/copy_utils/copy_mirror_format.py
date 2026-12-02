@@ -11,6 +11,8 @@ from database_functions.copy_mirror_db import (
     get_copy_destination,
     list_copy_donors,
 )
+from database_functions.copy_mirror_news_db import get_scope_news_api
+from utils.news_api import get_geo_name
 from database_functions.folders_db import get_user_folders
 
 
@@ -54,13 +56,32 @@ def format_manage_html(
     if dest_row:
         gid, gtitle = dest_row[0], dest_row[1]
         parts.append(
-            f"\n{E.folder} <b>Група-отримувач:</b>\n"
+            f"\n{E.folder} <b>Чат апруву (донори):</b>\n"
             f"• {html.escape(gtitle or str(gid))}\n"
             f"<code>{gid}</code>\n\n"
-            "<i>Групу додано до списку каналів/груп SkyPost для постингу.</i>"
+            "<i>Сюди падають пости з каналів-донорів на підтвердження.</i>"
         )
     else:
-        parts.append(f"\n{E.warn} <b>Групу ще не обрано.</b>")
+        parts.append(f"\n{E.warn} <b>Чат апруву ще не обрано.</b>")
+
+    news = get_scope_news_api(user_id, scope_type, scope_id)
+    if news and news.get("active"):
+        geos = ", ".join(get_geo_name(g) for g in news.get("selected_geos") or []) or "—"
+        nchat = news.get("news_chat_id")
+        ntitle = html.escape(news.get("news_chat_title") or str(nchat or "—"))
+        parts.append(
+            f"\n{E.news} <b>База новин GEO:</b> увімкнено\n"
+            f"Регіони: {html.escape(geos)}\n"
+            f"Чат новин: {ntitle}"
+            + (f"\n<code>{nchat}</code>" if nchat else "")
+        )
+    elif news and news.get("news_chat_id"):
+        parts.append(
+            f"\n{E.news} <b>База новин GEO:</b> вимкнено\n"
+            f"Чат новин: <code>{news['news_chat_id']}</code>"
+        )
+    else:
+        parts.append(f"\n{E.news} <b>База новин GEO:</b> не налаштована")
 
     donors = list_copy_donors(user_id, scope_type, scope_id)
     if donors:

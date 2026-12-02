@@ -26,6 +26,8 @@ from database_functions.content_plan_db import (
     get_posts_for_date_channels,
     get_scheduled_dates_for_channel,
     get_scheduled_dates_for_channels,
+    get_published_dates_for_channel,
+    get_published_dates_for_channels,
     delete_all_scheduled_posts_for_channel,
     get_scheduled_post_by_id_content_plan,
     get_published_post_by_id_content_plan,
@@ -39,6 +41,7 @@ from database_functions.posts_db import (
     add_published_post,
     get_scheduled_post_row,
     update_scheduled_post_content,
+    update_scheduled_post_status,
 )
 from keyboards.client_keyboards.content_plan_keyboards import (
     get_content_plan_channel_menu_keyboard,
@@ -108,17 +111,27 @@ async def show_content_plan_calendar_screen(
         channel_id, start_date, end_date_str
     )
     scheduled_dates = {date[0] for date in scheduled_dates_raw}
+    published_dates_raw = get_published_dates_for_channel(
+        channel_id, start_date, end_date_str
+    )
+    published_dates = {d[0] for d in published_dates_raw}
 
     calendar_text = (
         f'{E.calendar} <b>Контент-план</b>\n\n'
         f'Канал: <a href="{channel_link}">{channel_title}</a>\n\n'
         f'{E.notes} Оберіть дату:\n\n'
-        "• — дні з запланованими постами\n\n"
+        "📅 — заплановані пости\n"
+        "✅ — опубліковані пости\n\n"
         f"<i>Календар за вашим поясом: {user_timezone_label(user_id)}</i>"
     )
 
     keyboard = get_content_plan_calendar_keyboard(
-        year, month, channel_id, scheduled_dates, tz_name=tz_name
+        year,
+        month,
+        channel_id,
+        scheduled_dates,
+        published_dates,
+        tz_name=tz_name,
     )
 
     if edit_message:
@@ -179,18 +192,28 @@ async def show_folder_calendar_screen(
         channel_ids, start_date, end_date_str
     )
     scheduled_dates = {d[0] for d in scheduled_dates_raw}
+    published_dates_raw = get_published_dates_for_channels(
+        channel_ids, start_date, end_date_str
+    )
+    published_dates = {d[0] for d in published_dates_raw}
 
     calendar_text = (
         f'{E.calendar} <b>Контент-план</b>\n\n'
         f"Папка: <b>{folder_name}</b>\n"
         f"{E.channel} Каналів у папці: {len(channel_ids)}\n\n"
         f'{E.notes} Оберіть дату:\n\n'
-        "• — дні з запланованими постами\n\n"
+        "📅 — заплановані пости\n"
+        "✅ — опубліковані пости\n\n"
         f"<i>Календар за вашим поясом: {user_timezone_label(user_id)}</i>"
     )
 
     keyboard = get_content_plan_folder_calendar_keyboard(
-        year, month, folder_id, scheduled_dates, tz_name=tz_name
+        year,
+        month,
+        folder_id,
+        scheduled_dates,
+        published_dates,
+        tz_name=tz_name,
     )
 
     if edit_message:
@@ -455,9 +478,17 @@ async def show_date_content(
     if not posts:
         posts_list = (
             f"{E.notes} На цю дату постів немає.\n"
-            "Оберіть іншу дату в календарі або заплануйте пост через «Створити пост»."
+            "Створіть пост зараз або оберіть іншу дату в календарі."
         )
-        post_buttons = []
+        post_buttons = [
+            [
+                InlineKeyboardButton(
+                    text="Створити пост",
+                    callback_data="cp_goto_create",
+                    icon_custom_emoji_id=Icon.sign,
+                )
+            ]
+        ]
     else:
         posts_list = f"{E.list} Сторінка <b>{{page}}</b> з <b>{{total_pages}}</b> · Усього постів: <b>{{total}}</b>".format(
             page=page + 1, total_pages=total_pages, total=total
@@ -536,12 +567,24 @@ async def show_date_content(
                 post_title = f"Пост #{i}"
                 status_icon = Icon.clock
 
+            time_prefix = ""
+            raw_time = ""
+            try:
+                data_t = post.get("data")
+                if data_t and len(data_t) > 5 and data_t[5]:
+                    raw_time = str(data_t[5])
+                tpart = raw_time.replace("T", " ").split(" ")
+                if len(tpart) >= 2 and ":" in tpart[1]:
+                    time_prefix = f"о {tpart[1][:5]} · "
+            except Exception:
+                time_prefix = ""
+
             src = post.get("source_channel_title")
             if src:
-                short = src[:18] + "…" if len(src) > 18 else src
-                label = f"[{short}] {post_title}"
+                short = src[:14] + "…" if len(src) > 14 else src
+                label = f"{time_prefix}[{short}] {post_title}"
             else:
-                label = post_title
+                label = f"{time_prefix}{post_title}"
 
             post_buttons.append(
                 [
@@ -687,8 +730,12 @@ async def calendar_prev_month(callback: types.CallbackQuery, state: FSMContext):
     end_date_str = end_date.strftime("%Y-%m-%d")
     
     scheduled_dates_raw = get_scheduled_dates_for_channel(channel_id, start_date, end_date_str)
-    scheduled_dates = set([date[0] for date in scheduled_dates_raw])  # Витягуємо тільки дати
-    
+    scheduled_dates = set([date[0] for date in scheduled_dates_raw])
+    published_dates = {
+        d[0]
+        for d in get_published_dates_for_channel(channel_id, start_date, end_date_str)
+    }
+
     tz_name = get_user_timezone(callback.from_user.id)
     await callback.message.edit_reply_markup(
         reply_markup=get_content_plan_calendar_keyboard(
@@ -696,6 +743,7 @@ async def calendar_prev_month(callback: types.CallbackQuery, state: FSMContext):
             month,
             channel_id,
             scheduled_dates,
+            published_dates,
             tz_name=tz_name,
         )
     )
@@ -713,8 +761,12 @@ async def calendar_next_month(callback: types.CallbackQuery, state: FSMContext):
     end_date_str = end_date.strftime("%Y-%m-%d")
     
     scheduled_dates_raw = get_scheduled_dates_for_channel(channel_id, start_date, end_date_str)
-    scheduled_dates = set([date[0] for date in scheduled_dates_raw])  # Витягуємо тільки дати
-    
+    scheduled_dates = set([date[0] for date in scheduled_dates_raw])
+    published_dates = {
+        d[0]
+        for d in get_published_dates_for_channel(channel_id, start_date, end_date_str)
+    }
+
     tz_name = get_user_timezone(callback.from_user.id)
     await callback.message.edit_reply_markup(
         reply_markup=get_content_plan_calendar_keyboard(
@@ -722,6 +774,7 @@ async def calendar_next_month(callback: types.CallbackQuery, state: FSMContext):
             month,
             channel_id,
             scheduled_dates,
+            published_dates,
             tz_name=tz_name,
         )
     )
@@ -749,11 +802,20 @@ async def folder_calendar_prev_month(callback: types.CallbackQuery, state: FSMCo
         channel_ids, start_date, end_date_str
     )
     scheduled_dates = {d[0] for d in scheduled_dates_raw}
+    published_dates = {
+        d[0]
+        for d in get_published_dates_for_channels(channel_ids, start_date, end_date_str)
+    }
 
     tz_name = get_user_timezone(callback.from_user.id)
     await callback.message.edit_reply_markup(
         reply_markup=get_content_plan_folder_calendar_keyboard(
-            year, month, folder_id, scheduled_dates, tz_name=tz_name
+            year,
+            month,
+            folder_id,
+            scheduled_dates,
+            published_dates,
+            tz_name=tz_name,
         )
     )
     await callback.answer()
@@ -773,11 +835,20 @@ async def folder_calendar_next_month(callback: types.CallbackQuery, state: FSMCo
         channel_ids, start_date, end_date_str
     )
     scheduled_dates = {d[0] for d in scheduled_dates_raw}
+    published_dates = {
+        d[0]
+        for d in get_published_dates_for_channels(channel_ids, start_date, end_date_str)
+    }
 
     tz_name = get_user_timezone(callback.from_user.id)
     await callback.message.edit_reply_markup(
         reply_markup=get_content_plan_folder_calendar_keyboard(
-            year, month, folder_id, scheduled_dates, tz_name=tz_name
+            year,
+            month,
+            folder_id,
+            scheduled_dates,
+            published_dates,
+            tz_name=tz_name,
         )
     )
     await callback.answer()
@@ -995,6 +1066,78 @@ async def edit_post_draft_from_content_plan(
     )
     await state.set_state(PostCreation.editing_post)
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_unschedule:"))
+async def cp_unschedule_post(callback: types.CallbackQuery, state: FSMContext):
+    """Скасувати автопублікацію, лишити контент як чернетку (як у Reposter)."""
+    post_id = int(callback.data.split(":")[1])
+    row = get_scheduled_post_row(post_id)
+    if not row or row[1] != callback.from_user.id:
+        await callback.answer("❌ Пост не знайдено", show_alert=True)
+        return
+    if str(row[10]) != "pending":
+        await callback.answer("Немає активної відкладки", show_alert=True)
+        return
+    update_scheduled_post_status(post_id, "cancelled")
+    # прибираємо превʼю/дії дня
+    data = await state.get_data()
+    for mid_key in ("sent_post_message_id", "actions_message_id"):
+        mid = data.get(mid_key)
+        if mid:
+            try:
+                await callback.bot.delete_message(callback.from_user.id, mid)
+            except Exception:
+                pass
+    await state.update_data(sent_post_message_id=None, actions_message_id=None)
+    await callback.answer("Відкладку скасовано")
+    try:
+        await callback.message.edit_text(
+            f"{E.ok} Відкладку скасовано — пост <b>не</b> вийде автоматично.\n\n"
+            "Відкриваю як чернетку: «Далі» → «Запланувати», щоб знову поставити в розклад.",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    try:
+        channel_id = row[2]
+        post_data = post_data_from_scheduled_sqlite_row(row)
+        data = await state.get_data()
+        await state.update_data(
+            selected_channels=[channel_id],
+            post_data=post_data,
+            editing_scheduled_post_id=post_id,
+            cp_r_scope=data.get("content_plan_scope", "channel"),
+            cp_r_channel_id=data.get("selected_channel_id"),
+            cp_r_folder_id=data.get("content_plan_folder_id"),
+            cp_r_date=data.get("selected_date"),
+            cp_r_page=data.get("content_plan_date_page", 0),
+            cp_r_anchor=data.get("content_plan_anchor_message_id"),
+        )
+        try:
+            await send_post_preview(callback.bot, callback.message.chat.id, post_data)
+        except Exception as e:
+            print(f"preview after unschedule: {e}")
+        await callback.bot.send_message(
+            chat_id=callback.message.chat.id,
+            text=(
+                f"{E.tools} <b>Чернетка після скасування відкладки</b>\n\n"
+                "Натисніть «Далі» → «Запланувати», щоб повернути пост у контент-план."
+            ),
+            parse_mode="HTML",
+            reply_markup=get_post_editing_keyboard(post_data),
+        )
+        await state.set_state(PostCreation.editing_post)
+    except Exception as e:
+        print(f"cp_unschedule draft open: {e}")
+
+
+@router.callback_query(F.data == "cp_goto_create")
+async def cp_goto_create(callback: types.CallbackQuery, state: FSMContext):
+    await callback.answer()
+    from handlers.client_handlers.post_handlers_simple import create_post_start
+
+    await create_post_start(callback.message, state)
 
 
 @router.callback_query(F.data.startswith("cp_delete_confirm:"))
@@ -1736,15 +1879,20 @@ async def execute_cp_publish_now(
     log = logging.getLogger(__name__)
     try:
         from database_functions.billing_db import denial
-
-        reason = denial(callback.from_user.id, "posting")
-        if reason:
-            await callback.answer(reason, show_alert=True)
-            return
+        from database_functions.posts_db import claim_scheduled_post
 
         post_row = get_scheduled_post_by_id(post_id)
         if not post_row:
             await callback.answer("❌ Пост не знайдено")
+            return
+
+        owner_uid = int(post_row[1])
+        reason = denial(owner_uid, "posting")
+        if reason:
+            await callback.answer(reason, show_alert=True)
+            return
+        if not claim_scheduled_post(post_id):
+            await callback.answer("Вже публікується або оброблено.", show_alert=True)
             return
 
         channel_id = post_row[2]
@@ -1797,6 +1945,9 @@ async def execute_cp_publish_now(
         )
 
         if not result.ok:
+            from database_functions.posts_db import update_post_status
+
+            update_post_status(post_id, "pending", error_message=result.error)
             await callback.message.edit_text(
                 "❌ <b>Не вдалося опублікувати пост у канал.</b>",
                 parse_mode="HTML",

@@ -23,6 +23,9 @@ def get_start_keyboard(user_id: int, language: str = "uk") -> ReplyKeyboardMarku
             KeyboardButton(text=Main.search_posts, icon_custom_emoji_id=Icon.search),
         ],
         [
+            KeyboardButton(text=Main.ai_assistant, icon_custom_emoji_id=Icon.spark),
+        ],
+        [
             KeyboardButton(text=Main.my_profile, icon_custom_emoji_id=Icon.user),
             KeyboardButton(text=Main.settings, icon_custom_emoji_id=Icon.settings),
         ],

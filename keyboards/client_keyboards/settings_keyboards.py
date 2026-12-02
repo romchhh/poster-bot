@@ -125,6 +125,13 @@ def get_profile_keyboard(referral_link: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
+                    text="💳 Купити токени / тариф",
+                    callback_data="buy_menu",
+                    icon_custom_emoji_id=Icon.spark,
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text=Settings.share,
                     switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(
                         query=REFERRAL_SHARE_QUERY,
@@ -356,6 +363,20 @@ def get_channel_settings_keyboard(
         ],
         [
             InlineKeyboardButton(
+                text=Settings.templates,
+                icon_custom_emoji_id=Icon.art,
+                callback_data=f"tpl_ch_{channel_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=Settings.air_raid_alerts,
+                icon_custom_emoji_id=Icon.support,
+                callback_data=f"alerts_manage_{channel_id}",
+            )
+        ],
+        [
+            InlineKeyboardButton(
                 text=Settings.channel_settings,
                 icon_custom_emoji_id=Icon.settings,
                 callback_data=f"cpy_stg:c:{channel_id}:chs",
@@ -467,30 +488,23 @@ def get_channel_start_emoji_keyboard(
 ) -> InlineKeyboardMarkup:
     hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
     suf = "|cpy" if from_copy_manage else ""
-    rows = []
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=Settings.add_premium_emoji,
+                callback_data=f"cse|a|{channel_id}{suf}",
+                icon_custom_emoji_id=Icon.add,
+            )
+        ]
+    ]
     if has_emoji:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=Settings.replace_emoji,
-                    callback_data=f"cse|r|{channel_id}{suf}",
-                icon_custom_emoji_id=Icon.refresh,
-            ),
-                InlineKeyboardButton(
-                    text=Btn.delete,
+                    text=Btn.clear,
                     callback_data=f"cse|x|{channel_id}{suf}",
-                icon_custom_emoji_id=Icon.trash,
-            ),
-            ]
-        )
-    else:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=Settings.add_premium_emoji,
-                    callback_data=f"cse|a|{channel_id}{suf}",
-                icon_custom_emoji_id=Icon.add,
-            )
+                    icon_custom_emoji_id=Icon.trash,
+                ),
             ]
         )
     rows.append(
@@ -641,6 +655,25 @@ def get_settings_folder_panel_keyboard(folder_id: int) -> InlineKeyboardMarkup:
                     callback_data=f"settings_folder_delete:{folder_id}",
                     icon_custom_emoji_id=Icon.cancel,
                 ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.clone_folder,
+                    callback_data=f"settings_folder_clone:{folder_id}",
+                    icon_custom_emoji_id=Icon.copy,
+                ),
+                InlineKeyboardButton(
+                    text=Settings.merge_folder,
+                    callback_data=f"settings_folder_merge:{folder_id}",
+                    icon_custom_emoji_id=Icon.folder,
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Settings.folder_editors,
+                    callback_data=f"settings_folder_editors:{folder_id}",
+                    icon_custom_emoji_id=Icon.users,
+                )
             ],
             [
                 InlineKeyboardButton(

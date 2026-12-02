@@ -164,7 +164,7 @@ async def process_copy_destination_shared(message: types.Message, state: FSMCont
 
     if getattr(shared, "request_id", None) != COPY_DESTINATION_GROUP_REQUEST_ID:
         await message.answer(
-            "❌ Натисніть кнопку <b>«Оберіть групу для копії»</b>.",
+            "❌ Натисніть кнопку <b>«Оберіть чат апруву»</b>.",
             parse_mode="HTML",
         )
         return
@@ -364,7 +364,8 @@ async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.edit_text(
         text=(
             f"{kind} <b>{html.escape(label)}</b>\n\n"
-            f"Натисніть «Оберіть групу для копії» нижче й оберіть групу.\n"
+            f"Натисніть «Оберіть чат апруву» нижче й оберіть групу.\n"
+            f"Сюди падатимуть пости з каналів-донорів на підтвердження.\n"
             f"<b>Бот має бути адміном</b> з правом надсилання повідомлень."
         ),
         parse_mode="HTML",
@@ -411,7 +412,8 @@ async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.answer(
         text=(
             f"{kind} <b>{html.escape(label)}</b>\n\n"
-            f"Натисніть «Оберіть групу для копії».\n"
+            f"Натисніть «Оберіть чат апруву».\n"
+            f"Сюди падатимуть пости з каналів-донорів на підтвердження.\n"
             f"<b>Бот має бути адміном</b> з правом надсилання повідомлень."
         ),
         parse_mode="HTML",
@@ -757,8 +759,8 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(CopySetup.waiting_for_destination_group)
     await callback.message.answer(
         text=(
-            "🔄 <b>Нова група-отримувач</b>\n\n"
-            "Натисніть «Оберіть групу для копії» та надішліть групу. "
+            "🔄 <b>Новий чат апруву (донори)</b>\n\n"
+            "Натисніть «Оберіть чат апруву» та надішліть групу. "
             "Попередній запис буде замінено.\n\n"
             "<b>Бот має бути адміном</b> з правом надсилання."
         ),
