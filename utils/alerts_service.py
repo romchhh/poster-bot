@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import random
+import time
 from datetime import datetime, timedelta
 
 import httpx
@@ -33,11 +34,74 @@ logger = logging.getLogger(__name__)
 COLLECTION_INTERVAL = timedelta(minutes=30)
 _ALERTS_URL = "https://api.ukrainealarm.com/api/v3/alerts"
 
+# Ukraine Alarm жорстко лімітує (~1 req/хв на ключ). Ділимо один кеш на весь процес.
+_ALERTS_CACHE_TTL_SEC = float(os.getenv("ALERTS_CACHE_TTL_SEC", "70") or "70")
+_ALERTS_429_COOLDOWN_SEC = float(os.getenv("ALERTS_429_COOLDOWN_SEC", "65") or "65")
+_alerts_mem: list | None = None
+_alerts_mem_at: float = 0.0
+_alerts_next_fetch_at: float = 0.0  # monotonic — не бити API раніше (після 429)
+_alerts_last_error: str | None = None
+_alerts_fetch_lock: asyncio.Lock | None = None
+
 
 def _alerts_key() -> str | None:
     from utils.alerts_webhook import alerts_key
 
     return alerts_key()
+
+
+def _alerts_lock() -> asyncio.Lock:
+    global _alerts_fetch_lock
+    if _alerts_fetch_lock is None:
+        _alerts_fetch_lock = asyncio.Lock()
+    return _alerts_fetch_lock
+
+
+def _disk_cache_path():
+    from app.paths import LOGS_DIR, ensure_runtime_dirs
+
+    ensure_runtime_dirs()
+    return LOGS_DIR / "ukraine_alerts_cache.json"
+
+
+def _read_disk_cache() -> list | None:
+    try:
+        path = _disk_cache_path()
+        if not path.exists():
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("alerts"), list):
+            return raw["alerts"]
+        if isinstance(raw, list):
+            return raw
+    except Exception as e:
+        logger.debug("alerts disk cache read failed: %s", e)
+    return None
+
+
+def _write_disk_cache(alerts: list) -> None:
+    try:
+        path = _disk_cache_path()
+        path.write_text(
+            json.dumps(
+                {"saved_at": datetime.utcnow().isoformat() + "Z", "alerts": alerts},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception as e:
+        logger.debug("alerts disk cache write failed: %s", e)
+
+
+def get_alerts_last_error() -> str | None:
+    return _alerts_last_error
+
+
+def peek_cached_ukraine_alerts() -> list | None:
+    """Памʼять → диск, без мережевого запиту."""
+    if _alerts_mem is not None:
+        return _alerts_mem
+    return _read_disk_cache()
 
 
 def aggregate_alerts_by_oblast(alerts: list, region_id_to_oblast: dict[str, str]) -> dict[str, dict]:
@@ -65,38 +129,107 @@ def aggregate_alerts_by_oblast(alerts: list, region_id_to_oblast: dict[str, str]
     return result
 
 
-async def get_ukraine_alerts_with_retry(max_retries: int = 3) -> list | None:
-    for attempt in range(max_retries):
+async def get_ukraine_alerts_with_retry(max_retries: int = 2) -> list | None:
+    """Не долбимо API при 429 — одразу віддаємо кеш."""
+    data = await get_ukraine_alerts()
+    if data is not None:
+        return data
+    err = (_alerts_last_error or "").lower()
+    if "429" in err or "ліміт" in err or "rate" in err:
+        return peek_cached_ukraine_alerts()
+    for attempt in range(1, max_retries):
         try:
-            if attempt > 0:
-                await asyncio.sleep((2**attempt) + random.uniform(0, 1))
-            data = await get_ukraine_alerts()
+            await asyncio.sleep((2**attempt) + random.uniform(0, 1))
+            data = await get_ukraine_alerts(force=True)
             if data is not None:
                 return data
+            err = (_alerts_last_error or "").lower()
+            if "429" in err:
+                break
         except Exception as e:
             logger.warning("alerts fetch attempt %s failed: %s", attempt + 1, e)
-    return None
+    return peek_cached_ukraine_alerts()
 
 
-async def get_ukraine_alerts() -> list | None:
-    key = _alerts_key()
-    if not key:
-        logger.error("ALERTS_KEY is not set")
-        return None
-    headers = {"Authorization": key, "Accept": "application/json"}
-    try:
-        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-            response = await client.get(_ALERTS_URL, headers=headers)
-        if response.status_code == 200:
-            return response.json()
-        if response.status_code in (401, 403, 429, 500, 502, 503, 504):
-            logger.warning("Ukraine Alarm API %s: %s", response.status_code, (response.text or "")[:200])
-            return None
-        logger.error("Ukraine Alarm API unexpected %s", response.status_code)
-        return None
-    except httpx.HTTPError as e:
-        logger.warning("Ukraine Alarm network error: %s", e)
-        return None
+async def get_ukraine_alerts(*, force: bool = False) -> list | None:
+    """
+    GET /alerts з in-memory + disk кешем.
+    Без force повторний запит не раніше ніж ALERTS_CACHE_TTL_SEC (дефолт 70с)
+    і не раніше _alerts_next_fetch_at (cooldown після 429).
+    """
+    global _alerts_mem, _alerts_mem_at, _alerts_last_error, _alerts_next_fetch_at
+
+    now = time.monotonic()
+    if not force and _alerts_mem is not None and (now - _alerts_mem_at) < _ALERTS_CACHE_TTL_SEC:
+        return _alerts_mem
+    if not force and now < _alerts_next_fetch_at:
+        return peek_cached_ukraine_alerts()
+
+    async with _alerts_lock():
+        now = time.monotonic()
+        if (
+            not force
+            and _alerts_mem is not None
+            and (now - _alerts_mem_at) < _ALERTS_CACHE_TTL_SEC
+        ):
+            return _alerts_mem
+        if not force and now < _alerts_next_fetch_at:
+            return peek_cached_ukraine_alerts()
+
+        key = _alerts_key()
+        if not key:
+            _alerts_last_error = "ALERTS_KEY не задано в .env на сервері"
+            logger.error("ALERTS_KEY is not set")
+            return peek_cached_ukraine_alerts()
+
+        headers = {"Authorization": key, "Accept": "application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+                response = await client.get(_ALERTS_URL, headers=headers)
+            if response.status_code == 200:
+                data = response.json()
+                if not isinstance(data, list):
+                    _alerts_last_error = "Неочікуваний формат відповіді API"
+                    logger.error("Ukraine Alarm API unexpected JSON type: %s", type(data))
+                    return peek_cached_ukraine_alerts()
+                _alerts_mem = data
+                _alerts_mem_at = time.monotonic()
+                _alerts_next_fetch_at = _alerts_mem_at  # allow next after TTL
+                _alerts_last_error = None
+                _write_disk_cache(data)
+                return data
+
+            body = (response.text or "")[:200]
+            cooldown = _ALERTS_429_COOLDOWN_SEC
+            if response.status_code == 429:
+                # Parse "wait N seconds" if present
+                import re
+
+                m = re.search(r"wait\s+(\d+)\s+seconds", body, re.I)
+                if m:
+                    cooldown = max(cooldown, float(m.group(1)) + 2)
+                _alerts_last_error = (
+                    "HTTP 429 — ліміт Ukraine Alarm (~1 запит/хв на ключ). "
+                    "Сторінка й бот ділять той самий ліміт; показано кеш, якщо є."
+                )
+            elif response.status_code in (401, 403):
+                _alerts_last_error = f"HTTP {response.status_code} — невалідний ALERTS_KEY"
+                cooldown = 120
+            else:
+                _alerts_last_error = f"HTTP {response.status_code}: {body}"
+                cooldown = 30
+            logger.warning("Ukraine Alarm API %s: %s", response.status_code, body)
+            _alerts_next_fetch_at = time.monotonic() + cooldown
+            cached = peek_cached_ukraine_alerts()
+            if cached is not None:
+                _alerts_mem = cached
+                _alerts_mem_at = time.monotonic()
+            return cached
+        except httpx.HTTPError as e:
+            _alerts_last_error = f"Мережева помилка: {e}"
+            logger.warning("Ukraine Alarm network error: %s", e)
+            _alerts_next_fetch_at = time.monotonic() + 30
+            return peek_cached_ukraine_alerts()
 
 
 def _entities_to_html(text: str, entities_json: str | None) -> str:

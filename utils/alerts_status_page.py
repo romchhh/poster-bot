@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import time
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,7 +12,12 @@ from content.alert_regions import (
     REGION_ID_TO_OBLAST,
     region_names,
 )
-from utils.alerts_service import aggregate_alerts_by_oblast, get_ukraine_alerts
+from utils.alerts_service import (
+    aggregate_alerts_by_oblast,
+    get_alerts_last_error,
+    get_ukraine_alerts,
+    peek_cached_ukraine_alerts,
+)
 
 ALERT_TYPE_UA: dict[str, str] = {
     "AIR": "Повітряна",
@@ -24,11 +28,6 @@ ALERT_TYPE_UA: dict[str, str] = {
     "INFO": "Інфо",
     "UNKNOWN": "Невідомо",
 }
-
-_CACHE_TTL_SEC = 45.0
-_cache_payload: list | None = None
-_cache_at: float = 0.0
-_cache_error: str | None = None
 
 
 def _kyiv_now() -> datetime:
@@ -56,26 +55,21 @@ def _type_label(code: str) -> str:
 
 
 async def load_alerts_snapshot() -> dict[str, Any]:
-    """Повертає знімок для сторінки з коротким кешем (анти-429)."""
-    global _cache_payload, _cache_at, _cache_error
-
-    now = time.monotonic()
-    stale_ok = _cache_payload is not None and (now - _cache_at) < _CACHE_TTL_SEC
-    if stale_ok:
-        return _build_view(_cache_payload, cached=True, error=_cache_error)
-
+    """Знімок для сторінки — спільний кеш з ботом (анти-429)."""
+    before = peek_cached_ukraine_alerts()
     data = await get_ukraine_alerts()
+    err = get_alerts_last_error()
+
     if data is not None:
-        _cache_payload = data
-        _cache_at = now
-        _cache_error = None
-        return _build_view(data, cached=False, error=None)
+        cached = before is data or err is not None
+        # Якщо був error (429) але віддали кеш — показуємо банер + дані
+        return _build_view(data, cached=cached and err is not None, error=err)
 
-    if _cache_payload is not None:
-        _cache_error = "API тимчасово недоступне (ліміт/мережа) — показано останній знімок"
-        return _build_view(_cache_payload, cached=True, error=_cache_error)
-
-    return _build_view([], cached=False, error="Не вдалося отримати дані Ukraine Alarm API")
+    return _build_view(
+        [],
+        cached=False,
+        error=err or "Не вдалося отримати дані Ukraine Alarm API",
+    )
 
 
 def _build_view(
@@ -251,7 +245,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <meta http-equiv="refresh" content="60"/>
+  <meta http-equiv="refresh" content="90"/>
   <title>SkyPost · Тривоги</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
@@ -430,7 +424,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
 <body>
   <div class="wrap">
     <h1 class="brand">Sky<span>Post</span> · Alerts</h1>
-    <div class="sub">Ukraine Alarm · оновлено {e(view['generated_at'])} (Київ) · {e(cache_note)} · auto-refresh 60s</div>
+    <div class="sub">Ukraine Alarm · оновлено {e(view['generated_at'])} (Київ) · {e(cache_note)} · auto-refresh 90s</div>
     {err_banner}
     <div class="stats">
       <div class="stat"><div class="n hot">{view['active_oblasts']}</div><div class="l">Областей з тривогою</div></div>
