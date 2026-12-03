@@ -1119,7 +1119,7 @@ async def mirror_cross_start(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxcan_"))
+@router.callback_query(F.data.startswith("cpxcan_"))
 async def mirror_cross_cancel(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxcan_"))
     await state.clear()
@@ -1131,7 +1131,7 @@ async def mirror_cross_cancel(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Скасовано.")
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxmall_"))
+@router.callback_query(F.data.startswith("cpxmall_"))
 async def mirror_cross_all(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxmall_"))
     row = get_copy_mirror_pending_publish(pk)
@@ -1148,7 +1148,7 @@ async def mirror_cross_all(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Усі канали позначено в списку — відкрийте папку для підтвердження.")
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxfld_"))
+@router.callback_query(F.data.startswith("cpxfld_"))
 async def mirror_cross_folder(callback: types.CallbackQuery, state: FSMContext):
     rest = callback.data.removeprefix("cpxfld_")
     pk_str, fid_str = rest.rsplit("_", 1)
@@ -1171,7 +1171,7 @@ async def mirror_cross_folder(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxtog_"))
+@router.callback_query(F.data.startswith("cpxtog_"))
 async def mirror_cross_toggle(callback: types.CallbackQuery, state: FSMContext):
     m = _RE_CROSS_TOG.match(callback.data or "")
     if not m:
@@ -1197,7 +1197,7 @@ async def mirror_cross_toggle(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer(f"Вибрано каналів: {len(sel)}")
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxtbk_"))
+@router.callback_query(F.data.startswith("cpxtbk_"))
 async def mirror_cross_back(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxtbk_"))
     folders = get_user_folders(callback.from_user.id)
@@ -1212,7 +1212,7 @@ async def mirror_cross_back(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxtok_"))
+@router.callback_query(F.data.startswith("cpxtok_"))
 async def mirror_cross_ok(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxtok_"))
     if not await mirror_merge_cross_pick_into_extras(callback, pk):
@@ -1221,7 +1221,7 @@ async def mirror_cross_ok(callback: types.CallbackQuery, state: FSMContext):
     await mirror_do_publish(callback, pk)
 
 
-@router.callback_query(StateFilter(CopyMirrorCrosspost.picking_channels), F.data.startswith("cpxtsc_"))
+@router.callback_query(F.data.startswith("cpxtsc_"))
 async def mirror_cross_schedule(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxtsc_"))
     if not await mirror_merge_cross_pick_into_extras(callback, pk):

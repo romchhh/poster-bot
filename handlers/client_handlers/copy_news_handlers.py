@@ -301,13 +301,26 @@ async def news_back_to_manage(callback: types.CallbackQuery, state: FSMContext):
         return
     scope_type, scope_id = parsed
     user_id = callback.from_user.id
-    await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
+    data = await state.get_data()
+    back_callback = data.get("copy_manage_back") or "cpy_back_scopes"
+    if not isinstance(back_callback, str) or not back_callback.strip():
+        back_callback = "cpy_back_scopes"
+    await state.update_data(
+        copy_scope_type=scope_type,
+        copy_scope_id=scope_id,
+        copy_manage_back=back_callback,
+    )
     await state.set_state(CopySetup.managing)
     await callback.message.edit_text(
         format_manage_html(user_id, scope_type, scope_id),
         parse_mode="HTML",
         disable_web_page_preview=True,
-        reply_markup=get_copy_manage_keyboard(scope_type, scope_id, user_id=user_id),
+        reply_markup=get_copy_manage_keyboard(
+            scope_type,
+            scope_id,
+            user_id=user_id,
+            back_callback=back_callback,
+        ),
     )
     await callback.answer()
 

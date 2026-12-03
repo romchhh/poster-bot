@@ -70,13 +70,20 @@ def get_copy_mirror_scope_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def get_copy_donor_wait_keyboard() -> InlineKeyboardMarkup:
+def get_copy_donor_wait_keyboard(
+    scope_type: str | None = None, scope_id: int | None = None
+) -> InlineKeyboardMarkup:
+    if scope_type in (SCOPE_FOLDER, SCOPE_CHANNEL) and scope_id is not None:
+        st = "f" if scope_type == SCOPE_FOLDER else "c"
+        cancel_data = f"cpy_cancel_donor_{st}_{int(scope_id)}"
+    else:
+        cancel_data = "cpy_cancel_donor"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text=Btn.cancel,
-                    callback_data="cpy_cancel_donor",
+                    callback_data=cancel_data,
                     icon_custom_emoji_id=Icon.cancel,
                 )
             ],
@@ -85,7 +92,12 @@ def get_copy_donor_wait_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_copy_manage_keyboard(
-    scope_type: str, scope_id: int, *, user_id: int | None = None
+    scope_type: str,
+    scope_id: int,
+    *,
+    user_id: int | None = None,
+    back_callback: str = "cpy_back_scopes",
+    back_text: str | None = None,
 ) -> InlineKeyboardMarkup:
     st = "f" if scope_type == SCOPE_FOLDER else "c"
     sid = str(scope_id)
@@ -142,11 +154,12 @@ def get_copy_manage_keyboard(
                 )
                 ]
             )
+    back_cb = (back_callback or "cpy_back_scopes").strip() or "cpy_back_scopes"
     rows.append(
         [
             InlineKeyboardButton(
-                text=Copy.back_to_folders_short,
-                callback_data="cpy_back_scopes",
+                text=back_text or Copy.back_to_folders_short,
+                callback_data=back_cb,
                 icon_custom_emoji_id=Icon.back,
             )
         ]

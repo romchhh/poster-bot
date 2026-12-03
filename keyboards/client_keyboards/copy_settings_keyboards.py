@@ -17,6 +17,14 @@ def _back_btn(st: str, sid: str, back: str) -> list[InlineKeyboardButton]:
                 icon_custom_emoji_id=Icon.back,
             )
         ]
+    if back == "sfp":
+        return [
+            InlineKeyboardButton(
+                text=Copy.back_to_folders_short,
+                callback_data=f"settings_folder_panel:{sid}",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
     return [
         InlineKeyboardButton(
             text=Copy.back_to_copy,

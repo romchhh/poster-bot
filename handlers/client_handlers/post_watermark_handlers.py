@@ -157,10 +157,20 @@ async def _render_post_watermark_ui(
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
 
 
-@router.callback_query(F.data == "post_wm_open", PostCreation.editing_post)
+@router.callback_query(F.data == "post_wm_open")
 async def post_wm_open_fsm(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     post_id = int(data.get("editing_scheduled_post_id") or 0)
+    if not data.get("post_data") and not post_id:
+        await callback.answer(
+            "Сесію створення поста завершено. Почніть знову.",
+            show_alert=True,
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
     try:
         await _render_post_watermark_ui(callback, post_id, callback.from_user.id, state)
         await callback.answer()

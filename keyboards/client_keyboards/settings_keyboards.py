@@ -663,14 +663,14 @@ def get_settings_folder_panel_keyboard(folder_id: int) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text=Settings.folder_copy,
-                    callback_data=f"cpy_open_f_{folder_id}",
+                    callback_data=f"cpy_open_sf_{folder_id}",
                     icon_custom_emoji_id=Icon.copy,
                 )
             ],
             [
                 InlineKeyboardButton(
                     text=Settings.folder_copy_settings,
-                    callback_data=f"cpy_stg:f:{folder_id}:chs",
+                    callback_data=f"cpy_stg:f:{folder_id}:sfp",
                     icon_custom_emoji_id=Icon.settings,
                 )
             ],

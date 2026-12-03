@@ -39,7 +39,7 @@ from keyboards.client_keyboards.copy_settings_keyboards import (
     get_copy_blacklist_add_keyboard,
     get_copy_blacklist_keyboard,
 )
-from states.client_states import CopyChannelSettings
+from states.client_states import CopyChannelSettings, CopySetup
 from utils.copy_utils.copy_mirror_format import format_manage_html
 from utils.copy_utils.mirror_flow import folder_id_cell
 
@@ -507,6 +507,16 @@ async def copy_manage_back_cb(callback: types.CallbackQuery, state: FSMContext) 
     if not owns:
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    data = await state.get_data()
+    back_callback = data.get("copy_manage_back") or "cpy_back_scopes"
+    if not isinstance(back_callback, str) or not back_callback.strip():
+        back_callback = "cpy_back_scopes"
+    await state.update_data(
+        copy_scope_type=scope_type,
+        copy_scope_id=scope_id,
+        copy_manage_back=back_callback,
+    )
+    await state.set_state(CopySetup.managing)
     txt = format_manage_html(user_id, scope_type, scope_id)
     try:
         await callback.message.edit_text(
@@ -514,7 +524,10 @@ async def copy_manage_back_cb(callback: types.CallbackQuery, state: FSMContext) 
             parse_mode="HTML",
             disable_web_page_preview=True,
             reply_markup=get_copy_manage_keyboard(
-                scope_type, scope_id, user_id=user_id
+                scope_type,
+                scope_id,
+                user_id=user_id,
+                back_callback=back_callback,
             ),
         )
     except TelegramBadRequest:

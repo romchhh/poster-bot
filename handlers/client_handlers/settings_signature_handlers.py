@@ -27,6 +27,9 @@ from states.client_states import AutoSignatureSettings
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from utils.message_html import safe_truncate_html
 from utils.entity_parser import convert_entities_to_html
+from handlers.client_handlers.settings_account_handlers import (
+    generate_signature_name_from_text,
+)
 
 router = Router()
 auto_signature_data = {}
@@ -162,7 +165,9 @@ async def auto_signature_create(callback: types.CallbackQuery, state: FSMContext
     channel_id = int(base.removeprefix("auto_signature_create_"))
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
-    await state.update_data(auto_sig_from_copy=from_copy)
+    await state.update_data(
+        auto_sig_from_copy=from_copy, auto_sig_channel_id=channel_id
+    )
     auto_signature_data[user_id] = {"channel_id": channel_id}
     create_text_prompts = {
         "uk": f"{E.sign} <b>СТВОРЕННЯ АВТОПІДПИСУ</b>\n\nВведіть текст автопідпису:"
@@ -189,7 +194,9 @@ async def auto_signature_edit(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(m.group(2))
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
-    await state.update_data(auto_sig_from_copy=from_copy)
+    await state.update_data(
+        auto_sig_from_copy=from_copy, auto_sig_channel_id=channel_id
+    )
     signature_info = get_auto_signature_by_id(signature_id)
     if not signature_info:
         await callback.answer("❌ Автопідпис не знайдено")
@@ -408,10 +415,11 @@ async def auto_signature_delete_execute(
 async def auto_signature_text_received(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
     user_language = get_user_language(user_id) or "uk"
-    signature_text = message.text.strip()
+    signature_text = (message.text or message.caption or "").strip()
+    ents = message.entities or message.caption_entities
     try:
         await bot.delete_message(chat_id=message.chat.id, message_id=message.message_id)
-    except:
+    except Exception:
         pass
     if not signature_text:
         error_msg = await message.answer("❌ Текст не може бути порожнім")
@@ -420,29 +428,39 @@ async def auto_signature_text_received(message: types.Message, state: FSMContext
             await bot.delete_message(
                 chat_id=message.chat.id, message_id=error_msg.message_id
             )
-        except:
+        except Exception:
             pass
         return
-    if message.entities:
-        signature_text_html = convert_entities_to_html(signature_text, message.entities)
+    if ents:
+        signature_text_html = convert_entities_to_html(signature_text, ents)
     else:
-        signature_text_html = signature_text
+        signature_text_html = html.escape(signature_text)
     auto_generated_name = generate_signature_name_from_text(signature_text_html)
-    auto_signature_data[user_id]["text"] = signature_text_html
-    auto_signature_data[user_id]["name"] = auto_generated_name
+    fsm_data = await state.get_data()
+    draft = dict(auto_signature_data.get(user_id) or {})
+    if not draft.get("channel_id"):
+        draft["channel_id"] = fsm_data.get("auto_sig_channel_id")
+    if not draft.get("channel_id"):
+        await message.answer("❌ Сесію втрачено. Відкрийте автопідпис знову.")
+        await state.clear()
+        return
+    draft["text"] = signature_text_html
+    draft["name"] = auto_generated_name
+    auto_signature_data[user_id] = draft
+    await state.update_data(auto_sig_draft=draft)
     preview_text = safe_truncate_html(signature_text_html)
-    is_editing = auto_signature_data[user_id].get("is_editing", False)
+    is_editing = bool(draft.get("is_editing"))
     if is_editing:
-        confirmation_base_texts = {
-            "uk": f"{E.sign} <b>Підтвердження оновлення</b>\n\n💬 <b>Прев'ю автопідпису:</b>\n{text}\n\n❓ Зберегти зміни?"
-        }
+        confirmation_tpl = (
+            f"{E.sign} <b>Підтвердження оновлення</b>\n\n"
+            "💬 <b>Прев'ю автопідпису:</b>\n{text}\n\n❓ Зберегти зміни?"
+        )
     else:
-        confirmation_base_texts = {
-            "uk": "✅ <b>Підтвердження збереження</b>\n\n💬 <b>Прев'ю автопідпису:</b>\n{text}\n\n❓ Зберегти автопідпис?"
-        }
-    confirmation_text = confirmation_base_texts.get(
-        user_language, confirmation_base_texts["uk"]
-    ).format(text=preview_text)
+        confirmation_tpl = (
+            "✅ <b>Підтвердження збереження</b>\n\n"
+            "💬 <b>Прев'ю автопідпису:</b>\n{text}\n\n❓ Зберегти автопідпис?"
+        )
+    confirmation_text = confirmation_tpl.format(text=preview_text)
     keyboard = get_auto_signature_save_keyboard()
     await message.answer(
         text=confirmation_text,
@@ -463,12 +481,12 @@ async def auto_signature_save(callback: types.CallbackQuery, state: FSMContext):
     }
     fsm_data = await state.get_data()
     from_copy_manage = bool(fsm_data.get("auto_sig_from_copy", False))
-    if user_id not in auto_signature_data:
-        await callback.answer("❌ Дані втрачено, спробуйте ще раз")
+    data = auto_signature_data.get(user_id) or fsm_data.get("auto_sig_draft")
+    if not data or not data.get("channel_id") or not data.get("text"):
+        await callback.answer("❌ Дані втрачено, спробуйте ще раз", show_alert=True)
         return
-    data = auto_signature_data[user_id]
     channel_id = data["channel_id"]
-    signature_name = data["name"]
+    signature_name = data.get("name") or "Автопідпис"
     signature_text = data["text"]
     is_editing = data.get("is_editing", False)
     signature_id = data.get("signature_id")
@@ -477,10 +495,14 @@ async def auto_signature_save(callback: types.CallbackQuery, state: FSMContext):
             success = update_auto_signature(
                 signature_id, signature_name, signature_text
             )
+            if not success:
+                # id міг застаріти — створюємо заново для каналу
+                success = add_auto_signature(channel_id, signature_name, signature_text)
         else:
             success = add_auto_signature(channel_id, signature_name, signature_text)
-    except Exception:
-        await callback.answer("❌ Помилка при збереженні")
+    except Exception as exc:
+        print(f"auto_signature_save error: {exc}")
+        await callback.answer("❌ Помилка при збереженні", show_alert=True)
         return
     if success:
         if is_editing:
@@ -542,11 +564,13 @@ async def auto_signature_cancel(callback: types.CallbackQuery, state: FSMContext
     }
     fsm_data = await state.get_data()
     from_copy_manage = bool(fsm_data.get("auto_sig_from_copy", False))
+    draft = auto_signature_data.get(user_id) or fsm_data.get("auto_sig_draft") or {}
+    channel_id = draft.get("channel_id") or fsm_data.get("auto_sig_channel_id")
     if user_id in auto_signature_data:
-        channel_id = auto_signature_data[user_id]["channel_id"]
         del auto_signature_data[user_id]
-    else:
-        await callback.answer("❌ Дані втрачено")
+    if not channel_id:
+        await state.clear()
+        await callback.answer("❌ Дані втрачено", show_alert=True)
         return
     await state.clear()
     await callback.message.edit_text(text=texts["save_cancelled"], parse_mode="HTML")

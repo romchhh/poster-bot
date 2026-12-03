@@ -431,25 +431,32 @@ async def process_channel_info(callback_query: types.CallbackQuery):
     await callback_query.message.delete()
 
 
-@router.callback_query(
-    IsAdmin(),
-    F.data == "back_to_my_post",
-    StateFilter(
-        Mailing.content, Mailing.media, Mailing.description, Mailing.url_buttons
-    ),
-)
+@router.callback_query(IsAdmin(), F.data == "back_to_my_post")
 async def process_channel_info(callback_query: types.CallbackQuery, state: FSMContext):
-    await callback_query.message.delete()
     await state.clear()
+    try:
+        await callback_query.message.delete()
+    except Exception:
+        try:
+            await callback_query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await callback_query.answer()
 
 
-@router.callback_query(IsAdmin(), F.data == "back_to_posts", Mailing.content)
-async def process_channel_info(callback_query: types.CallbackQuery, state: FSMContext):
+@router.callback_query(IsAdmin(), F.data == "back_to_posts")
+async def mailing_back_to_posts(callback_query: types.CallbackQuery, state: FSMContext):
     await state.clear()
     description = MAILING_TEXT
-    await callback_query.message.edit_text(
-        description, parse_mode="HTML", reply_markup=get_broadcast_keyboard()
-    )
+    try:
+        await callback_query.message.edit_text(
+            description, parse_mode="HTML", reply_markup=get_broadcast_keyboard()
+        )
+    except Exception:
+        await callback_query.message.answer(
+            description, parse_mode="HTML", reply_markup=get_broadcast_keyboard()
+        )
+    await callback_query.answer()
 
 
 @router.callback_query(F.data == "cancel_publish")

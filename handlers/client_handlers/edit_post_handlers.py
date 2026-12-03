@@ -36,6 +36,18 @@ from states.client_states import PostEditing
 
 router = Router()
 
+async def _require_edit_draft(callback: types.CallbackQuery, state: FSMContext) -> dict | None:
+    data = await state.get_data()
+    if not data.get("edit_post_data"):
+        await callback.answer("Сесію редагування завершено. Почніть знову.", show_alert=True)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return None
+    return data
+
+
 _IGNORE_TEXTS = {
     "/start", "/help", "Налаштування", "Настройки", "Settings",
     "Контент-план", "Контент план", "Адмін панель",
@@ -258,6 +270,8 @@ async def _refresh_editor(target: types.Message, post_data: dict):
 
 @router.callback_query(F.data == "ep_step_cancel")
 async def ep_step_cancel(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get("edit_post_data") or {}
     await state.set_state(PostEditing.editing_post)
@@ -271,8 +285,10 @@ async def ep_step_cancel(callback: types.CallbackQuery, state: FSMContext):
 
 # ---- Редагування тексту ----
 
-@router.callback_query(F.data == "ep_edit_text", PostEditing.editing_post)
+@router.callback_query(F.data == "ep_edit_text")
 async def ep_edit_text_start(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     await callback.message.edit_text(
         f"{E.sign} <b>Новий текст поста</b>\n\nНадішліть текст (HTML-форматування підтримується):",
         parse_mode="HTML",
@@ -294,8 +310,10 @@ async def ep_text_received(message: types.Message, state: FSMContext):
 
 # ---- Редагування медіа ----
 
-@router.callback_query(F.data == "ep_edit_media", PostEditing.editing_post)
+@router.callback_query(F.data == "ep_edit_media")
 async def ep_edit_media_start(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     data = await state.get_data()
     has_url = bool(data.get("edit_post_data", {}).get("url_buttons"))
     if has_url:
@@ -355,8 +373,10 @@ async def ep_media_received(message: types.Message, state: FSMContext):
 
 # ---- Редагування URL-кнопок ----
 
-@router.callback_query(F.data == "ep_edit_url_buttons", PostEditing.editing_post)
+@router.callback_query(F.data == "ep_edit_url_buttons")
 async def ep_edit_url_buttons_start(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     data = await state.get_data()
     if len(data.get("edit_post_data", {}).get("media_files", [])) > 1:
         await callback.answer(
@@ -422,8 +442,10 @@ async def ep_url_buttons_received(message: types.Message, state: FSMContext):
 
 # ---- Перемикання налаштувань ----
 
-@router.callback_query(F.data.startswith("ep_toggle_"), PostEditing.editing_post)
+@router.callback_query(F.data.startswith("ep_toggle_"))
 async def ep_toggle_setting(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     setting_key = callback.data.removeprefix("ep_toggle_")
     data = await state.get_data()
     post_data: dict = data.get("edit_post_data", {})
@@ -443,8 +465,10 @@ async def ep_toggle_setting(callback: types.CallbackQuery, state: FSMContext):
 
 # ---- Скасування ----
 
-@router.callback_query(F.data == "ep_cancel", PostEditing.editing_post)
+@router.callback_query(F.data == "ep_cancel")
 async def ep_cancel(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     await state.clear()
     await callback.message.edit_text(
         "❌ <b>Редагування скасовано.</b>",
@@ -455,8 +479,10 @@ async def ep_cancel(callback: types.CallbackQuery, state: FSMContext):
 
 # ---- Далі → підтвердження ----
 
-@router.callback_query(F.data == "ep_next", PostEditing.editing_post)
+@router.callback_query(F.data == "ep_next")
 async def ep_next(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data: dict = data.get("edit_post_data", {})
 
@@ -526,8 +552,10 @@ async def ep_next(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(F.data == "ep_back_to_editor", PostEditing.confirming_edit)
+@router.callback_query(F.data == "ep_back_to_editor")
 async def ep_back_to_editor(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data: dict = data.get("edit_post_data", {})
 
@@ -596,8 +624,10 @@ async def _edit_album_messages(channel_id: int, source_ids: list, media_files: l
         await bot.edit_message_media(chat_id=channel_id, message_id=mid, media=media)
 
 
-@router.callback_query(F.data == "ep_confirm", PostEditing.confirming_edit)
+@router.callback_query(F.data == "ep_confirm")
 async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_edit_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data: dict = data.get("edit_post_data", {})
 

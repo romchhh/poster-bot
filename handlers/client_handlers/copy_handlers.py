@@ -105,6 +105,13 @@ async def bot_can_send_to_chat_as_admin(chat_id: int) -> tuple[bool, str]:
     return True, ""
 
 
+def _manage_back_callback(data: dict | None) -> str:
+    back = (data or {}).get("copy_manage_back")
+    if isinstance(back, str) and back.strip():
+        return back.strip()
+    return "cpy_back_scopes"
+
+
 async def _send_manage_ui_after_reply_keyboard(
     message: types.Message,
     *,
@@ -112,6 +119,7 @@ async def _send_manage_ui_after_reply_keyboard(
     scope_type: str,
     scope_id: int,
     user_id: int,
+    back_callback: str = "cpy_back_scopes",
 ) -> None:
     """Знімає reply-клавіатуру, показує меню копіювання з inline-кнопками.
 
@@ -119,7 +127,9 @@ async def _send_manage_ui_after_reply_keyboard(
     тому спочатку короткий службовий текст лише з remove (за можливості видаляємо), далі
     окреме повідомлення з текстом і inline-клавіатурою.
     """
-    kb = get_copy_manage_keyboard(scope_type, scope_id, user_id=user_id)
+    kb = get_copy_manage_keyboard(
+        scope_type, scope_id, user_id=user_id, back_callback=back_callback
+    )
     strip = await message.answer(
         "Оновлюю меню копіювання…",
         reply_markup=ReplyKeyboardRemove(),
@@ -145,14 +155,25 @@ async def send_manage_views(
     *,
     success_intro: str | None = None,
 ):
-    await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
+    data = await state.get_data()
+    back_callback = _manage_back_callback(data)
+    await state.update_data(
+        copy_scope_type=scope_type,
+        copy_scope_id=scope_id,
+        copy_manage_back=back_callback,
+    )
     await state.set_state(CopySetup.managing)
 
     txt = format_manage_html(
         user_id, scope_type, scope_id, success_dest_html=success_intro
     )
     await _send_manage_ui_after_reply_keyboard(
-        message, text=txt, scope_type=scope_type, scope_id=scope_id, user_id=user_id
+        message,
+        text=txt,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        user_id=user_id,
+        back_callback=back_callback,
     )
     await message.answer(
         text="Головне меню:",
@@ -313,9 +334,13 @@ def _open_scope_pick_or_manage(*, user_id: int, folder_id: int | None, channel_i
     raise ValueError("folder_id or channel_id")
 
 
-@router.callback_query(F.data.startswith("cpy_open_f_"))
-async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
-    folder_id = int(callback.data.removeprefix("cpy_open_f_"))
+async def _open_copy_folder(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    *,
+    folder_id: int,
+    back_callback: str = "cpy_back_scopes",
+) -> None:
     user_id = callback.from_user.id
     if not _user_owns_folder(user_id, folder_id):
         await callback.answer("❌ Немає доступу", show_alert=True)
@@ -326,7 +351,11 @@ async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
     )
 
     if get_copy_destination(user_id, scope_type, scope_id):
-        await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
+        await state.update_data(
+            copy_scope_type=scope_type,
+            copy_scope_id=scope_id,
+            copy_manage_back=back_callback,
+        )
         await state.set_state(CopySetup.managing)
         txt = format_manage_html(user_id, scope_type, scope_id)
         await callback.message.edit_text(
@@ -334,13 +363,20 @@ async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
             parse_mode="HTML",
             disable_web_page_preview=True,
             reply_markup=get_copy_manage_keyboard(
-                scope_type, scope_id, user_id=user_id
+                scope_type,
+                scope_id,
+                user_id=user_id,
+                back_callback=back_callback,
             ),
         )
         await callback.answer()
         return
 
-    await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
+    await state.update_data(
+        copy_scope_type=scope_type,
+        copy_scope_id=scope_id,
+        copy_manage_back=back_callback,
+    )
     await state.set_state(CopySetup.waiting_for_destination_group)
 
     await callback.message.edit_text(
@@ -359,6 +395,27 @@ async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+@router.callback_query(F.data.regexp(r"^cpy_open_f_-?\d+$"))
+async def copy_open_folder(callback: types.CallbackQuery, state: FSMContext):
+    folder_id = int(callback.data.removeprefix("cpy_open_f_"))
+    await _open_copy_folder(
+        callback, state, folder_id=folder_id, back_callback="cpy_back_scopes"
+    )
+
+
+@router.callback_query(F.data.startswith("cpy_open_sf_"))
+async def copy_open_folder_from_settings(
+    callback: types.CallbackQuery, state: FSMContext
+):
+    folder_id = int(callback.data.removeprefix("cpy_open_sf_"))
+    await _open_copy_folder(
+        callback,
+        state,
+        folder_id=folder_id,
+        back_callback=f"settings_folder_panel:{folder_id}",
+    )
+
+
 @router.callback_query(F.data.startswith("cpy_open_c_"))
 async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(callback.data.removeprefix("cpy_open_c_"))
@@ -372,7 +429,11 @@ async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     )
 
     if get_copy_destination(user_id, scope_type, scope_id):
-        await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
+        await state.update_data(
+            copy_scope_type=scope_type,
+            copy_scope_id=scope_id,
+            copy_manage_back="cpy_back_scopes",
+        )
         await state.set_state(CopySetup.managing)
         txt = format_manage_html(user_id, scope_type, scope_id)
         await callback.message.edit_text(
@@ -380,13 +441,17 @@ async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
             parse_mode="HTML",
             disable_web_page_preview=True,
             reply_markup=get_copy_manage_keyboard(
-                scope_type, scope_id, user_id=user_id
+                scope_type, scope_id, user_id=user_id, back_callback="cpy_back_scopes"
             ),
         )
         await callback.answer()
         return
 
-    await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
+    await state.update_data(
+        copy_scope_type=scope_type,
+        copy_scope_id=scope_id,
+        copy_manage_back="cpy_back_scopes",
+    )
     await state.set_state(CopySetup.waiting_for_destination_group)
 
     await callback.message.answer(
@@ -400,10 +465,7 @@ async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(
-    CopySetup.managing,
-    (F.data.startswith("cpy_add_donor_f_")) | (F.data.startswith("cpy_add_donor_c_")),
-)
+@router.callback_query((F.data.startswith("cpy_add_donor_f_")) | (F.data.startswith("cpy_add_donor_c_")))
 async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
     raw = callback.data
     if raw.startswith("cpy_add_donor_f_"):
@@ -414,12 +476,12 @@ async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
         scope_id = int(raw.removeprefix("cpy_add_donor_c_"))
     user_id = callback.from_user.id
     data = await state.get_data()
+    # Якщо FSM скинуто (напр. після «Головне меню») — відновлюємо scope з кнопки.
     if (
         data.get("copy_scope_type") != scope_type
         or int(data.get("copy_scope_id") or -1) != scope_id
     ):
-        await callback.answer("Оновіть екран з «Копіювання»", show_alert=True)
-        return
+        await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
     own = (
         _user_owns_folder(user_id, scope_id)
         if scope_type == SCOPE_FOLDER
@@ -441,7 +503,7 @@ async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
         "зʼявиться в списку донорів автоматично.\n\n"
         "<i>Донор не додається в SkyPost як ваш канал для постингу.</i>"
     )
-    prompt_kb = get_copy_donor_wait_keyboard()
+    prompt_kb = get_copy_donor_wait_keyboard(scope_type, scope_id)
     m = callback.message
     prompt_mid: int
     prompt_cid: int
@@ -464,18 +526,36 @@ async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(
         copy_donor_prompt_message_id=prompt_mid,
         copy_donor_prompt_chat_id=prompt_cid,
+        copy_scope_type=scope_type,
+        copy_scope_id=scope_id,
     )
     await callback.answer()
 
 
-@router.callback_query(CopySetup.waiting_for_donor_link, F.data == "cpy_cancel_donor")
+@router.callback_query(
+    (F.data == "cpy_cancel_donor") | F.data.startswith("cpy_cancel_donor_")
+)
 async def copy_cancel_donor_cb(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     data = await state.get_data()
     scope_type = data.get("copy_scope_type")
     scope_id = data.get("copy_scope_id")
+    raw = callback.data or ""
+    if raw.startswith("cpy_cancel_donor_"):
+        rest = raw.removeprefix("cpy_cancel_donor_")
+        try:
+            st, sid_s = rest.split("_", 1)
+            scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
+            scope_id = int(sid_s)
+        except ValueError:
+            pass
     if scope_type not in (SCOPE_FOLDER, SCOPE_CHANNEL) or scope_id is None:
-        await callback.answer("Оновіть екран з «Копіювання»", show_alert=True)
+        await state.clear()
+        try:
+            await callback.message.edit_text("Скасовано.", parse_mode="HTML")
+        except TelegramBadRequest:
+            pass
+        await callback.answer("Скасовано")
         return
     own = (
         _user_owns_folder(user_id, int(scope_id))
@@ -486,29 +566,30 @@ async def copy_cancel_donor_cb(callback: types.CallbackQuery, state: FSMContext)
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
 
+    back_callback = _manage_back_callback(data)
     await state.set_state(CopySetup.managing)
     await state.update_data(
         copy_donor_prompt_message_id=None,
         copy_donor_prompt_chat_id=None,
+        copy_manage_back=back_callback,
     )
     txt = format_manage_html(user_id, scope_type, int(scope_id))
+    kb = get_copy_manage_keyboard(
+        scope_type, int(scope_id), user_id=user_id, back_callback=back_callback
+    )
     try:
         await callback.message.edit_text(
             text=txt,
             parse_mode="HTML",
             disable_web_page_preview=True,
-            reply_markup=get_copy_manage_keyboard(
-                scope_type, int(scope_id), user_id=user_id
-            ),
+            reply_markup=kb,
         )
     except TelegramBadRequest:
         await callback.message.answer(
             text=txt,
             parse_mode="HTML",
             disable_web_page_preview=True,
-            reply_markup=get_copy_manage_keyboard(
-                scope_type, int(scope_id), user_id=user_id
-            ),
+            reply_markup=kb,
         )
     await callback.answer()
 
@@ -670,14 +751,20 @@ async def copy_donor_link_received(message: types.Message, state: FSMContext):
     data_ok = await state.get_data()
     donor_mid = data_ok.get("copy_donor_prompt_message_id")
     donor_cid = data_ok.get("copy_donor_prompt_chat_id")
-    await state.update_data(copy_scope_type=scope_type, copy_scope_id=int(scope_id))
-    await state.set_state(CopySetup.managing)
+    back_callback = _manage_back_callback(data_ok)
     await state.update_data(
+        copy_scope_type=scope_type,
+        copy_scope_id=int(scope_id),
+        copy_manage_back=back_callback,
         copy_donor_prompt_message_id=None,
         copy_donor_prompt_chat_id=None,
     )
+    await state.set_state(CopySetup.managing)
     txt_ok = format_manage_html(
         user_id, scope_type, int(scope_id), success_dest_html=intro
+    )
+    kb_ok = get_copy_manage_keyboard(
+        scope_type, int(scope_id), user_id=user_id, back_callback=back_callback
     )
     edited_ok = False
     if donor_mid is not None and donor_cid is not None:
@@ -688,9 +775,7 @@ async def copy_donor_link_received(message: types.Message, state: FSMContext):
                 text=txt_ok,
                 parse_mode="HTML",
                 disable_web_page_preview=True,
-                reply_markup=get_copy_manage_keyboard(
-                    scope_type, int(scope_id), user_id=user_id
-                ),
+                reply_markup=kb_ok,
             )
             edited_ok = True
         except TelegramBadRequest:
@@ -702,14 +787,12 @@ async def copy_donor_link_received(message: types.Message, state: FSMContext):
             scope_type=scope_type,
             scope_id=int(scope_id),
             user_id=user_id,
+            back_callback=back_callback,
         )
     await _try_delete_message(message)
 
 
-@router.callback_query(
-    CopySetup.managing,
-    (F.data.startswith("cpy_chg_dest_f_")) | (F.data.startswith("cpy_chg_dest_c_")),
-)
+@router.callback_query((F.data.startswith("cpy_chg_dest_f_")) | (F.data.startswith("cpy_chg_dest_c_")))
 async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
     raw = callback.data
     if raw.startswith("cpy_chg_dest_f_"):
@@ -719,13 +802,6 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
         scope_type = SCOPE_CHANNEL
         scope_id = int(raw.removeprefix("cpy_chg_dest_c_"))
     user_id = callback.from_user.id
-    data = await state.get_data()
-    if (
-        data.get("copy_scope_type") != scope_type
-        or int(data.get("copy_scope_id") or -1) != scope_id
-    ):
-        await callback.answer("Оновіть екран", show_alert=True)
-        return
     if not (
         _user_owns_folder(user_id, scope_id)
         if scope_type == SCOPE_FOLDER
@@ -734,6 +810,7 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
 
+    await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
     await state.set_state(CopySetup.waiting_for_destination_group)
     await callback.message.answer(
         text=(
@@ -747,8 +824,9 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(CopySetup.managing, F.data == "cpy_back_scopes")
+@router.callback_query(F.data == "cpy_back_scopes")
 async def copy_back_to_scopes(callback: types.CallbackQuery, state: FSMContext):
+    """Без фільтра FSM — кнопка жива навіть після виходу зі стейту managing."""
     user_id = callback.from_user.id
     folders = get_user_folders(user_id)
     channels = filter_out_copy_destination_channels(
@@ -756,23 +834,19 @@ async def copy_back_to_scopes(callback: types.CallbackQuery, state: FSMContext):
     )
     cf = list_destinations_scopes_for_user(user_id)
     await state.set_state(CopySetup.selecting_scope)
-    await callback.message.edit_text(
-        text=(
-            f"{E.list} <b>Копіювання</b>\n\n"
-            "Оберіть папку або канал/групу.\n<i>✅ — є група-отримувач.</i>"
-        ),
-        parse_mode="HTML",
-        reply_markup=get_copy_mirror_scope_keyboard(
-            folders, channels, configured_scopes=cf
-        ),
+    text = (
+        f"{E.list} <b>Копіювання</b>\n\n"
+        "Оберіть папку або канал/групу.\n<i>✅ — є група-отримувач.</i>"
     )
+    kb = get_copy_mirror_scope_keyboard(folders, channels, configured_scopes=cf)
+    try:
+        await callback.message.edit_text(text=text, parse_mode="HTML", reply_markup=kb)
+    except TelegramBadRequest:
+        await callback.message.answer(text=text, parse_mode="HTML", reply_markup=kb)
     await callback.answer()
 
 
-@router.callback_query(
-    CopySetup.selecting_scope,
-    F.data == "cpy_cancel",
-)
+@router.callback_query(F.data == "cpy_cancel")
 async def copy_mirror_cancel_inline(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     try:

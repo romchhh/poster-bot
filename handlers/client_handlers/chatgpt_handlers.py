@@ -457,14 +457,31 @@ async def chatgpt_user_message(message: types.Message, state: FSMContext):
     await _reply_assistant(message, state, int(sid), answer or "", meta)
 
 
-@router.callback_query(F.data.startswith("cgpt_regen_"), StateFilter(ChatGPTStates.chatting))
+@router.callback_query(F.data.startswith("cgpt_regen_"))
 async def chatgpt_regen(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     last_user = data.get("chatgpt_last_user")
     sid = data.get("chatgpt_session_id")
+    try:
+        sid_from_cb = int(callback.data.removeprefix("cgpt_regen_"))
+    except ValueError:
+        sid_from_cb = None
+    if sid_from_cb:
+        sid = sid_from_cb
+    if not last_user and sid:
+        for m in reversed(list_messages(int(sid), limit=12)):
+            if m.get("role") == "user" and (m.get("content") or "").strip():
+                last_user = m["content"]
+                break
     if not last_user or not sid:
         await callback.answer("Немає попереднього запиту", show_alert=True)
         return
+    session = get_session(int(sid), callback.from_user.id)
+    if not session or session.get("archived"):
+        await callback.answer("Сесію завершено. Відкрийте новий чат.", show_alert=True)
+        return
+    await state.set_state(ChatGPTStates.chatting)
+    await state.update_data(chatgpt_session_id=int(sid), chatgpt_last_user=last_user)
     await callback.answer("Генерую…")
     status = await callback.message.answer(f"{E.spark} Ще раз…")
     answer, err, meta = await send_chat_turn(callback.from_user.id, int(sid), str(last_user))

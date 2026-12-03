@@ -625,16 +625,14 @@ async def settings_folder_tok_receive(message: types.Message, state: FSMContext)
     )
 
 
-@router.callback_query(
-    F.data.in_(
+@router.callback_query(F.data.in_(
         [
             "header_channels",
             "header_groups",
             "no_channels",
             "empty_header",
             "empty_button",
-        ]
-    )
+        ])
 )
 async def ignore_header_clicks(callback: types.CallbackQuery):
     await callback.answer()
@@ -1215,11 +1213,9 @@ def _editor_add_block(user_id: int, channel_id: int) -> str | None:
     return denial(user_id, "editors")
 
 
-@router.callback_query(
-    F.data.startswith("channel_add_editor_"),
+@router.callback_query(F.data.startswith("channel_add_editor_"),
     ~F.data.startswith("channel_add_editor_cancel_"),
-    ~F.data.startswith("channel_add_editor_yes_"),
-)
+    ~F.data.startswith("channel_add_editor_yes_"))
 async def channel_add_editor_start(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(callback.data.removeprefix("channel_add_editor_"))
     user_id = callback.from_user.id
@@ -1337,7 +1333,7 @@ async def channel_add_editor_receive(message: types.Message, state: FSMContext):
             [
                 InlineKeyboardButton(
                     text="Так, додати редактора",
-                    callback_data=f"channel_add_editor_yes_{channel_id}",
+                    callback_data=f"channel_add_editor_yes_{channel_id}_{target_id}",
                 icon_custom_emoji_id=Icon.ok,
             )
             ],
@@ -1369,27 +1365,32 @@ async def channel_add_editor_receive(message: types.Message, state: FSMContext):
     )
 
 
-@router.callback_query(
-    F.data.startswith("channel_add_editor_yes_"),
-    StateFilter(ChannelEditorsSettings.waiting_for_editor_add_confirm),
-)
+@router.callback_query(F.data.startswith("channel_add_editor_yes_"))
 async def channel_add_editor_confirmed(
     callback: types.CallbackQuery, state: FSMContext
 ):
-    channel_id = int(callback.data.removeprefix("channel_add_editor_yes_"))
-    data = await state.get_data()
-    if data.get("editor_add_channel_id") != channel_id:
-        await callback.answer("❌ Сесія не збігається", show_alert=True)
+    rest = callback.data.removeprefix("channel_add_editor_yes_")
+    parts = rest.split("_")
+    try:
+        channel_id = int(parts[0])
+        target_from_cb = int(parts[1]) if len(parts) > 1 else None
+    except ValueError:
+        await callback.answer("❌ Помилка даних", show_alert=True)
         return
-    target_id = data.get("editor_pending_target_id")
-    prompt_chat_id = data.get("editor_prompt_chat_id")
+    data = await state.get_data()
+    target_id = data.get("editor_pending_target_id") or target_from_cb
+    prompt_chat_id = data.get("editor_prompt_chat_id") or callback.message.chat.id
     prompt_message_id = data.get("editor_prompt_message_id")
     reply_mid = data.get("editor_user_reply_message_id")
     reply_cid = data.get("editor_user_reply_chat_id")
     actor_id = callback.from_user.id
-    if target_id is None or prompt_chat_id is None or prompt_message_id is None:
+    if target_id is None:
         await state.clear()
-        await callback.answer("❌ Дані втрачено", show_alert=True)
+        await callback.answer("❌ Дані втрачено. Додайте редактора знову.", show_alert=True)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
         return
     if not get_channel_by_id(channel_id, user_id=actor_id):
         await state.clear()
@@ -1437,12 +1438,14 @@ async def channel_add_editor_confirmed(
     if reply_cid is not None and reply_mid is not None:
         del_tuple = (reply_cid, reply_mid)
     confirm_del = (callback.message.chat.id, callback.message.message_id)
+    if prompt_message_id is None:
+        prompt_message_id = callback.message.message_id
     await _finalize_channel_editor_added(
         channel_id,
-        target_id,
+        int(target_id),
         actor_id,
-        prompt_chat_id,
-        prompt_message_id,
+        int(prompt_chat_id),
+        int(prompt_message_id),
         fallback_answer_chat_id=callback.message.chat.id,
         delete_user_message=del_tuple,
         delete_confirm_message=confirm_del,

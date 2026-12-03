@@ -56,6 +56,9 @@ from states.client_states import PostCreation, PostEditing
 
 router = Router()
 
+# ID повідомлень чернеткового превʼю в особистому чаті (для видалення перед новим превʼю)
+_POST_EDITING_PREVIEW_IDS_KEY = "post_editing_preview_message_ids"
+
 # Тексти reply-клавіатури й команди: під час створення поста переходимо в інший сценарій
 _POST_CREATION_EXIT_TEXTS = frozenset(
     {
@@ -86,8 +89,58 @@ _POST_CREATION_EXIT_TEXTS = frozenset(
 )
 
 
+async def _strip_post_preview_keyboards(chat_id: int, message_ids: list | None) -> None:
+    for mid in message_ids or []:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=chat_id, message_id=int(mid), reply_markup=None
+            )
+        except Exception:
+            pass
+
+
+async def _require_post_draft(
+    callback: types.CallbackQuery, state: FSMContext
+) -> dict | None:
+    """Якщо FSM створення поста вже скинуто — показати алерт і зняти клавіатуру."""
+    data = await state.get_data()
+    if data.get("post_data") is None:
+        await callback.answer(
+            "Сесію створення поста завершено. Почніть знову.",
+            show_alert=True,
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return None
+    return data
+
+
+async def _require_channel_pick(
+    callback: types.CallbackQuery, state: FSMContext
+) -> dict | None:
+    data = await state.get_data()
+    st = await state.get_state()
+    if st != PostCreation.selecting_channels.state and "selected_channels" not in data:
+        await callback.answer(
+            "Сесію вибору каналів завершено. Почніть створення поста знову.",
+            show_alert=True,
+        )
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return None
+    return data
+
+
 @router.message(StateFilter(PostCreation), CommandStart())
 async def cancel_post_creation_on_start(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    await _strip_post_preview_keyboards(
+        message.chat.id, data.get(_POST_EDITING_PREVIEW_IDS_KEY)
+    )
     await state.clear()
     from handlers.client_handlers.client_handlers import start_command
 
@@ -98,6 +151,10 @@ async def cancel_post_creation_on_start(message: types.Message, state: FSMContex
 async def cancel_post_creation_on_main_nav(message: types.Message, state: FSMContext):
     """Якщо користувач натискає іншу кнопку меню під час створення поста."""
     txt = (message.text or "").strip()
+    data = await state.get_data()
+    await _strip_post_preview_keyboards(
+        message.chat.id, data.get(_POST_EDITING_PREVIEW_IDS_KEY)
+    )
     await state.clear()
 
     if txt in {"Редагувати пост", "Редактировать пост", "Edit Post", "/edit_post"}:
@@ -158,10 +215,6 @@ async def cancel_post_creation_on_main_nav(message: types.Message, state: FSMCon
         return
 
     # Нові пункти меню без гілки — вже немає сценарію створення поста (стан скинуто).
-
-
-# ID повідомлень чернеткового превʼю в особистому чаті (для видалення перед новим превʼю)
-_POST_EDITING_PREVIEW_IDS_KEY = "post_editing_preview_message_ids"
 
 
 async def _replace_editing_post_preview(
@@ -431,10 +484,12 @@ async def create_post_start(message: types.Message, state: FSMContext):
         await state.set_state(PostCreation.selecting_channels)
 
 
-@router.callback_query(F.data == "post_view_all_channels", PostCreation.selecting_channels)
+@router.callback_query(F.data == "post_view_all_channels")
 async def post_view_all_channels_callback(
     callback: types.CallbackQuery, state: FSMContext
 ):
+    if await _require_channel_pick(callback, state) is None:
+        return
     data = await state.get_data()
     rows = data.get("all_channels") or []
     selected = data.get("selected_channels", [])
@@ -448,9 +503,7 @@ async def post_view_all_channels_callback(
     await callback.answer()
 
 
-@router.callback_query(
-    F.data.startswith("post_all_toggle_"), PostCreation.selecting_channels
-)
+@router.callback_query(F.data.startswith("post_all_toggle_"))
 async def post_all_toggle_channel_callback(
     callback: types.CallbackQuery, state: FSMContext
 ):
@@ -475,7 +528,7 @@ async def post_all_toggle_channel_callback(
     await callback.answer(f"✅ {tip}")
 
 
-@router.callback_query(F.data == "post_view_all_channels_back", PostCreation.selecting_channels)
+@router.callback_query(F.data == "post_view_all_channels_back")
 async def post_view_all_channels_back_callback(
     callback: types.CallbackQuery, state: FSMContext
 ):
@@ -585,9 +638,11 @@ async def post_selection_import_forwarded_channel(
         )
 
 
-@router.callback_query(F.data == "select_all_channels", PostCreation.selecting_channels)
+@router.callback_query(F.data == "select_all_channels")
 async def select_all_channels_callback(callback: types.CallbackQuery, state: FSMContext):
     """Обирає всі канали"""
+    if await _require_channel_pick(callback, state) is None:
+        return
     data = await state.get_data()
     all_channels = data.get('all_channels', [])
     
@@ -610,8 +665,10 @@ async def select_all_channels_callback(callback: types.CallbackQuery, state: FSM
     )
 
 
-@router.callback_query(F.data == "select_all_folders", PostCreation.selecting_channels)
+@router.callback_query(F.data == "select_all_folders")
 async def select_all_folders_callback(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_channel_pick(callback, state) is None:
+        return
     data = await state.get_data()
     selected = list(data.get("selected_channels") or [])
     added = 0
@@ -640,9 +697,11 @@ async def select_all_folders_callback(callback: types.CallbackQuery, state: FSMC
     await callback.answer(f"✅ Папки додано, разом {len(selected)}")
 
 
-@router.callback_query(F.data.startswith("select_post_folder_"), PostCreation.selecting_channels)
+@router.callback_query(F.data.startswith("select_post_folder_"))
 async def select_folder_callback(callback: types.CallbackQuery, state: FSMContext):
     """Показує канали з обраної папки"""
+    if await _require_channel_pick(callback, state) is None:
+        return
     folder_id = int(callback.data.split("_")[3])  # Змінено з [2] на [3] бо prefix довший
     
     data = await state.get_data()
@@ -676,9 +735,11 @@ async def select_folder_callback(callback: types.CallbackQuery, state: FSMContex
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("select_whole_folder_"), PostCreation.selecting_channels)
+@router.callback_query(F.data.startswith("select_whole_folder_"))
 async def select_whole_folder_callback(callback: types.CallbackQuery, state: FSMContext):
     """Обирає всю папку"""
+    if await _require_channel_pick(callback, state) is None:
+        return
     folder_id = int(callback.data.split("_")[3])
     
     data = await state.get_data()
@@ -716,9 +777,11 @@ async def select_whole_folder_callback(callback: types.CallbackQuery, state: FSM
     )
 
 
-@router.callback_query(F.data == "back_to_folders_menu", PostCreation.selecting_channels)
+@router.callback_query(F.data == "back_to_folders_menu")
 async def back_to_folders_menu_callback(callback: types.CallbackQuery, state: FSMContext):
     """Повертає до головного меню папок"""
+    if await _require_channel_pick(callback, state) is None:
+        return
     data = await state.get_data()
     user_folders = data.get('user_folders', [])
     channels_no_folder = data.get('channels_no_folder', [])
@@ -737,9 +800,11 @@ async def back_to_folders_menu_callback(callback: types.CallbackQuery, state: FS
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("toggle_channel_"), PostCreation.selecting_channels)
+@router.callback_query(F.data.startswith("toggle_channel_"))
 async def toggle_channel_selection(callback: types.CallbackQuery, state: FSMContext):
     """Перемикає вибір окремого каналу"""
+    if await _require_channel_pick(callback, state) is None:
+        return
     channel_id = int(callback.data.removeprefix("toggle_channel_"))
     
     data = await state.get_data()
@@ -845,9 +910,11 @@ def _selected_channels_prompt_html(selected: list, all_channels: list) -> str:
     )
 
 
-@router.callback_query(F.data == "confirm_channel_selection", PostCreation.selecting_channels)
+@router.callback_query(F.data == "confirm_channel_selection")
 async def confirm_channels_selection(callback: types.CallbackQuery, state: FSMContext):
     """Підтверджує вибір каналів"""
+    if await _require_channel_pick(callback, state) is None:
+        return
     data = await state.get_data()
     selected = data.get("selected_channels", [])
     all_channels = data.get("all_channels", [])
@@ -952,8 +1019,10 @@ async def post_reply_cancel(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(F.data == "edit_text", PostCreation.editing_post)
+@router.callback_query(F.data == "edit_text")
 async def edit_text_callback(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     await callback.message.edit_text(
         text=f"{E.sign} <b>Редагування тексту</b>\n\nНадішліть новий текст поста:",
         parse_mode="HTML",
@@ -1065,8 +1134,10 @@ async def _attach_generated_photo(
     )
 
 
-@router.callback_query(F.data == "post_generate_image", PostCreation.editing_post)
+@router.callback_query(F.data == "post_generate_image")
 async def post_generate_image(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get("post_data") or {}
     source = _plain_post_text(str(post_data.get("text") or ""))
@@ -1237,8 +1308,10 @@ async def _run_post_ai(
     )
 
 
-@router.callback_query(F.data == "post_ai_menu", PostCreation.editing_post)
+@router.callback_query(F.data == "post_ai_menu")
 async def post_ai_menu(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     await callback.message.edit_text(
         text=post_msg.AI_MENU,
         parse_mode="HTML",
@@ -1247,13 +1320,12 @@ async def post_ai_menu(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(
-    F.data.startswith("post_ai_"),
+@router.callback_query(F.data.startswith("post_ai_"),
     ~F.data.startswith("post_ai_pick_"),
-    F.data != "post_ai_menu",
-    PostCreation.editing_post,
-)
+    F.data != "post_ai_menu")
 async def post_ai_action(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     action = callback.data.removeprefix("post_ai_")
     if action not in _AI_ACTIONS:
         await callback.answer()
@@ -1295,8 +1367,10 @@ async def post_ai_source_invalid(message: types.Message, state: FSMContext):
     await message.answer(ask, parse_mode="HTML", reply_markup=get_step_cancel_keyboard())
 
 
-@router.callback_query(F.data.startswith("post_ai_pick_"), PostCreation.editing_post)
+@router.callback_query(F.data.startswith("post_ai_pick_"))
 async def post_ai_pick(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     import html
 
     try:
@@ -1330,9 +1404,11 @@ async def post_ai_pick(callback: types.CallbackQuery, state: FSMContext):
     )
 
 
-@router.callback_query(F.data == "edit_url_buttons", PostCreation.editing_post)
+@router.callback_query(F.data == "edit_url_buttons")
 async def edit_url_buttons_callback(callback: types.CallbackQuery, state: FSMContext):
     """Callback редагування URL кнопок"""
+    if await _require_post_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get('post_data', {})
     
@@ -1355,10 +1431,7 @@ async def edit_url_buttons_callback(callback: types.CallbackQuery, state: FSMCon
     await callback.answer()
 
 
-@router.callback_query(
-    F.data.startswith("post_url_style_"),
-    StateFilter(PostCreation.waiting_for_url_buttons, PostEditing.waiting_for_url_buttons),
-)
+@router.callback_query(F.data.startswith("post_url_style_"))
 async def post_url_style(callback: types.CallbackQuery, state: FSMContext):
     choice = callback.data.removeprefix("post_url_style_")
     style = None if choice == "off" else choice
@@ -1371,9 +1444,11 @@ async def post_url_style(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Колір застосується до кнопок без власного кольору")
 
 
-@router.callback_query(F.data == "edit_media", PostCreation.editing_post)
+@router.callback_query(F.data == "edit_media")
 async def edit_media_callback(callback: types.CallbackQuery, state: FSMContext):
     """Callback редагування медіа"""
+    if await _require_post_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get('post_data', {})
     
@@ -1533,8 +1608,10 @@ async def process_url_buttons(message: types.Message, state: FSMContext):
     await state.set_state(PostCreation.editing_post)
 
 
-@router.callback_query(F.data == "post_apply_channel_format", PostCreation.editing_post)
+@router.callback_query(F.data == "post_apply_channel_format")
 async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get("post_data", {}) or {}
     selected_channels = data.get("selected_channels", [])
@@ -1697,8 +1774,10 @@ _EDITOR_TOGGLES = {
 }
 
 
-@router.callback_query(F.data == "toggle_post_spoiler", PostCreation.editing_post)
+@router.callback_query(F.data == "toggle_post_spoiler")
 async def toggle_post_spoiler(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get("post_data") or _empty_post_data()
     settings = post_data.get("settings") or default_post_settings()
@@ -1730,8 +1809,10 @@ async def toggle_post_spoiler(callback: types.CallbackQuery, state: FSMContext):
     )
 
 
-@router.callback_query(F.data.startswith("toggle_"), PostCreation.editing_post)
+@router.callback_query(F.data.startswith("toggle_"))
 async def toggle_setting(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     key = callback.data.removeprefix("toggle_")
     data = await state.get_data()
     post_data = data.get("post_data", {})
@@ -1772,8 +1853,10 @@ async def toggle_setting(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer("Оновлено")
 
 
-@router.callback_query(F.data == "post_replace_links", PostCreation.editing_post)
+@router.callback_query(F.data == "post_replace_links")
 async def post_replace_links(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     await state.set_state(PostCreation.waiting_for_link_replace)
     await callback.message.answer(
         "Надішліть заміну у форматі:\n<code>старе_посилання - нове_посилання</code>",
@@ -1820,11 +1903,10 @@ async def apply_link_replace(message: types.Message, state: FSMContext):
     )
 
 
-@router.callback_query(
-    F.data.in_({"pub_toggle_ad", "pub_toggle_repeat", "pub_mode_copy", "pub_mode_forward"}),
-    PostCreation.editing_post,
-)
+@router.callback_query(F.data.in_({"pub_toggle_ad", "pub_toggle_repeat", "pub_mode_copy", "pub_mode_forward"}))
 async def publishing_option_callback(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
     data = await state.get_data()
     post_data = data.get("post_data") or _empty_post_data()
     settings = post_data.get("settings") or default_post_settings()
@@ -1846,7 +1928,7 @@ async def publishing_option_callback(callback: types.CallbackQuery, state: FSMCo
     await callback.answer("Оновлено")
 
 
-@router.callback_query(F.data == "pub_reply", PostCreation.editing_post)
+@router.callback_query(F.data == "pub_reply")
 async def publishing_reply_callback(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     selected = data.get("selected_channels") or data.get("channel_ids") or []
@@ -1877,7 +1959,7 @@ async def publishing_reply_callback(callback: types.CallbackQuery, state: FSMCon
     await callback.answer()
 
 
-@router.callback_query(F.data == "pub_reply_link", PostCreation.editing_post)
+@router.callback_query(F.data == "pub_reply_link")
 async def publishing_reply_link_callback(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(PostCreation.waiting_for_reply)
     await callback.message.answer(
@@ -1888,7 +1970,7 @@ async def publishing_reply_link_callback(callback: types.CallbackQuery, state: F
     await callback.answer()
 
 
-@router.callback_query(F.data == "pub_reply_clear", PostCreation.editing_post)
+@router.callback_query(F.data == "pub_reply_clear")
 async def publishing_reply_clear(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     post_data = data.get("post_data") or _empty_post_data()
@@ -1905,7 +1987,7 @@ async def publishing_reply_clear(callback: types.CallbackQuery, state: FSMContex
     await callback.answer("Reply скинуто")
 
 
-@router.callback_query(F.data.startswith("pub_reply_pick_"), PostCreation.editing_post)
+@router.callback_query(F.data.startswith("pub_reply_pick_"))
 async def publishing_reply_pick(callback: types.CallbackQuery, state: FSMContext):
     try:
         post_id = int(callback.data.removeprefix("pub_reply_pick_"))
@@ -1979,7 +2061,7 @@ async def publishing_reply_received(message: types.Message, state: FSMContext):
     )
 
 
-@router.callback_query(F.data == "post_next", PostCreation.editing_post)
+@router.callback_query(F.data == "post_next")
 async def post_next_callback(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     post_data = data.get('post_data', {})
@@ -2101,7 +2183,7 @@ async def process_auto_delete(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer(message, show_alert=True)
 
 
-@router.callback_query(F.data == "post_publish_now", PostCreation.editing_post)
+@router.callback_query(F.data == "post_publish_now")
 async def post_publish_now_callback(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     post_data = data.get("post_data", {})
