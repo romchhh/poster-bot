@@ -85,6 +85,7 @@ class ChatGPT:
     save_prompt = "💾 Зберегти як промпт"
     regenerate = "🔄 Ще раз"
     apply_pending = "📥 Вставити в апрув"
+    stop = "⏹ Зупинити"
 
 
 class Support:

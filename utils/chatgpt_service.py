@@ -6,7 +6,8 @@ import asyncio
 import html
 import logging
 import re
-from typing import Any
+import time
+from typing import Any, Awaitable, Callable
 
 from config import (
     DEFAULT_OPENAI_MODEL,
@@ -40,6 +41,23 @@ from utils.chatgpt_tools import (
 from utils.copy_utils.ai import get_async_openai
 
 logger = logging.getLogger(__name__)
+
+StatusCallback = Callable[[str], Awaitable[None]]
+PartialCallback = Callable[[str], Awaitable[None]]
+
+TOOL_STATUS_UA: dict[str, str] = {
+    "get_account_info": "Дивлюсь тариф і баланс…",
+    "list_my_channels": "Збираю ваші канали…",
+    "list_my_folders": "Дивлюсь папки…",
+    "get_channel_status": "Перевіряю канал…",
+    "list_scheduled_posts": "Дивлюсь розклад…",
+    "schedule_text_post": "Планую пост…",
+    "cancel_scheduled_post": "Скасовую запланований пост…",
+    "save_prompt": "Зберігаю промпт…",
+    "create_folder": "Створюю папку…",
+    "set_alerts_status": "Оновлюю статус тривог…",
+    "get_app_help": "Шукаю в довідці SkyPost…",
+}
 
 _TELEGRAM_HTML_TAG = re.compile(
     r"</?(?:b|i|u|s|a|code|pre|blockquote|tg-emoji|tg-spoiler)\b",
@@ -169,6 +187,42 @@ def clean_model_text(raw: str) -> str:
     return text
 
 
+def _completion_kwargs(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    stream: bool = False,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "model": DEFAULT_OPENAI_MODEL,
+        "messages": messages,
+        "max_tokens": OPENAI_MAX_COMPLETION_TOKENS,
+        "temperature": OPENAI_TEMPERATURE,
+        "top_p": OPENAI_TOP_P,
+        "frequency_penalty": OPENAI_FREQUENCY_PENALTY,
+        "presence_penalty": OPENAI_PRESENCE_PENALTY,
+        "seed": OPENAI_SEED,
+        "timeout": OPENAI_TIMEOUT,
+        "stream": stream,
+    }
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = "auto"
+    return kwargs
+
+
+def _cancelled(cancel_event: asyncio.Event | None) -> bool:
+    return bool(cancel_event is not None and cancel_event.is_set())
+
+
+class _StreamCancelled(Exception):
+    """User stopped generation mid-stream."""
+
+    def __init__(self, partial: str = "") -> None:
+        super().__init__("cancelled")
+        self.partial = partial or ""
+
+
 async def _chat_completion_message(
     messages: list[dict[str, Any]],
     *,
@@ -178,21 +232,9 @@ async def _chat_completion_message(
     last_exc: Exception | None = None
     for attempt in range(OPENAI_RETRIES):
         try:
-            kwargs: dict[str, Any] = {
-                "model": DEFAULT_OPENAI_MODEL,
-                "messages": messages,
-                "max_tokens": OPENAI_MAX_COMPLETION_TOKENS,
-                "temperature": OPENAI_TEMPERATURE,
-                "top_p": OPENAI_TOP_P,
-                "frequency_penalty": OPENAI_FREQUENCY_PENALTY,
-                "presence_penalty": OPENAI_PRESENCE_PENALTY,
-                "seed": OPENAI_SEED,
-                "timeout": OPENAI_TIMEOUT,
-            }
-            if tools:
-                kwargs["tools"] = tools
-                kwargs["tool_choice"] = "auto"
-            resp = await client.chat.completions.create(**kwargs)
+            resp = await client.chat.completions.create(
+                **_completion_kwargs(messages, tools=tools, stream=False)
+            )
             return resp.choices[0].message
         except Exception as exc:
             last_exc = exc
@@ -230,32 +272,162 @@ def _assistant_message_dict(msg: Any) -> dict[str, Any]:
     return data
 
 
+class _ToolCallAcc:
+    __slots__ = ("id", "name", "arguments")
+
+    def __init__(self) -> None:
+        self.id: str = ""
+        self.name: str = ""
+        self.arguments: str = ""
+
+
+async def _chat_completion_stream(
+    messages: list[dict[str, Any]],
+    *,
+    tools: list[dict[str, Any]] | None = None,
+    on_partial: PartialCallback | None = None,
+    cancel_event: asyncio.Event | None = None,
+) -> dict[str, Any]:
+    """Stream one completion. Returns assistant message dict (content and/or tool_calls)."""
+    client = get_async_openai()
+    last_exc: Exception | None = None
+    for attempt in range(OPENAI_RETRIES):
+        content_parts: list[str] = []
+        tool_acc: dict[int, _ToolCallAcc] = {}
+        last_emit = 0.0
+        saw_tools = False
+        try:
+            stream = await client.chat.completions.create(
+                **_completion_kwargs(messages, tools=tools, stream=True)
+            )
+            async for chunk in stream:
+                if _cancelled(cancel_event):
+                    raise _StreamCancelled("".join(content_parts))
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta and delta.tool_calls:
+                    saw_tools = True
+                    for tc in delta.tool_calls:
+                        idx = int(tc.index or 0)
+                        slot = tool_acc.setdefault(idx, _ToolCallAcc())
+                        if tc.id:
+                            slot.id = tc.id
+                        if tc.function:
+                            if tc.function.name:
+                                slot.name = tc.function.name
+                            if tc.function.arguments:
+                                slot.arguments += tc.function.arguments
+                if delta and delta.content and not saw_tools:
+                    content_parts.append(delta.content)
+                    now = time.monotonic()
+                    if on_partial and (now - last_emit) >= 0.28:
+                        last_emit = now
+                        await on_partial("".join(content_parts))
+            text = "".join(content_parts)
+            if on_partial and text and not tool_acc:
+                await on_partial(text)
+            out: dict[str, Any] = {
+                "role": "assistant",
+                "content": text or None,
+            }
+            if tool_acc:
+                out["tool_calls"] = [
+                    {
+                        "id": tool_acc[i].id or f"call_{i}",
+                        "type": "function",
+                        "function": {
+                            "name": tool_acc[i].name,
+                            "arguments": tool_acc[i].arguments or "{}",
+                        },
+                    }
+                    for i in sorted(tool_acc)
+                ]
+            return out
+        except _StreamCancelled:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt < OPENAI_RETRIES - 1:
+                await asyncio.sleep(2 * (attempt + 1))
+            else:
+                logger.exception("chatgpt stream failed: %s", last_exc)
+                raise
+    raise RuntimeError("OpenAI недоступний")
+
+
 async def _chat_with_tools(
     *,
     user_id: int,
     messages: list[dict[str, Any]],
     enable_tools: bool = True,
+    on_status: StatusCallback | None = None,
+    on_partial: PartialCallback | None = None,
+    cancel_event: asyncio.Event | None = None,
 ) -> str:
     tools = OPENAI_TOOLS if enable_tools else None
     api_messages = list(messages)
-    for _ in range(MAX_TOOL_ROUNDS if enable_tools else 1):
-        msg = await _chat_completion_message(api_messages, tools=tools)
-        tool_calls = getattr(msg, "tool_calls", None) or []
+    rounds = MAX_TOOL_ROUNDS if enable_tools else 1
+    partial_buf = ""
+
+    async def _emit_status(text: str) -> None:
+        if on_status:
+            await on_status(text)
+
+    async def _track_partial(text: str) -> None:
+        nonlocal partial_buf
+        partial_buf = text
+        if on_partial:
+            await on_partial(text)
+
+    for round_i in range(rounds):
+        if _cancelled(cancel_event):
+            raise _StreamCancelled(partial_buf)
+        if round_i == 0:
+            await _emit_status("Пишу…")
+        try:
+            msg_dict = await _chat_completion_stream(
+                api_messages,
+                tools=tools,
+                on_partial=_track_partial,
+                cancel_event=cancel_event,
+            )
+        except _StreamCancelled as exc:
+            raise _StreamCancelled(exc.partial or partial_buf) from exc
+
+        tool_calls = msg_dict.get("tool_calls") or []
         if not tool_calls:
-            return clean_model_text(msg.content or "")
-        api_messages.append(_assistant_message_dict(msg))
+            return clean_model_text(msg_dict.get("content") or "")
+
+        # Tool round — reset "writing" UI to action labels
+        api_messages.append(msg_dict)
         for tc in tool_calls:
-            result = execute_tool(user_id, tc.function.name, tc.function.arguments)
+            if _cancelled(cancel_event):
+                raise _StreamCancelled(partial_buf)
+            fn = tc.get("function") or {}
+            name = fn.get("name") or ""
+            label = TOOL_STATUS_UA.get(name) or f"Виконую {name}…"
+            await _emit_status(label)
+            result = execute_tool(user_id, name, fn.get("arguments") or "{}")
             api_messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": tc.id,
+                    "tool_call_id": tc.get("id"),
                     "content": result,
                 }
             )
-    # Final pass without tools if the model kept calling them
-    msg = await _chat_completion_message(api_messages, tools=None)
-    return clean_model_text(msg.content or "")
+
+    await _emit_status("Пишу відповідь…")
+    try:
+        msg_dict = await _chat_completion_stream(
+            api_messages,
+            tools=None,
+            on_partial=_track_partial,
+            cancel_event=cancel_event,
+        )
+    except _StreamCancelled as exc:
+        raise _StreamCancelled(exc.partial or partial_buf) from exc
+    return clean_model_text(msg_dict.get("content") or "")
 
 
 def _build_messages(
@@ -321,8 +493,18 @@ async def send_chat_turn(
     user_id: int,
     session_id: int,
     user_text: str,
+    *,
+    on_status: StatusCallback | None = None,
+    on_partial: PartialCallback | None = None,
+    cancel_event: asyncio.Event | None = None,
 ) -> tuple[str | None, str | None, dict[str, Any]]:
-    """Returns (assistant_text, error, meta). Charges 0.1 token on success path start."""
+    """Returns (assistant_text, error, meta). Charges 0.1 token on success path start.
+
+    Optional callbacks power live Telegram streaming:
+    - on_status: tool / thinking labels
+    - on_partial: growing assistant text
+    - cancel_event: set to stop generation
+    """
     meta: dict[str, Any] = {}
     session = get_session(session_id, user_id)
     if not session or session.get("archived"):
@@ -345,7 +527,38 @@ async def send_chat_turn(
     api_messages = _build_messages(system_prompt=system, history=history, user_text=text)
 
     try:
-        answer = await _chat_with_tools(user_id=user_id, messages=api_messages, enable_tools=True)
+        answer = await _chat_with_tools(
+            user_id=user_id,
+            messages=api_messages,
+            enable_tools=True,
+            on_status=on_status,
+            on_partial=on_partial,
+            cancel_event=cancel_event,
+        )
+    except _StreamCancelled as exc:
+        partial = clean_model_text(exc.partial or "")
+        meta["cancelled"] = True
+        if partial:
+            add_message(session_id, "user", text)
+            add_message(
+                session_id,
+                "assistant",
+                partial,
+                meta={"model": DEFAULT_OPENAI_MODEL, "cancelled": True},
+            )
+            bal = snapshot(user_id)
+            meta.update(
+                {
+                    "model": DEFAULT_OPENAI_MODEL,
+                    "cost": 0.1,
+                    "tokens_left": bal.get("tokens"),
+                    "session_id": session_id,
+                    "partial": True,
+                }
+            )
+            return partial, None, meta
+        refund_tokens(user_id, "ai_text")
+        return None, "Зупинено.", meta
     except Exception as exc:
         refund_tokens(user_id, "ai_text")
         return None, f"Не вдалося отримати відповідь: {exc}"[:180], meta

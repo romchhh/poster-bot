@@ -232,6 +232,20 @@ def get_chat_reply_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
+def get_assistant_stop_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=ChatGPT.stop,
+                    callback_data="cgpt_stop",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        ]
+    )
+
+
 def get_assistant_actions_keyboard(
     session_id: int,
     *,

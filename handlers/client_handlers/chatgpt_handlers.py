@@ -27,7 +27,6 @@ from database_functions.chatgpt_db import (
     toggle_favorite_prompt,
 )
 from keyboards.client_keyboards.chatgpt_keyboards import (
-    get_assistant_actions_keyboard,
     get_chat_reply_keyboard,
     get_chatgpt_hub_keyboard,
     get_prompt_detail_keyboard,
@@ -39,12 +38,8 @@ from keyboards.client_keyboards.client_keyboards import get_start_keyboard
 from states.client_states import ChatGPTStates
 from texts import ChatGPT, Main, Settings
 from texts.messages import chatgpt as cgpt_msg
-from utils.chatgpt_service import (
-    SCENARIOS,
-    format_assistant_html,
-    send_chat_turn,
-    start_chat_session,
-)
+from utils.chatgpt_live_reply import request_cancel, run_live_chat_turn
+from utils.chatgpt_service import SCENARIOS, start_chat_session
 from utils.ui_emoji import E
 
 logger = logging.getLogger(__name__)
@@ -367,39 +362,24 @@ async def chatgpt_prompt_fav(callback: types.CallbackQuery):
     await callback.answer("В обраному" if val else "Прибрано з обраного")
 
 
-async def _reply_assistant(
-    message: types.Message,
-    state: FSMContext,
-    session_id: int,
-    answer: str,
-    meta: dict,
-) -> None:
-    await state.update_data(chatgpt_last_assistant=answer)
-    cost = meta.get("cost", 0.1)
-    left = meta.get("tokens_left")
-    footer = f"\n\n<i>−{cost:g} ток."
-    if left is not None:
-        footer += f" · баланс {float(left):g}"
-    footer += f" · {html.escape(str(meta.get('model') or ''))}</i>"
-    data = await state.get_data()
-    show_apply = bool(data.get("chatgpt_apply_pending_id"))
-    await message.answer(
-        format_assistant_html(answer) + footer,
-        parse_mode="HTML",
-        reply_markup=get_assistant_actions_keyboard(
-            session_id, show_apply_pending=show_apply
-        ),
-    )
+@router.callback_query(F.data == "cgpt_stop")
+async def chatgpt_stop(callback: types.CallbackQuery):
+    if request_cancel(callback.from_user.id):
+        await callback.answer("Зупиняю…")
+    else:
+        await callback.answer("Немає активної генерації")
 
 
 @router.message(ChatGPTStates.chatting, F.text.in_([Settings.to_main, "Головне меню", "У головне меню"]))
 async def chatgpt_chat_to_main(message: types.Message, state: FSMContext):
+    request_cancel(message.from_user.id)
     await state.clear()
     await message.answer("Головне меню:", reply_markup=get_start_keyboard(message.from_user.id))
 
 
 @router.message(ChatGPTStates.chatting, F.text == ChatGPT.end_chat)
 async def chatgpt_end_chat(message: types.Message, state: FSMContext):
+    request_cancel(message.from_user.id)
     data = await state.get_data()
     sid = data.get("chatgpt_session_id")
     if sid:
@@ -415,6 +395,7 @@ async def chatgpt_end_chat(message: types.Message, state: FSMContext):
 
 @router.message(ChatGPTStates.chatting, F.text == ChatGPT.hub)
 async def chatgpt_back_hub(message: types.Message, state: FSMContext):
+    request_cancel(message.from_user.id)
     await state.set_state(ChatGPTStates.hub)
     await message.answer(
         "Повернулись до AI-меню. Сесію можна продовжити пізніше.",
@@ -429,6 +410,7 @@ async def chatgpt_switch_scenario(message: types.Message, state: FSMContext):
     key = _SCENARIO_TITLES.get((message.text or "").strip())
     if not key:
         return
+    request_cancel(message.from_user.id)
     session, err = await start_chat_session(message.from_user.id, scenario_key=key)
     if err or not session:
         await message.answer(err or "Помилка")
@@ -444,17 +426,21 @@ async def chatgpt_user_message(message: types.Message, state: FSMContext):
         await message.answer("Сесію втрачено. Відкрийте AI-асистент знову.")
         await state.clear()
         return
-    status = await message.answer(f"{E.spark} Думаю…")
-    answer, err, meta = await send_chat_turn(message.from_user.id, int(sid), message.text or "")
-    try:
-        await status.delete()
-    except Exception:
-        pass
+    show_apply = bool(data.get("chatgpt_apply_pending_id"))
+    answer, err, _meta = await run_live_chat_turn(
+        anchor=message,
+        user_id=message.from_user.id,
+        session_id=int(sid),
+        user_text=message.text or "",
+        show_apply=show_apply,
+        reply_to=message,
+    )
     if err:
-        await message.answer(f"❌ {html.escape(err)}", parse_mode="HTML")
         return
-    await state.update_data(chatgpt_last_user=message.text)
-    await _reply_assistant(message, state, int(sid), answer or "", meta)
+    await state.update_data(
+        chatgpt_last_user=message.text,
+        chatgpt_last_assistant=answer,
+    )
 
 
 @router.callback_query(F.data.startswith("cgpt_regen_"))
@@ -482,17 +468,19 @@ async def chatgpt_regen(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.set_state(ChatGPTStates.chatting)
     await state.update_data(chatgpt_session_id=int(sid), chatgpt_last_user=last_user)
-    await callback.answer("Генерую…")
-    status = await callback.message.answer(f"{E.spark} Ще раз…")
-    answer, err, meta = await send_chat_turn(callback.from_user.id, int(sid), str(last_user))
-    try:
-        await status.delete()
-    except Exception:
-        pass
+    await callback.answer()
+    show_apply = bool(data.get("chatgpt_apply_pending_id"))
+    answer, err, _meta = await run_live_chat_turn(
+        anchor=callback.message,
+        user_id=callback.from_user.id,
+        session_id=int(sid),
+        user_text=str(last_user),
+        show_apply=show_apply,
+        reply_to=callback.message,
+    )
     if err:
-        await callback.message.answer(f"❌ {html.escape(err)}", parse_mode="HTML")
         return
-    await _reply_assistant(callback.message, state, int(sid), answer or "", meta)
+    await state.update_data(chatgpt_last_assistant=answer)
 
 
 @router.callback_query(F.data.startswith("cgpt_save_"))
