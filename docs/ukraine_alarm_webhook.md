@@ -63,10 +63,10 @@ Webhook тіло = [`AlertRegionModel`](https://api.ukrainealarm.com/swagger/ind
 
 Потік:
 
-1. `POST` webhook → debounce ~1.2s → **оновлення SQLite** (`ukraine_alarm_regions`) + mem-кеш.
+1. `POST` webhook → черга без cancel (coalesce ~1.2s) → **оновлення SQLite** (`ukraine_alarm_regions`) + mem-кеш.
 2. Розсилка **окремо по кожній громаді/району/області**: старт / відбій.
 3. Підписка в UI — **області**; матчимо `regionId` → область через `REGION_ID_TO_OBLAST`.
-4. `GET /api/v3/alerts` — лише startup / рідкісний fallback (ліміт ~1 req/хв); повний snapshot → БД.
+4. `GET /api/v3/alerts` — **лише startup / bootstrap** (ліміт ~1 req/хв). Ping/порожній POST **не** робить GET (раніше це давало хибні «Відбій»).
 5. Публічна сторінка/карта читає **тільки БД** (не бʼє API, немає 429).
 6. Пост збору — cron кожні 5 хв, якщо є активна тривога й текст збору.
 

@@ -19,7 +19,9 @@ _ALERTS_API = "https://api.ukrainealarm.com/api/v3"
 _runner: web.AppRunner | None = None
 _site: web.TCPSite | None = None
 _process_lock = asyncio.Lock()
-_debounce_task: asyncio.Task | None = None
+_pending_webhook_payloads: list[Any] = []
+_wake_event: asyncio.Event | None = None
+_worker_task: asyncio.Task | None = None
 
 
 def alerts_key() -> str | None:
@@ -149,37 +151,97 @@ async def unregister_ukraine_alarm_webhook(url: str | None = None) -> None:
         logger.exception("unregister ukraine alarm webhook")
 
 
-_pending_webhook_payloads: list[Any] = []
+def _is_meaningful_webhook_payload(payload: Any) -> bool:
+    """True якщо є regionId (старт або відбій). Ping / сміття — False."""
+    if isinstance(payload, list):
+        return any(
+            isinstance(item, dict)
+            and (item.get("regionId") is not None or item.get("region_id") is not None)
+            for item in payload
+        )
+    if isinstance(payload, dict):
+        return payload.get("regionId") is not None or payload.get("region_id") is not None
+    return False
 
 
-async def _debounced_process_alert_changes() -> None:
-    """Зливає burst webhook-подій → оновлює кеш AlertRegionModel → пости по громадах."""
-    await asyncio.sleep(1.2)
-    async with _process_lock:
-        from utils.alerts_service import apply_webhook_regions, process_alert_changes
+def _wake() -> asyncio.Event:
+    global _wake_event
+    if _wake_event is None:
+        _wake_event = asyncio.Event()
+    return _wake_event
 
-        payloads = list(_pending_webhook_payloads)
-        _pending_webhook_payloads.clear()
-        applied = 0
-        for payload in payloads:
-            events = apply_webhook_regions(payload)
-            applied += len(events)
-        if applied:
-            logger.info("ukraine-alarm webhook applied %s region event(s) from cache", applied)
-            # Без GET /alerts — працюємо з кешем, оновленим вебхуком
-            await process_alert_changes(use_network=False)
-        else:
-            # ping / порожнє тіло — повний sync (рідко)
-            await process_alert_changes(use_network=True)
+
+async def _webhook_worker_loop() -> None:
+    """
+    Черга без cancel: burst зливається паузою ~1.2s, payload ніколи не губиться.
+    На відміну від старого debounce.cancel() — не зриває apply посеред пакету.
+    """
+    from utils.alerts_service import apply_webhook_regions, process_alert_changes
+
+    ev = _wake()
+    while True:
+        await ev.wait()
+        ev.clear()
+        # Coalesce burst
+        await asyncio.sleep(1.2)
+        while ev.is_set():
+            ev.clear()
+            await asyncio.sleep(0.35)
+
+        async with _process_lock:
+            payloads = list(_pending_webhook_payloads)
+            _pending_webhook_payloads.clear()
+            meaningful = [p for p in payloads if _is_meaningful_webhook_payload(p)]
+            skipped = len(payloads) - len(meaningful)
+            if skipped:
+                logger.info(
+                    "ukraine-alarm webhook: ignored %s ping/empty payload(s)", skipped
+                )
+            if not meaningful:
+                # НЕ робимо GET /alerts — це масово генерувало хибні «Відбій»
+                continue
+
+            applied = 0
+            for payload in meaningful:
+                try:
+                    events = apply_webhook_regions(payload)
+                    applied += len(events)
+                except Exception:
+                    logger.exception("apply_webhook_regions failed")
+            if applied:
+                logger.info(
+                    "ukraine-alarm webhook applied %s region event(s) from cache",
+                    applied,
+                )
+                try:
+                    await process_alert_changes(use_network=False)
+                except Exception:
+                    logger.exception("process_alert_changes after webhook failed")
+            else:
+                logger.warning(
+                    "ukraine-alarm webhook: %s payload(s) had regionId but normalize yielded 0",
+                    len(meaningful),
+                )
+
+
+def _ensure_webhook_worker() -> None:
+    global _worker_task
+    if _worker_task is not None and not _worker_task.done():
+        return
+    _worker_task = asyncio.create_task(
+        _webhook_worker_loop(), name="ukraine-alarm-webhook-worker"
+    )
 
 
 def _schedule_process(payload: Any = None) -> None:
-    global _debounce_task
-    if payload is not None:
+    """Додає payload у чергу й будить воркер (без cancel попередньої обробки)."""
+    if payload is not None and _is_meaningful_webhook_payload(payload):
         _pending_webhook_payloads.append(payload)
-    if _debounce_task and not _debounce_task.done():
-        _debounce_task.cancel()
-    _debounce_task = asyncio.create_task(_debounced_process_alert_changes())
+    elif payload is not None:
+        logger.debug("ukraine-alarm webhook: skip non-region payload")
+        return
+    _ensure_webhook_worker()
+    _wake().set()
 
 
 async def handle_ukraine_alarm_webhook(request: web.Request) -> web.Response:
@@ -209,7 +271,7 @@ async def handle_ukraine_alarm_webhook(request: web.Request) -> web.Response:
     elif isinstance(payload, list):
         logger.info("ukraine-alarm webhook: list len=%s", len(payload))
     else:
-        logger.info("ukraine-alarm webhook: ping/empty")
+        logger.info("ukraine-alarm webhook: ping/empty (ignored for sync)")
 
     _schedule_process(payload)
     return web.json_response({"ok": True})
@@ -273,6 +335,7 @@ async def start_alerts_http_server() -> None:
     port = alerts_http_port()
     _site = web.TCPSite(_runner, host, port)
     await _site.start()
+    _ensure_webhook_worker()
     logger.info(
         "Alerts HTTP listening on %s:%s → public %s",
         host,
@@ -282,10 +345,14 @@ async def start_alerts_http_server() -> None:
 
 
 async def stop_alerts_http_server() -> None:
-    global _runner, _site, _debounce_task
-    if _debounce_task and not _debounce_task.done():
-        _debounce_task.cancel()
-        _debounce_task = None
+    global _runner, _site, _worker_task
+    if _worker_task and not _worker_task.done():
+        _worker_task.cancel()
+        try:
+            await _worker_task
+        except asyncio.CancelledError:
+            pass
+        _worker_task = None
     if _site is not None:
         await _site.stop()
         _site = None

@@ -156,7 +156,7 @@ async def load_alerts_snapshot() -> dict[str, Any]:
         view["db_updated_at"] = updated
         view["db_source"] = source
     try:
-        view["events"] = list_ukraine_alarm_events(40)
+        view["events"] = list_ukraine_alarm_events(60)
     except Exception:
         view["events"] = []
     return view
@@ -393,6 +393,12 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
         }.get(et, "ev-other")
         danger = ev.get("danger_level") or ev.get("prev_danger") or ""
         types = ", ".join(_type_label(t) for t in (ev.get("alert_types") or []))
+        src = str(ev.get("source") or "")
+        src_label = {
+            "webhook": "webhook",
+            "api": "api sync",
+            "seed": "seed",
+        }.get(src, src)
         event_items.append(
             f"<article class='event {cls}' data-id='{e(str(ev.get('id') or ''))}'>"
             f"<div class='event-when mono'>{e(str(ev.get('created_at') or '—'))}</div>"
@@ -403,6 +409,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
             f"{e(REGION_TYPE_UA.get(str(ev.get('region_type') or ''), ev.get('region_type') or ''))}"
             f"{(' · ' + e(types)) if types else ''}"
             f"{(' · ' + e(str(danger))) if danger else ''}"
+            f"{(' · ' + e(src_label)) if src_label else ''}"
             f"</div></div></article>"
         )
     events_html = (
@@ -954,6 +961,8 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
         const danger = ev.danger_level || ev.prev_danger || "";
         const types = (ev.alert_types || []).map(typeLabel).join(", ");
         const rtype = REGION_TYPE_UA[ev.region_type] || ev.region_type || "";
+        const srcMap = {{ webhook: "webhook", api: "api sync", seed: "seed" }};
+        const src = srcMap[ev.source] || ev.source || "";
         return (
           "<article class='event " + cls + "' data-id='" + esc(ev.id) + "'>" +
             "<div class='event-when mono'>" + esc(ev.created_at || "—") + "</div>" +
@@ -963,6 +972,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
               "<div class='muted tiny'>" + esc(rtype) +
                 (types ? " · " + esc(types) : "") +
                 (danger ? " · " + esc(danger) : "") +
+                (src ? " · " + esc(src) : "") +
               "</div>" +
             "</div>" +
           "</article>"

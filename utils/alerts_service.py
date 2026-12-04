@@ -638,7 +638,8 @@ def apply_webhook_regions(payload: Any) -> list[dict[str, Any]]:
                 delete_ukraine_alarm_region(rid)
             except Exception as e:
                 logger.warning("delete ukraine_alarm_region %s: %s", rid, e)
-            _region_meta.pop(rid, None)
+            # НЕ чистимо _region_meta тут — process_single_channel читає meta для тексту відбою.
+            # Приберемо після розсилки в process_alert_changes.
 
     after_snap = list(by_id.values())
     try:
@@ -1156,5 +1157,11 @@ async def process_alert_changes(*, use_network: bool = True) -> None:
             await process_single_channel(user_id, channel_id, channel, active_api)
         except Exception:
             logger.exception("channel alerts %s", channel_id)
+
+    # Після відбоїв — прибрати meta регіонів, яких уже немає в знімку
+    active_ids = set(active_api.keys())
+    for rid in list(_region_meta.keys()):
+        if rid not in active_ids:
+            _region_meta.pop(rid, None)
 
     await process_collection_posts()
