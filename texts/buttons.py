@@ -246,6 +246,10 @@ class Copy:
     select_all_channels = Post.select_all_channels
     confirm_and_publish = "Підтвердити та опублікувати"
     schedule_on_date = "Запланувати на дату"
+    manage_delete_all = "🗑 Видалити з усіх каналів"
+    manage_edit_text = "✏️ Змінити текст"
+    manage_edit_media = "🖼 Змінити медіа"
+    manage_hide = "Сховати меню"
     back_to_folders = "Назад до списку папок"
     back_to_folders_short = "Назад до папок"
     sound_on = "Звук: увімкнений"

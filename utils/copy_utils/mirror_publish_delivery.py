@@ -121,26 +121,57 @@ def _log_copy_mirror_published(
     *,
     post_text_fallback: str = "",
     media_type_fallback: str | None = None,
-) -> None:
+    message_ids: list[int] | None = None,
+    mirror_pending_id: int | None = None,
+) -> dict | None:
+    """Записати пост у журнал і повернути destination для меню керування."""
     from database_functions.posts_db import add_published_post
 
     post_text = _message_log_caption_html(primary) or post_text_fallback or ""
     mt = _message_media_type(primary) or media_type_fallback
+    mid = int(primary.message_id)
+    mids: list[int] = []
+    for x in message_ids or [mid]:
+        try:
+            ix = int(x)
+        except (TypeError, ValueError):
+            continue
+        if ix not in mids:
+            mids.append(ix)
+    if mid not in mids:
+        mids.insert(0, mid)
+    settings: dict = {"message_ids": mids}
+    if mirror_pending_id is not None:
+        settings["mirror_pending_id"] = int(mirror_pending_id)
     try:
-        add_published_post(
+        post_id = add_published_post(
             user_id=owner_user_id,
             channel_id=int(channel_id),
-            message_id=int(primary.message_id),
+            message_id=mid,
             post_text=post_text,
             media_type=mt,
             url_buttons="",
-            settings={},
+            settings=settings,
             published_source="bot",
         )
     except Exception:
         logger.exception(
             "copy mirror add_published_post ch=%s mid=%s", channel_id, primary.message_id
         )
+        return {
+            "channel_id": int(channel_id),
+            "message_id": mid,
+            "message_ids": mids,
+            "post_id": None,
+            "media_type": mt,
+        }
+    return {
+        "channel_id": int(channel_id),
+        "message_id": mid,
+        "message_ids": mids,
+        "post_id": int(post_id) if post_id else None,
+        "media_type": mt,
+    }
 
 
 def _pick_primary_mirror_message(sent: list[Message]) -> Message | None:
@@ -302,7 +333,7 @@ async def publish_mirror_messages_to_targets(
     reply_markup_override=None,
     reply_to_message_id: int | None = None,
     extras: dict | None = None,
-) -> list[int]:
+) -> tuple[list[int], list[dict]]:
     """
     Для кожного цільового каналу: підпис через емодзі/автопідпис, для одиночного фото —
     спроба вотермарки. Альбом лише підпис першого фрейму (водяний знак не покадрово).
@@ -311,15 +342,44 @@ async def publish_mirror_messages_to_targets(
     replaced_text_html — текст після «Покращити через AI» / ChatGPT.
     reply_markup_override — кнопки з апруву (пріоритет над markup донора).
 
-    Повертає channel_id де не вдалося надіслати.
+    Повертає (failed_channel_ids, published_destinations).
     """
     from database_functions.billing_db import denial
     from services.posts.delivery import strip_copy_blacklist_html
 
     if denial(int(owner_user_id), "posting"):
-        return list(target_channel_ids)
+        return list(target_channel_ids), []
 
     failed: list[int] = []
+    published: list[dict] = []
+    pending_pk = None
+    if extras and extras.get("_pending_pk") is not None:
+        try:
+            pending_pk = int(extras["_pending_pk"])
+        except (TypeError, ValueError):
+            pending_pk = None
+
+    def _record(
+        channel_id,
+        primary,
+        *,
+        post_text_fallback="",
+        media_type_fallback=None,
+        message_ids=None,
+    ):
+        dest = _log_copy_mirror_published(
+            owner_user_id,
+            int(channel_id),
+            primary,
+            post_text_fallback=post_text_fallback,
+            media_type_fallback=media_type_fallback,
+            message_ids=message_ids,
+            mirror_pending_id=pending_pk,
+        )
+        if dest:
+            published.append(dest)
+        return dest
+
     tl_msgs = sorted([m for m in msgs if m is not None], key=lambda z: getattr(z, "id", 0))
     markup_pub = reply_markup_override or (
         donor_markup_only(tl_msgs[-1]) if tl_msgs else None
@@ -412,10 +472,7 @@ async def publish_mirror_messages_to_targets(
                     reply_markup=markup_pub,
                     **reply_kw,
                 )
-                _log_copy_mirror_published(
-                    owner_user_id,
-                    int(channel_id),
-                    msg_out,
+                _record(int(channel_id), msg_out,
                     post_text_fallback=body_fit,
                     media_type_fallback=None,
                 )
@@ -442,10 +499,7 @@ async def publish_mirror_messages_to_targets(
                     **reply_kw,
                     **spoiler_kw,
                 )
-                _log_copy_mirror_published(
-                    owner_user_id,
-                    int(channel_id),
-                    msg_out,
+                _record(int(channel_id), msg_out,
                     post_text_fallback=cap_photo,
                     media_type_fallback="photo",
                 )
@@ -475,10 +529,7 @@ async def publish_mirror_messages_to_targets(
                         **reply_kw,
                         **spoiler_photo,
                     )
-                    _log_copy_mirror_published(
-                        owner_user_id,
-                        int(channel_id),
-                        msg_out,
+                    _record(int(channel_id), msg_out,
                         post_text_fallback=cap_photo,
                         media_type_fallback="photo",
                     )
@@ -507,10 +558,7 @@ async def publish_mirror_messages_to_targets(
                         **reply_kw,
                         **spoiler_video,
                     )
-                    _log_copy_mirror_published(
-                        owner_user_id,
-                        int(channel_id),
-                        msg_out,
+                    _record(int(channel_id), msg_out,
                         post_text_fallback=cap_photo,
                         media_type_fallback="video",
                     )
@@ -528,10 +576,7 @@ async def publish_mirror_messages_to_targets(
                         reply_markup=markup_pub,
                         **reply_kw,
                     )
-                    _log_copy_mirror_published(
-                        owner_user_id,
-                        int(channel_id),
-                        msg_out,
+                    _record(int(channel_id), msg_out,
                         post_text_fallback=cap_photo,
                         media_type_fallback="document",
                     )
@@ -619,20 +664,22 @@ async def publish_mirror_messages_to_targets(
                     else:
                         imgs.append(ctor(media=inp, **media_kw))
                 grp = await bot.send_media_group(int(channel_id), media=imgs, **reply_kw)
-                if grp:
-                    _log_copy_mirror_published(
-                        owner_user_id,
-                        int(channel_id),
-                        grp[0],
-                        post_text_fallback=cap_first_log,
-                        media_type_fallback="video" if all_video else "photo",
-                    )
+                album_mids = [int(m.message_id) for m in (grp or [])]
                 if markup_pub:
-                    await bot.send_message(
+                    btn_msg = await bot.send_message(
                         int(channel_id),
                         "🔗 Кнопки:",
                         reply_markup=markup_pub,
                         **reply_kw,
+                    )
+                    album_mids.append(int(btn_msg.message_id))
+                if grp:
+                    _record(
+                        int(channel_id),
+                        grp[0],
+                        post_text_fallback=cap_first_log,
+                        media_type_fallback="video" if all_video else "photo",
+                        message_ids=album_mids,
                     )
                 continue
 
@@ -654,16 +701,16 @@ async def publish_mirror_messages_to_targets(
                 cap_log = (
                     fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
                 )
-                _log_copy_mirror_published(
-                    owner_user_id,
+                _record(
                     int(channel_id),
                     primary,
                     post_text_fallback=cap_log,
+                    message_ids=[int(m.message_id) for m in sent_list if m],
                 )
         except Exception:
             logger.exception("publish_mirror to channel %s", channel_id)
             failed.append(int(channel_id))
-    return failed
+    return failed, published
 
 
 async def publish_news_api_to_targets(
@@ -678,14 +725,43 @@ async def publish_news_api_to_targets(
     reply_markup=None,
     reply_to_message_id: int | None = None,
     extras: dict | None = None,
-) -> list[int]:
-    """Publish GEO news item via Bot API (no Telethon). Returns failed channel ids."""
+) -> tuple[list[int], list[dict]]:
+    """Publish GEO news item via Bot API (no Telethon). Returns (failed, published)."""
     from database_functions.billing_db import denial
 
     if denial(int(owner_user_id), "posting"):
-        return list(target_channel_ids)
+        return list(target_channel_ids), []
 
     failed: list[int] = []
+    published: list[dict] = []
+    pending_pk = None
+    if extras and extras.get("_pending_pk") is not None:
+        try:
+            pending_pk = int(extras["_pending_pk"])
+        except (TypeError, ValueError):
+            pending_pk = None
+
+    def _record(
+        channel_id,
+        primary,
+        *,
+        post_text_fallback="",
+        media_type_fallback=None,
+        message_ids=None,
+    ):
+        dest = _log_copy_mirror_published(
+            owner_user_id,
+            int(channel_id),
+            primary,
+            post_text_fallback=post_text_fallback,
+            media_type_fallback=media_type_fallback,
+            message_ids=message_ids,
+            mirror_pending_id=pending_pk,
+        )
+        if dest:
+            published.append(dest)
+        return dest
+
     base_html = (news_text_html or "").strip()
     reply_kw = (
         {"reply_to_message_id": int(reply_to_message_id)}
@@ -717,10 +793,7 @@ async def publish_news_api_to_targets(
                     reply_markup=reply_markup,
                     **reply_kw,
                 )
-                _log_copy_mirror_published(
-                    owner_user_id,
-                    int(channel_id),
-                    msg_out,
+                _record(int(channel_id), msg_out,
                     post_text_fallback=body_fit,
                     media_type_fallback=None,
                 )
@@ -775,26 +848,20 @@ async def publish_news_api_to_targets(
                     reply_markup=reply_markup,
                     **reply_kw,
                 )
-                _log_copy_mirror_published(
-                    owner_user_id,
-                    int(channel_id),
-                    msg_out,
+                _record(int(channel_id), msg_out,
                     post_text_fallback=body_fit,
                     media_type_fallback=None,
                 )
                 continue
 
-            _log_copy_mirror_published(
-                owner_user_id,
-                int(channel_id),
-                msg_out,
+            _record(int(channel_id), msg_out,
                 post_text_fallback=cap_photo,
                 media_type_fallback="photo",
             )
         except Exception:
             logger.exception("publish_news_api to channel %s", channel_id)
             failed.append(int(channel_id))
-    return failed
+    return failed, published
 
 
 async def resolve_news_photo_bytes(

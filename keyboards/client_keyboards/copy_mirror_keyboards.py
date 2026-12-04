@@ -609,3 +609,79 @@ def mirror_cross_folder_keyboard(
     keyboard.append([InlineKeyboardButton(text=Btn.cancel, callback_data=f"cpxcan_{pk}", icon_custom_emoji_id=Icon.cancel)])
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
+
+
+def get_mirror_published_manage_keyboard(
+    pending_id: int,
+    destinations: list | None = None,
+) -> InlineKeyboardMarkup:
+    """Меню керування щойно опублікованою копією (у чаті апруву)."""
+    pk = int(pending_id)
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=Copy.manage_delete_all,
+                callback_data=f"cpypdel_{pk}",
+                icon_custom_emoji_id=Icon.trash,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.manage_edit_text,
+                callback_data=f"cpyptxt_{pk}",
+                icon_custom_emoji_id=Icon.sign,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.manage_edit_media,
+                callback_data=f"cpypmed_{pk}",
+                icon_custom_emoji_id=Icon.photo,
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.manage_hide,
+                callback_data=f"cpyphide_{pk}",
+                icon_custom_emoji_id=Icon.cancel,
+            )
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_mirror_published_delete_confirm_keyboard(pending_id: int) -> InlineKeyboardMarkup:
+    pk = int(pending_id)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Copy.manage_delete_all,
+                    callback_data=f"cpypdok_{pk}",
+                    icon_custom_emoji_id=Icon.trash,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Btn.back,
+                    callback_data=f"cpypback_{pk}",
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ]
+    )
+
+
+def get_mirror_published_cancel_keyboard(pending_id: int) -> InlineKeyboardMarkup:
+    pk = int(pending_id)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Btn.cancel,
+                    callback_data=f"cpypcan_{pk}",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        ]
+    )

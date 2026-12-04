@@ -496,6 +496,12 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
                 logger.exception("template lookup ch=%s", channel_id)
         return replaced_photo_file_id
 
+    publish_extras = dict(extras)
+    publish_extras["_pending_pk"] = int(pk)
+
+    failed: list[int] = []
+    published: list[dict] = []
+
     if extras_is_news_api(extras):
         photo_bytes, photo_fid = await resolve_news_photo_bytes(bot, extras)
         if replaced_photo_file_id:
@@ -503,13 +509,12 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         news_html = str(
             replaced_text_html or extras.get("news_text") or ""
         )
-        failed = []
         for cid in targets:
             per_photo = await _photo_for_channel(int(cid))
             reply_mid = resolve_reply_to_message_id(
                 None, target_chat_id=int(cid), extras=extras
             ) or reply_mid_global
-            one = await publish_news_api_to_targets(
+            one_failed, one_pub = await publish_news_api_to_targets(
                 bot,
                 owner_user_id=owner_uid,
                 target_channel_ids=[int(cid)],
@@ -519,27 +524,29 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
                 photo_bytes=None if per_photo else photo_bytes,
                 reply_markup=url_markup,
                 reply_to_message_id=reply_mid,
-                extras=extras,
+                extras=publish_extras,
             )
-            failed.extend(one)
+            failed.extend(one_failed)
+            published.extend(one_pub)
     else:
         msgs = await load_tl_messages(donor_chat_id, mids)
         if not msgs:
+            set_copy_mirror_pending_publish_status(pk, "pending")
             await callback.answer("Не вдалося прочитати джерело.", show_alert=True)
             return
 
         tl_client = await get_telethon_client()
         if not tl_client:
+            set_copy_mirror_pending_publish_status(pk, "pending")
             await callback.answer("Сервіс публікації недоступний (Telethon).", show_alert=True)
             return
 
-        failed = []
         for cid in targets:
             per_photo = await _photo_for_channel(int(cid))
             reply_mid = resolve_reply_to_message_id(
                 None, target_chat_id=int(cid), extras=extras
             ) or reply_mid_global
-            one = await publish_mirror_messages_to_targets(
+            one_failed, one_pub = await publish_mirror_messages_to_targets(
                 bot,
                 tl_client,
                 owner_user_id=owner_uid,
@@ -551,9 +558,10 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
                 replaced_text_html=replaced_text_html,
                 reply_markup_override=url_markup,
                 reply_to_message_id=reply_mid,
-                extras=extras,
+                extras=publish_extras,
             )
-            failed.extend(one)
+            failed.extend(one_failed)
+            published.extend(one_pub)
 
     if failed:
         set_copy_mirror_pending_publish_status(pk, "partial_failed")
@@ -561,18 +569,35 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         set_copy_mirror_pending_publish_status(pk, "published")
 
     merge_copy_mirror_pending_extras(
-        pk, {"extra_channel_ids": [], "cross_pick_keys": [], "strip_media": False}
+        pk,
+        {
+            "extra_channel_ids": [],
+            "cross_pick_keys": [],
+            "strip_media": False,
+            "published_destinations": published,
+            "published_at_targets": [int(d["channel_id"]) for d in published],
+        },
     )
     extras_after = get_copy_mirror_pending_extras(pk)
     await mirror_delete_group_preview_messages(bot, dest_group_id, extras_after)
     cmid = extras_after.get("confirmation_message_id")
-    if failed:
-        summary = (
-            f"{E.warn} <b>Копію частково опубліковано</b>\n\n"
-            f"Не вдалося надіслати в <b>{len(failed)}</b> канал(ів)."
-        )
-    else:
-        summary = "✅ <b>Копію опубліковано</b>"
+
+    from keyboards.client_keyboards.copy_mirror_keyboards import (
+        get_mirror_published_manage_keyboard,
+    )
+    from utils.copy_utils.mirror_published_manage import mirror_published_summary_html
+
+    summary = mirror_published_summary_html(
+        failed=failed,
+        published=published,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
+    manage_kb = (
+        get_mirror_published_manage_keyboard(pk, published)
+        if published
+        else None
+    )
     if cmid:
         try:
             await bot.edit_message_text(
@@ -580,7 +605,7 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
                 message_id=int(cmid),
                 text=summary,
                 parse_mode="HTML",
-                reply_markup=None,
+                reply_markup=manage_kb,
             )
         except TelegramBadRequest:
             pass

@@ -1560,3 +1560,243 @@ async def mirror_ai_generate(callback: types.CallbackQuery, state: FSMContext):
     )
     await state.clear()
     await mirror_restore_group_confirmation(bot, pk)
+
+
+# ---------------------------------------------------------------------------
+# Post-publish manage menu (delete / edit text / media)
+# ---------------------------------------------------------------------------
+
+from keyboards.client_keyboards.copy_mirror_keyboards import (
+    get_mirror_published_cancel_keyboard,
+    get_mirror_published_delete_confirm_keyboard,
+    get_mirror_published_manage_keyboard,
+)
+from states.client_states import CopyMirrorPublishedManage
+from utils.copy_utils.mirror_published_manage import (
+    apply_media_to_batch,
+    apply_text_to_batch,
+    delete_published_batch,
+    guard_published_manage,
+    load_published_destinations,
+    mirror_published_summary_html,
+    persist_destinations,
+)
+from utils.entity_parser import convert_entities_to_html
+from utils.ui_emoji import E
+
+
+async def _refresh_published_manage_message(
+    callback: types.CallbackQuery,
+    pk: int,
+    *,
+    note: str | None = None,
+) -> None:
+    row = get_copy_mirror_pending_publish(pk)
+    if not row:
+        return
+    destinations = load_published_destinations(pk)
+    scope_type = str(row[2])
+    scope_id = int(row[3])
+    status = str(row[8] or "")
+    failed_n = 1 if status == "partial_failed" else 0
+    text = mirror_published_summary_html(
+        failed=[0] * failed_n,
+        published=destinations,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
+    if note:
+        text = f"{text}\n\n{note}"
+    kb = get_mirror_published_manage_keyboard(pk, destinations) if destinations else None
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    except TelegramBadRequest:
+        pass
+
+
+@router.callback_query(F.data.regexp(r"^cpypdel_\d+$"))
+async def mirror_published_delete_ask(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpypdel_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    await state.clear()
+    n = len(destinations)
+    await callback.message.edit_text(
+        f"{E.warn} <b>Видалити опубліковану копію?</b>\n\n"
+        f"Буде видалено з <b>{n}</b> канал(ів). Дію не можна скасувати.",
+        parse_mode="HTML",
+        reply_markup=get_mirror_published_delete_confirm_keyboard(pk),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpypdok_\d+$"))
+async def mirror_published_delete_ok(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpypdok_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    await state.clear()
+    await callback.answer("Видаляю…")
+    deleted, gone, errors = await delete_published_batch(
+        bot, pk=pk, user_id=callback.from_user.id
+    )
+    await callback.message.edit_text(
+        f"{E.ok if errors == 0 else E.warn} <b>Готово</b>\n\n"
+        f"Видалено: <b>{deleted}</b>\n"
+        f"Уже відсутні: <b>{gone}</b>\n"
+        f"Помилки: <b>{errors}</b>",
+        parse_mode="HTML",
+        reply_markup=None,
+    )
+
+
+@router.callback_query(F.data.regexp(r"^cpypback_\d+$"))
+async def mirror_published_back(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpypback_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    await state.clear()
+    await _refresh_published_manage_message(callback, pk)
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpyphide_\d+$"))
+async def mirror_published_hide(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpyphide_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row:
+        await callback.answer()
+        return
+    dest_group_id = int(row[7])
+    if int(callback.message.chat.id) != dest_group_id:
+        await callback.answer("Неправильний чат.", show_alert=True)
+        return
+    if not await group_admin_guard_user(callback.from_user.id or 0, dest_group_id):
+        await callback.answer("Потрібні права адміністратора.", show_alert=True)
+        return
+    await state.clear()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await callback.answer("Меню сховано")
+
+
+@router.callback_query(F.data.regexp(r"^cpyptxt_\d+$"))
+async def mirror_published_edit_text_start(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpyptxt_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    await state.set_state(CopyMirrorPublishedManage.waiting_for_text)
+    await state.update_data(mirror_manage_pk=pk)
+    await callback.message.answer(
+        f"{E.sign} <b>Змінити текст</b>\n\n"
+        f"Надішліть новий текст — оновлю в <b>{len(destinations)}</b> канал(ах).\n"
+        "HTML з Telegram-форматуванням збережеться.",
+        parse_mode="HTML",
+        reply_markup=get_mirror_published_cancel_keyboard(pk),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpypmed_\d+$"))
+async def mirror_published_edit_media_start(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpypmed_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    await state.set_state(CopyMirrorPublishedManage.waiting_for_media)
+    await state.update_data(mirror_manage_pk=pk)
+    await callback.message.answer(
+        f"{E.photo} <b>Змінити медіа</b>\n\n"
+        f"Надішліть нове фото / відео / документ — заміню в <b>{len(destinations)}</b> канал(ах).\n"
+        "Для альбомів змінюється лише перший кадр.",
+        parse_mode="HTML",
+        reply_markup=get_mirror_published_cancel_keyboard(pk),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpypcan_\d+$"))
+async def mirror_published_edit_cancel(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    try:
+        await callback.message.edit_text("Скасовано.", reply_markup=None)
+    except TelegramBadRequest:
+        await callback.message.answer("Скасовано.")
+    await callback.answer()
+
+
+@router.message(CopyMirrorPublishedManage.waiting_for_text, F.text | F.caption)
+async def mirror_published_text_received(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    pk = data.get("mirror_manage_pk")
+    if not pk:
+        await state.clear()
+        await message.answer("Сесію втрачено.")
+        return
+    destinations = load_published_destinations(int(pk))
+    if not destinations:
+        await state.clear()
+        await message.answer("Немає каналів для оновлення.")
+        return
+
+    raw = message.text or message.caption or ""
+    ents = message.entities or message.caption_entities
+    if ents:
+        text_html = convert_entities_to_html(raw, ents)
+    else:
+        text_html = html_lib.escape(raw)
+
+    status = await message.answer(f"{E.spark} Оновлюю текст…")
+    ok, err = await apply_text_to_batch(bot, destinations, text_html)
+    await state.clear()
+    try:
+        await status.edit_text(
+            f"{E.ok if err == 0 else E.warn} Текст оновлено: <b>{ok}</b>"
+            + (f", помилок: <b>{err}</b>" if err else ""),
+            parse_mode="HTML",
+        )
+    except TelegramBadRequest:
+        await message.answer(
+            f"Текст оновлено: {ok}" + (f", помилок: {err}" if err else "")
+        )
+
+
+@router.message(CopyMirrorPublishedManage.waiting_for_media, F.photo | F.video | F.document | F.animation)
+async def mirror_published_media_received(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    pk = data.get("mirror_manage_pk")
+    if not pk:
+        await state.clear()
+        await message.answer("Сесію втрачено.")
+        return
+    destinations = load_published_destinations(int(pk))
+    if not destinations:
+        await state.clear()
+        await message.answer("Немає каналів для оновлення.")
+        return
+
+    status = await message.answer(f"{E.spark} Оновлюю медіа…")
+    ok, err = await apply_media_to_batch(bot, destinations, message)
+    if ok:
+        # refresh media_type in stored destinations
+        updated = load_published_destinations(int(pk))
+        # apply_media_to_batch mutates dest dicts in the list we passed
+        persist_destinations(int(pk), destinations)
+        _ = updated
+    await state.clear()
+    try:
+        await status.edit_text(
+            f"{E.ok if err == 0 else E.warn} Медіа оновлено: <b>{ok}</b>"
+            + (f", помилок: <b>{err}</b>" if err else ""),
+            parse_mode="HTML",
+        )
+    except TelegramBadRequest:
+        await message.answer(
+            f"Медіа оновлено: {ok}" + (f", помилок: {err}" if err else "")
+        )

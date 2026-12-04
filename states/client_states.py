@@ -98,6 +98,11 @@ class CopyMirrorReplaceMedia(StatesGroup):
     waiting_for_photo = State()
 
 
+class CopyMirrorPublishedManage(StatesGroup):
+    waiting_for_text = State()
+    waiting_for_media = State()
+
+
 class CopyChannelSettings(StatesGroup):
     waiting_for_blacklist_word = State()
 
