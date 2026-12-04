@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -11,9 +13,17 @@ from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
-from database_functions.watermark_db import get_any_watermark_for_channel, get_watermark
-
 WATERMARKABLE_MEDIA_TYPES = frozenset({"photo", "video", "animation"})
+
+# Один ffmpeg паралельно: event loop лишається живим через to_thread.
+_ffmpeg_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_ffmpeg_semaphore() -> asyncio.Semaphore:
+    global _ffmpeg_semaphore
+    if _ffmpeg_semaphore is None:
+        _ffmpeg_semaphore = asyncio.Semaphore(1)
+    return _ffmpeg_semaphore
 
 
 def find_ffmpeg() -> str | None:
@@ -22,6 +32,22 @@ def find_ffmpeg() -> str | None:
 
 def find_ffprobe() -> str | None:
     return shutil.which("ffprobe")
+
+
+def watermark_publish_cache_key(wm: dict | None) -> tuple | None:
+    """Ключ кешу водяного знаку (як у ReposterBot) — однакові WM шарять encode."""
+    if not wm:
+        return None
+    fp = wm.get("file_path") or ""
+    if not fp and wm.get("watermark_data"):
+        fp = str(wm["watermark_data"])[:96]
+    return (
+        fp,
+        wm.get("position"),
+        wm.get("size_percent"),
+        wm.get("opacity"),
+        wm.get("indent", 0),
+    )
 
 
 def _prepare_resized_watermark(
@@ -117,8 +143,16 @@ def apply_watermark_to_image(
 
 
 def _probe_video_dimensions(video_path: str) -> tuple[int, int] | None:
+    hints = _probe_video_encode_hints(video_path)
+    if not hints:
+        return None
+    return hints["width"], hints["height"]
+
+
+def _probe_video_encode_hints(video_path: str) -> dict | None:
+    """width/height + bitrate джерела, щоб не стискати повторно нижче оригіналу."""
     ffprobe = find_ffprobe()
-    if not ffprobe:
+    if not ffprobe or not video_path:
         return None
     try:
         out = subprocess.run(
@@ -129,9 +163,9 @@ def _probe_video_dimensions(video_path: str) -> tuple[int, int] | None:
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height",
+                "stream=width,height,bit_rate:format=bit_rate,duration",
                 "-of",
-                "csv=p=0:s=x",
+                "json",
                 video_path,
             ],
             capture_output=True,
@@ -139,14 +173,128 @@ def _probe_video_dimensions(video_path: str) -> tuple[int, int] | None:
             timeout=60,
             check=False,
         )
-        line = (out.stdout or "").strip()
-        if "x" not in line:
+        if out.returncode != 0 or not (out.stdout or "").strip():
             return None
-        w, h = line.split("x", 1)
-        return int(w), int(h)
+        payload = json.loads(out.stdout)
+        streams = payload.get("streams") or []
+        fmt = payload.get("format") or {}
+        if not streams:
+            return None
+        stream = streams[0]
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+        if width <= 0 or height <= 0:
+            return None
+
+        bitrate = None
+        for raw in (stream.get("bit_rate"), fmt.get("bit_rate")):
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                bitrate = value
+                break
+        if not bitrate:
+            try:
+                size = os.path.getsize(video_path)
+                duration = float(fmt.get("duration") or 0)
+                if size > 0 and duration > 0.2:
+                    bitrate = int(size * 8 / duration)
+            except Exception:
+                bitrate = None
+
+        has_audio = False
+        try:
+            audio_probe = subprocess.run(
+                [
+                    ffprobe,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "csv=p=0",
+                    video_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            has_audio = "audio" in (audio_probe.stdout or "")
+        except Exception:
+            has_audio = False
+
+        return {
+            "width": width,
+            "height": height,
+            "bitrate": bitrate,
+            "has_audio": has_audio,
+        }
     except Exception as e:
         print(f"❌ ffprobe: {e}")
         return None
+
+
+def _fit_even_frame(width: int, height: int, max_edge: int = 1920) -> tuple[int, int]:
+    """Telegram ріже вище 1080p; менший кадр кодується швидше."""
+    w = max(2, int(width))
+    h = max(2, int(height))
+    edge = max(w, h)
+    if edge > max_edge:
+        scale = max_edge / edge
+        w = max(2, int(w * scale))
+        h = max(2, int(h * scale))
+    if w % 2:
+        w -= 1
+    if h % 2:
+        h -= 1
+    return max(2, w), max(2, h)
+
+
+def _x264_quality_args(
+    width: int,
+    height: int,
+    source_bitrate: int | None,
+    has_audio: bool,
+) -> list[str]:
+    """Швидкий veryfast + CRF 20, стеля бітрейту не вища за джерело (як Reposter)."""
+    pixels = max(1, int(width) * int(height))
+    if pixels >= int(1920 * 1080 * 0.85):
+        cap = 5_000_000
+    elif pixels >= int(1280 * 720 * 0.85):
+        cap = 2_800_000
+    else:
+        cap = 1_600_000
+
+    if source_bitrate and source_bitrate > 250_000:
+        maxrate = min(max(int(source_bitrate), 700_000), cap)
+    else:
+        maxrate = cap
+
+    audio = ["-c:a", "copy"] if has_audio else ["-an"]
+    return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-maxrate",
+        str(maxrate),
+        "-bufsize",
+        str(maxrate * 2),
+        "-pix_fmt",
+        "yuv420p",
+        "-threads",
+        "0",
+        *audio,
+        "-movflags",
+        "+faststart",
+    ]
 
 
 def apply_watermark_to_video_file(
@@ -169,19 +317,20 @@ def apply_watermark_to_video_file(
     tmp_dir = tempfile.mkdtemp(prefix="skypost_wm_")
     out_path = wm_path = None
     try:
-        dims = _probe_video_dimensions(input_path)
-        if not dims:
+        hints = _probe_video_encode_hints(input_path)
+        if not hints:
             print("❌ Не вдалося визначити розмір відео для водяного знаку")
             return None
-        main_width, main_height = dims
+        src_w, src_h = hints["width"], hints["height"]
+        out_w, out_h = _fit_even_frame(src_w, src_h)
 
         prepared = _prepare_resized_watermark(
-            watermark_data, main_width, main_height, size_percent, opacity
+            watermark_data, out_w, out_h, size_percent, opacity
         )
         if not prepared:
             return None
         watermark, wm_w, wm_h = prepared
-        x, y = _overlay_position(main_width, main_height, wm_w, wm_h, position, indent)
+        x, y = _overlay_position(out_w, out_h, wm_w, wm_h, position, indent)
 
         with tempfile.NamedTemporaryFile(delete=False, suffix=".png", dir=tmp_dir) as wm_f:
             watermark.save(wm_f, format="PNG")
@@ -191,41 +340,25 @@ def apply_watermark_to_video_file(
         out_path = out_f.name
         out_f.close()
 
-        even_w = main_width + (main_width % 2)
-        even_h = main_height + (main_height % 2)
-        filter_complex = (
-            f"[0:v]pad={even_w}:{even_h}:0:0:color=black[base];"
-            f"[base][1:v]overlay={x}:{y}:format=auto,format=yuv420p"
+        if (out_w, out_h) != (src_w, src_h):
+            filter_complex = (
+                f"[0:v]scale={out_w}:{out_h}:flags=fast_bilinear[base];"
+                f"[base][1:v]overlay={x}:{y}:format=auto,format=yuv420p"
+            )
+        elif src_w % 2 or src_h % 2:
+            filter_complex = (
+                f"[0:v]pad={out_w}:{out_h}:0:0:color=black[base];"
+                f"[base][1:v]overlay={x}:{y}:format=auto,format=yuv420p"
+            )
+        else:
+            filter_complex = f"[0:v][1:v]overlay={x}:{y}:format=auto,format=yuv420p"
+
+        x264_common = _x264_quality_args(
+            out_w, out_h, hints.get("bitrate"), bool(hints.get("has_audio"))
         )
-        cmd = [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            input_path,
-            "-i",
-            wm_path,
-            "-filter_complex",
-            filter_complex,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "17",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-            out_path,
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900, check=False)
-        if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 500:
-            cmd_fb = [
+
+        def _run(encode_args: list[str]):
+            cmd = [
                 ffmpeg,
                 "-hide_banner",
                 "-loglevel",
@@ -236,37 +369,39 @@ def apply_watermark_to_video_file(
                 "-i",
                 wm_path,
                 "-filter_complex",
-                f"[0:v][1:v]overlay={x}:{y}:format=auto,format=yuv420p",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "17",
-                "-c:a",
-                "copy",
-                "-movflags",
-                "+faststart",
+                filter_complex,
+                *encode_args,
                 out_path,
             ]
-            proc = subprocess.run(
-                cmd_fb, capture_output=True, text=True, timeout=900, check=False
+            return subprocess.run(
+                cmd, capture_output=True, text=True, timeout=900, check=False
             )
-            if (
-                proc.returncode != 0
-                or not os.path.isfile(out_path)
-                or os.path.getsize(out_path) < 500
-            ):
-                print(
-                    f"❌ ffmpeg watermark: {proc.stderr[-500:] if proc.stderr else proc.returncode}"
-                )
-                if out_path and os.path.exists(out_path):
-                    try:
-                        os.remove(out_path)
-                    except OSError:
-                        pass
-                return None
+
+        proc = _run(x264_common)
+        if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 500:
+            if hints.get("has_audio") and "-c:a" in x264_common:
+                retry_args = [arg for arg in x264_common if arg not in ("-c:a", "copy")]
+                retry_args.extend(["-c:a", "aac", "-b:a", "128k"])
+                proc = _run(retry_args)
+        if proc.returncode != 0 or not os.path.isfile(out_path) or os.path.getsize(out_path) < 500:
+            print(
+                f"❌ ffmpeg watermark: {proc.stderr[-500:] if proc.stderr else proc.returncode}"
+            )
+            if out_path and os.path.exists(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+            return None
         return out_path
+    except subprocess.TimeoutExpired:
+        print("❌ ffmpeg watermark: timeout")
+        if out_path and os.path.exists(out_path):
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        return None
     except Exception as e:
         print(f"❌ Помилка водяного знаку на відео: {e}")
         if out_path and os.path.exists(out_path):
@@ -281,6 +416,27 @@ def apply_watermark_to_video_file(
                 os.remove(wm_path)
             except OSError:
                 pass
+        try:
+            if tmp_dir and os.path.isdir(tmp_dir) and not os.listdir(tmp_dir):
+                os.rmdir(tmp_dir)
+        except OSError:
+            pass
+
+
+async def apply_watermark_to_image_async(*args, **kwargs):
+    """Pillow поза event loop — бот лишається відповідальним під час публікації."""
+    return await asyncio.to_thread(apply_watermark_to_image, *args, **kwargs)
+
+
+async def apply_watermark_to_video_file_async(*args, **kwargs):
+    """ffmpeg поза event loop, з лімітом паралельних encode (як Reposter)."""
+    async with _get_ffmpeg_semaphore():
+        return await asyncio.to_thread(apply_watermark_to_video_file, *args, **kwargs)
+
+
+async def apply_watermark_to_video_async(*args, **kwargs):
+    async with _get_ffmpeg_semaphore():
+        return await asyncio.to_thread(apply_watermark_to_video, *args, **kwargs)
 
 
 def apply_watermark_to_video(
@@ -393,7 +549,7 @@ async def apply_watermark_to_telegram_photo(
         raw = buf.read() if hasattr(buf, "read") else buf.getvalue()
         if not raw or len(raw) < 100:
             return None
-        out = apply_watermark_to_image(
+        out = await apply_watermark_to_image_async(
             raw,
             wm["watermark_data"],
             wm["position"],
@@ -448,7 +604,7 @@ async def apply_watermark_to_telegram_video(
         raw = buf.read() if hasattr(buf, "read") else buf.getvalue()
         if not raw or len(raw) < 500:
             return None
-        out = apply_watermark_to_video(
+        out = await apply_watermark_to_video_async(
             raw,
             wm["watermark_data"],
             wm["position"],

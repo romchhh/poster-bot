@@ -20,6 +20,7 @@ from app.config import (  # noqa: F401
     OPENAI_TEMPERATURE,
     OPENAI_TIMEOUT,
     OPENAI_TOP_P,
+    PUBLISH_CONCURRENCY,
     administrators,
     get_settings,
     settings,

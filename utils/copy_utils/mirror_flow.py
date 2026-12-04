@@ -499,6 +499,15 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
     publish_extras = dict(extras)
     publish_extras["_pending_pk"] = int(pk)
 
+    # Per-channel photo/reply maps — один prefetch + паралельна розсилка (як Reposter)
+    photo_by_channel: dict[int, str | None] = {}
+    reply_by_channel: dict[int, int | None] = {}
+    for cid in targets:
+        photo_by_channel[int(cid)] = await _photo_for_channel(int(cid))
+        reply_by_channel[int(cid)] = resolve_reply_to_message_id(
+            None, target_chat_id=int(cid), extras=extras
+        ) or reply_mid_global
+
     failed: list[int] = []
     published: list[dict] = []
 
@@ -509,25 +518,24 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         news_html = str(
             replaced_text_html or extras.get("news_text") or ""
         )
-        for cid in targets:
-            per_photo = await _photo_for_channel(int(cid))
-            reply_mid = resolve_reply_to_message_id(
-                None, target_chat_id=int(cid), extras=extras
-            ) or reply_mid_global
-            one_failed, one_pub = await publish_news_api_to_targets(
-                bot,
-                owner_user_id=owner_uid,
-                target_channel_ids=[int(cid)],
-                news_text_html=news_html,
-                strip_media=strip_media,
-                photo_file_id=per_photo or photo_fid,
-                photo_bytes=None if per_photo else photo_bytes,
-                reply_markup=url_markup,
-                reply_to_message_id=reply_mid,
-                extras=publish_extras,
-            )
-            failed.extend(one_failed)
-            published.extend(one_pub)
+        # Якщо канал без template — падаємо назад на спільний photo_fid
+        for cid, fid in list(photo_by_channel.items()):
+            if not fid:
+                photo_by_channel[cid] = photo_fid
+        failed, published = await publish_news_api_to_targets(
+            bot,
+            owner_user_id=owner_uid,
+            target_channel_ids=[int(c) for c in targets],
+            news_text_html=news_html,
+            strip_media=strip_media,
+            photo_file_id=photo_fid,
+            photo_bytes=photo_bytes,
+            photo_by_channel=photo_by_channel,
+            reply_markup=url_markup,
+            reply_to_message_id=reply_mid_global,
+            reply_to_by_channel=reply_by_channel,
+            extras=publish_extras,
+        )
     else:
         msgs = await load_tl_messages(donor_chat_id, mids)
         if not msgs:
@@ -541,27 +549,22 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
             await callback.answer("Сервіс публікації недоступний (Telethon).", show_alert=True)
             return
 
-        for cid in targets:
-            per_photo = await _photo_for_channel(int(cid))
-            reply_mid = resolve_reply_to_message_id(
-                None, target_chat_id=int(cid), extras=extras
-            ) or reply_mid_global
-            one_failed, one_pub = await publish_mirror_messages_to_targets(
-                bot,
-                tl_client,
-                owner_user_id=owner_uid,
-                msgs=msgs,
-                target_channel_ids=[int(cid)],
-                strip_media=strip_media,
-                upload_chat_id=owner_uid,
-                replaced_photo_file_id=per_photo,
-                replaced_text_html=replaced_text_html,
-                reply_markup_override=url_markup,
-                reply_to_message_id=reply_mid,
-                extras=publish_extras,
-            )
-            failed.extend(one_failed)
-            published.extend(one_pub)
+        failed, published = await publish_mirror_messages_to_targets(
+            bot,
+            tl_client,
+            owner_user_id=owner_uid,
+            msgs=msgs,
+            target_channel_ids=[int(c) for c in targets],
+            strip_media=strip_media,
+            upload_chat_id=owner_uid,
+            replaced_photo_file_id=replaced_photo_file_id,
+            replaced_photo_by_channel=photo_by_channel,
+            replaced_text_html=replaced_text_html,
+            reply_markup_override=url_markup,
+            reply_to_message_id=reply_mid_global,
+            reply_to_by_channel=reply_by_channel,
+            extras=publish_extras,
+        )
 
     if failed:
         set_copy_mirror_pending_publish_status(pk, "partial_failed")

@@ -146,3 +146,6 @@ _openai_image_fallbacks = _env("OPENAI_IMAGE_FALLBACK_MODELS", "") or ""
 OPENAI_IMAGE_FALLBACK_MODELS = [
     m.strip() for m in _openai_image_fallbacks.split(",") if m.strip()
 ]
+
+# Паралельна публікація в багато каналів (як у ReposterBot)
+PUBLISH_CONCURRENCY = max(1, _env_int("PUBLISH_CONCURRENCY", 10))
