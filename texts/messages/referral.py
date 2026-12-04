@@ -1,15 +1,22 @@
-"""Referral invite copy for sharing."""
+"""Referral invite copy for sharing (ElfDuck-style compact caption)."""
+
+INVITE_SHARE_BUTTON = "Отримати бонус"
 
 
-def invite_share_caption(referral_link: str) -> str:
+def invite_share_caption(referral_link: str | None = None) -> str:
+    """Короткий HTML-підпис для фото-картки. Посилання — лише на кнопці."""
+    _ = referral_link
     return (
-        "<b>SkyPost</b> — бот для постингу й автоматизації Telegram-каналів.\n\n"
-        "• Створення, редагування й планування постів\n"
-        "• Копіювання та автолінкування\n"
-        "• AI для текстів і зображень\n"
-        "• Контент-план і мультипублікація\n\n"
-        "<b>Реферальна програма</b>\n"
-        "• <b>+3 дні</b> та <b>+1 токен</b> за кожного друга\n"
-        "• додаткові бонуси за пороги рефералів\n\n"
-        f"👉 {referral_link}"
+        "<b>SkyPost</b>\n\n"
+        "Залітай за моїм посиланням — бот для постингу й автоматизації Telegram-каналів.\n"
+        "🎁 Я отримую <b>+3 дні</b> і <b>+1 токен</b>, коли ти приєднаєшся."
+    )
+
+
+def invite_share_plain() -> str:
+    """Plain text для fallback t.me/share/url."""
+    return (
+        "SkyPost\n"
+        "Залітай за моїм посиланням — бот для постингу й автоматизації каналів.\n"
+        "Я отримую +3 дні і +1 токен, коли ти приєднаєшся. 👇"
     )

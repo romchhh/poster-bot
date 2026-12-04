@@ -34,6 +34,10 @@ ALERTS_HTTP_PORT=8080
 1. Nginx (або Caddy) проксує HTTPS `skypost.telebots.site` → `127.0.0.1:8080` для шляху `/webhooks/ukraine-alarm` (і бажано `/health`).
 2. `PUBLIC_BASE_URL=https://skypost.telebots.site`
 3. Після старту бота webhook реєструється автоматично.
+4. Рефералка «Поділитися» (як ElfDuck): Mini App на
+   `{PUBLIC_BASE_URL}/webhooks/ukraine-alarm/share`
+   (+ `/share/prepare`, `/share.jpg`). У @BotFather прив’яжіть домен `skypost.telebots.site`
+   (Domain / Web App), інакше кнопка WebApp не відкриється — лишиться fallback «Посиланням».
 
 Приклад nginx:
 

@@ -118,40 +118,65 @@ def get_back_to_settings_keyboard() -> InlineKeyboardMarkup:
 
 
 def get_profile_keyboard(referral_link: str) -> InlineKeyboardMarkup:
+    """Поділитися = Mini App shareMessage (як ElfDuck); fallback — inline + t.me/share/url."""
+    from aiogram.types import WebAppInfo
+
     from utils.referral_share import REFERRAL_SHARE_QUERY
 
-    _ = referral_link
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+    share_btn: InlineKeyboardButton
+    try:
+        from utils.referral_share_web import referral_share_web_url
+
+        share_btn = InlineKeyboardButton(
+            text=Settings.share,
+            web_app=WebAppInfo(url=referral_share_web_url()),
+            icon_custom_emoji_id=Icon.send,
+        )
+    except Exception:
+        share_btn = InlineKeyboardButton(
+            text=Settings.share,
+            switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(
+                query=REFERRAL_SHARE_QUERY,
+                allow_user_chats=True,
+                allow_bot_chats=True,
+                allow_group_chats=True,
+                allow_channel_chats=True,
+            ),
+            icon_custom_emoji_id=Icon.send,
+        )
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text="💳 Купити токени / тариф",
+                callback_data="buy_menu",
+                icon_custom_emoji_id=Icon.spark,
+            )
+        ],
+        [share_btn],
+    ]
+    # Запасний шер посиланням (як ElfDuck fallback t.me/share/url)
+    if referral_link:
+        from utils.referral_share_web import build_share_url_fallback
+
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text="💳 Купити токени / тариф",
-                    callback_data="buy_menu",
-                    icon_custom_emoji_id=Icon.spark,
+                    text="Посиланням",
+                    url=build_share_url_fallback(referral_link),
                 )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=Settings.share,
-                    switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(
-                        query=REFERRAL_SHARE_QUERY,
-                        allow_user_chats=True,
-                        allow_bot_chats=False,
-                        allow_group_chats=True,
-                        allow_channel_chats=False,
-                    ),
-                    icon_custom_emoji_id=Icon.send,
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=Settings.to_settings,
-                    icon_custom_emoji_id=Icon.settings,
-                    callback_data="back_to_settings",
-                )
-            ],
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Settings.to_settings,
+                icon_custom_emoji_id=Icon.settings,
+                callback_data="back_to_settings",
+            )
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_settings_channels_intro_keyboard(

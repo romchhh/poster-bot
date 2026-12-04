@@ -111,10 +111,17 @@ def get_alerts_regions_keyboard(channel_id: int | str, selected: list[str]) -> I
 def get_alerts_text_keyboard(channel_id: int | str, kind: str, has_text: bool) -> InlineKeyboardMarkup:
     cid = str(channel_id)
     rows = [
-        [InlineKeyboardButton(text="✏️ Редагувати", callback_data=f"alerts_edit_text_{cid}_{kind}")],
+        [
+            InlineKeyboardButton(
+                text="✏️ Задати повідомлення",
+                callback_data=f"alerts_edit_text_{cid}_{kind}",
+            )
+        ],
     ]
     if has_text:
-        rows.append([InlineKeyboardButton(text="🗑 Видалити", callback_data=f"alerts_clear_text_{cid}_{kind}")])
+        rows.append(
+            [InlineKeyboardButton(text="🗑 Видалити", callback_data=f"alerts_clear_text_{cid}_{kind}")]
+        )
     rows.append(
         [
             InlineKeyboardButton(

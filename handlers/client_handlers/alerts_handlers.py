@@ -14,6 +14,7 @@ from database_functions.alerts_db import (
     delete_channel_alerts_settings,
     get_channel_alerts_settings,
     update_channel_alerts_parse_all,
+    update_channel_alerts_photo,
     update_channel_alerts_regions,
     update_channel_alerts_status,
     update_channel_alerts_text,
@@ -80,6 +81,26 @@ def _entities_from_message(message: types.Message) -> str | None:
     return json.dumps(data, ensure_ascii=False)
 
 
+def _media_from_message(message: types.Message) -> tuple[str, str] | None:
+    """(file_id, media_type) для фото / відео / GIF, інакше None."""
+    if message.photo:
+        return message.photo[-1].file_id, "photo"
+    if message.video:
+        return message.video.file_id, "video"
+    if message.animation:
+        return message.animation.file_id, "animation"
+    return None
+
+
+def _media_label(settings: dict, kind: str) -> str:
+    file_id = settings.get(f"{kind}_photo_file_id")
+    if not file_id:
+        return "немає"
+    mt = settings.get(f"{kind}_media_type") or "photo"
+    names = {"photo": "фото", "video": "відео", "animation": "GIF"}
+    return names.get(mt, mt)
+
+
 def _preview_text(settings: dict, text_key: str, ent_key: str) -> str:
     raw = settings.get(text_key) or ""
     if not raw:
@@ -128,17 +149,23 @@ def _settings_summary(settings: dict) -> str:
             + " <i>(legacy)</i>"
         )
 
+    def _kind_line(kind: str, text_key: str, ent_key: str, preview: str | None = None) -> str:
+        body = preview if preview is not None else _preview_text(settings, text_key, ent_key)
+        media = _media_label(settings, kind)
+        media_bit = f" · 🖼 {media}" if media != "немає" else ""
+        return f"{body}{media_bit}"
+
     title = html.escape(str(settings.get("channel_title") or ""))
     return (
         f"🚨 <b>Тривоги</b> · {title}\n\n"
         f"<b>Статус:</b> {status}\n<b>{parse_all}</b>\n"
         f"<b>Області підписки:</b> {regions_text}\n"
         f"<i>Пости йдуть по громадах/районах API (жовта / червона окремо).</i>\n\n"
-        f"<b>🟡 Жовта:</b> {yellow_preview}\n"
-        f"<b>🔴 Червона:</b> {red_preview}\n"
-        f"<b>✅ Відбій:</b> {_preview_text(settings, 'end_alert_text', 'end_alert_entities')}\n"
-        f"<b>Напрямок:</b> {_preview_text(settings, 'direction_alert_text', 'direction_alert_entities')}\n"
-        f"<b>Збір (кожні 30 хв):</b> {_preview_text(settings, 'collection_text', 'collection_entities')}"
+        f"<b>🟡 Жовта:</b> {_kind_line('yellow', 'yellow_alert_text', 'yellow_alert_entities', yellow_preview)}\n"
+        f"<b>🔴 Червона:</b> {_kind_line('red', 'red_alert_text', 'red_alert_entities', red_preview)}\n"
+        f"<b>✅ Відбій:</b> {_kind_line('end', 'end_alert_text', 'end_alert_entities')}\n"
+        f"<b>Напрямок:</b> {_kind_line('direction', 'direction_alert_text', 'direction_alert_entities')}\n"
+        f"<b>Збір (кожні 30 хв):</b> {_kind_line('collection', 'collection_text', 'collection_entities')}"
     )
 
 
@@ -190,8 +217,14 @@ async def _show_text_menu(
         return False
     text_key, ent_key, _, label = _TEXT_KINDS[kind]
     current = _preview_text(settings, text_key, ent_key)
-    kb = get_alerts_text_keyboard(channel_id, kind, bool(settings.get(text_key)))
-    text = f"<b>Текст {label}</b>\n\nПоточний:\n{current}"
+    has_content = bool(settings.get(text_key) or settings.get(f"{kind}_photo_file_id"))
+    kb = get_alerts_text_keyboard(channel_id, kind, has_content)
+    media = _media_label(settings, kind)
+    text = (
+        f"<b>Повідомлення {label}</b>\n\n"
+        f"<b>Медіа:</b> {media}\n"
+        f"<b>Текст:</b>\n{current}"
+    )
     if as_new:
         await message.answer(text, reply_markup=kb, parse_mode="HTML")
     else:
@@ -370,7 +403,8 @@ async def alerts_edit_text(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(alerts_channel_id=channel_id, alerts_text_kind=kind)
     await state.set_state(st)
     await callback.message.edit_text(
-        f"✏️ Надішліть текст для <b>{label}</b>.\n\n"
+        f"✏️ Надішліть повне повідомлення для <b>{label}</b>:\n"
+        "текст або <b>фото / відео / GIF</b> з підписом (форматування збережеться).\n\n"
         "Плейсхолдери:\n"
         "<code>{region_name}</code> — громада/район/область з API\n"
         "<code>{oblast_name}</code> — область підписки\n"
@@ -390,8 +424,10 @@ async def alerts_clear_text(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer("❌")
         return
     await state.clear()
-    update_channel_alerts_text(callback.from_user.id, channel_id, kind, None, None)
-    if not await _show_text_menu(callback.message, callback.from_user.id, channel_id, kind):
+    uid = callback.from_user.id
+    update_channel_alerts_text(uid, channel_id, kind, None, None)
+    update_channel_alerts_photo(uid, channel_id, kind, None)
+    if not await _show_text_menu(callback.message, uid, channel_id, kind):
         await callback.answer("❌ Немає налаштувань")
         return
     await callback.answer("Видалено")
@@ -406,23 +442,26 @@ async def _save_text_message(message: types.Message, state: FSMContext):
         await state.clear()
         return
     text = (message.text or message.caption or "").strip()
-    if not text:
+    media = _media_from_message(message)
+    if not text and not media:
         await message.answer(
-            "❌ Порожній текст. Надішліть текст або натисніть «Скасувати».",
+            "❌ Надішліть текст або фото/відео/GIF (з підписом) або натисніть «Скасувати».",
             reply_markup=get_alerts_text_input_cancel_keyboard(channel_id, kind),
         )
         return
-    entities = _entities_from_message(message)
+    entities = _entities_from_message(message) if text else None
     await state.clear()
-    if update_channel_alerts_text(message.from_user.id, channel_id, kind, text, entities):
+    uid = message.from_user.id
+    ok_text = update_channel_alerts_text(uid, channel_id, kind, text or None, entities)
+    if media:
+        file_id, media_type = media
+        ok_media = update_channel_alerts_photo(uid, channel_id, kind, file_id, media_type)
+    else:
+        # Нове повідомлення без медіа — прибираємо старе фото
+        ok_media = update_channel_alerts_photo(uid, channel_id, kind, None)
+    if ok_text or ok_media:
         await message.answer("✅ Збережено")
-        await _show_text_menu(
-            message,
-            message.from_user.id,
-            channel_id,
-            kind,
-            as_new=True,
-        )
+        await _show_text_menu(message, uid, channel_id, kind, as_new=True)
     else:
         await message.answer("❌ Не вдалося зберегти")
 

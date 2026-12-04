@@ -937,15 +937,56 @@ def _apply_placeholders(text: str, alert_info: dict) -> str:
     return text
 
 
-async def _send_html(chat_id: int, text_html: str) -> bool:
+async def _send_html(
+    chat_id: int,
+    text_html: str,
+    *,
+    media_file_id: str | None = None,
+    media_type: str = "photo",
+) -> bool:
     from app import runtime
 
     bot = runtime.bot
     if bot is None:
         logger.error("bot is not initialized")
         return False
+    caption = text_html or ""
     try:
-        await bot.send_message(chat_id, text_html, parse_mode="HTML", disable_web_page_preview=True)
+        if media_file_id:
+            # Caption limit 1024; if longer — media first, then text message
+            use_caption = caption if len(caption) <= 1024 else None
+            mt = (media_type or "photo").lower()
+            if mt == "video":
+                await bot.send_video(
+                    chat_id,
+                    media_file_id,
+                    caption=use_caption or None,
+                    parse_mode="HTML" if use_caption else None,
+                )
+            elif mt == "animation":
+                await bot.send_animation(
+                    chat_id,
+                    media_file_id,
+                    caption=use_caption or None,
+                    parse_mode="HTML" if use_caption else None,
+                )
+            else:
+                await bot.send_photo(
+                    chat_id,
+                    media_file_id,
+                    caption=use_caption or None,
+                    parse_mode="HTML" if use_caption else None,
+                )
+            if caption and use_caption is None:
+                await bot.send_message(
+                    chat_id, caption, parse_mode="HTML", disable_web_page_preview=True
+                )
+            return True
+        if not caption.strip():
+            return False
+        await bot.send_message(
+            chat_id, caption, parse_mode="HTML", disable_web_page_preview=True
+        )
         return True
     except Exception as e:
         err = str(e).upper()
@@ -954,6 +995,40 @@ async def _send_html(chat_id: int, text_html: str) -> bool:
         else:
             logger.exception("send alert to %s failed", chat_id)
         return False
+
+
+def _resolve_level_template(settings: dict, level: str) -> tuple[str, str | None, str | None, str]:
+    """Повертає (text, entities, file_id, media_type) для жовтої/червоної з legacy fallback."""
+    level = (level or "red").lower()
+    if level == "yellow":
+        own = settings.get("yellow_alert_text")
+        if own:
+            return (
+                own,
+                settings.get("yellow_alert_entities"),
+                settings.get("yellow_photo_file_id"),
+                settings.get("yellow_media_type") or "photo",
+            )
+        return (
+            settings.get("start_alert_text") or "",
+            settings.get("start_alert_entities"),
+            settings.get("start_photo_file_id"),
+            settings.get("start_media_type") or "photo",
+        )
+    own = settings.get("red_alert_text")
+    if own:
+        return (
+            own,
+            settings.get("red_alert_entities"),
+            settings.get("red_photo_file_id"),
+            settings.get("red_media_type") or "photo",
+        )
+    return (
+        settings.get("start_alert_text") or "",
+        settings.get("start_alert_entities"),
+        settings.get("start_photo_file_id"),
+        settings.get("start_media_type") or "photo",
+    )
 
 
 async def send_level_alert_message(
@@ -966,20 +1041,20 @@ async def send_level_alert_message(
 ) -> None:
     """Пост жовтої або червоної тривоги (fallback на legacy start_alert_text)."""
     level = (level or "red").lower()
-    if level == "yellow":
-        text = settings.get("yellow_alert_text") or settings.get("start_alert_text") or ""
-        ents = settings.get("yellow_alert_entities") or settings.get("start_alert_entities")
-    else:
-        text = settings.get("red_alert_text") or settings.get("start_alert_text") or ""
-        ents = settings.get("red_alert_entities") or settings.get("start_alert_entities")
-    if not text.strip():
+    text, ents, file_id, media_type = _resolve_level_template(settings, level)
+    if not (text or "").strip() and not file_id:
         return
     payload = dict(alert_info)
     payload["danger_level"] = level
-    text = _apply_placeholders(text, payload)
-    html = _entities_to_html(text, ents)
+    text = _apply_placeholders(text or "", payload)
+    html = _entities_to_html(text, ents) if text else ""
     try:
-        await _send_html(int(channel_id), html)
+        await _send_html(
+            int(channel_id),
+            html,
+            media_file_id=file_id,
+            media_type=media_type,
+        )
     except (TypeError, ValueError):
         logger.warning("invalid channel_id %s", channel_id)
 
@@ -998,12 +1073,18 @@ async def send_end_alert_message(
     channel_id: str, region_id: str, alert_info: dict, settings: dict
 ) -> None:
     text = settings.get("end_alert_text") or ""
-    if not text.strip():
+    file_id = settings.get("end_photo_file_id")
+    if not text.strip() and not file_id:
         return
-    text = _apply_placeholders(text, alert_info)
-    html = _entities_to_html(text, settings.get("end_alert_entities"))
+    text = _apply_placeholders(text, alert_info) if text else ""
+    html = _entities_to_html(text, settings.get("end_alert_entities")) if text else ""
     try:
-        await _send_html(int(channel_id), html)
+        await _send_html(
+            int(channel_id),
+            html,
+            media_file_id=file_id,
+            media_type=settings.get("end_media_type") or "photo",
+        )
     except (TypeError, ValueError):
         logger.warning("invalid channel_id %s", channel_id)
 
@@ -1034,14 +1115,20 @@ async def process_collection_posts() -> None:
         if last and now - last < COLLECTION_INTERVAL:
             continue
         text = ch.get("collection_text") or ""
-        if not text.strip():
+        file_id = ch.get("collection_photo_file_id")
+        if not text.strip() and not file_id:
             continue
-        html = _entities_to_html(text, ch.get("collection_entities"))
+        html = _entities_to_html(text, ch.get("collection_entities")) if text else ""
         try:
             chat_id = int(ch["channel_id"])
         except (TypeError, ValueError):
             continue
-        if await _send_html(chat_id, html):
+        if await _send_html(
+            chat_id,
+            html,
+            media_file_id=file_id,
+            media_type=ch.get("collection_media_type") or "photo",
+        ):
             update_last_collection_at(ch["user_id"], ch["channel_id"])
 
 

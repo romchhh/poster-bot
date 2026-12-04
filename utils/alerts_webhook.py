@@ -278,12 +278,20 @@ async def handle_ukraine_alarm_webhook(request: web.Request) -> web.Response:
 
 
 async def handle_health(request: web.Request) -> web.Response:
+    share_url = None
+    try:
+        from utils.referral_share_web import referral_share_web_url
+
+        share_url = referral_share_web_url()
+    except Exception:
+        pass
     return web.json_response(
         {
             "ok": True,
             "service": "skypost-alerts",
             "webhook": alerts_webhook_url(),
             "status_page": alerts_webhook_url(),
+            "referral_share": share_url,
         }
     )
 
@@ -321,6 +329,12 @@ def build_alerts_app() -> web.Application:
     app.router.add_get(f"{path}/json", handle_alerts_status_json)
     app.router.add_get("/health", handle_health)
     app.router.add_get("/", handle_alerts_status_page)
+    try:
+        from utils.referral_share_web import register_referral_share_routes
+
+        register_referral_share_routes(app)
+    except Exception:
+        logger.exception("Failed to register referral share routes")
     return app
 
 
