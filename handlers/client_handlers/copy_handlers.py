@@ -280,7 +280,9 @@ async def copy_mirror_entry(message: types.Message, state: FSMContext):
 
     reason = denial(user_id, "posting")
     if reason:
-        await message.answer(reason)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(message, reason, feature="posting")
         return
     await state.clear()
 

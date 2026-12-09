@@ -251,7 +251,9 @@ async def _execute_immediate_publish(
 
     reason = denial(callback.from_user.id, "posting")
     if reason:
-        await callback.answer(reason, show_alert=True)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(callback, reason, feature="posting")
         return
 
     data = await state.get_data()
@@ -377,7 +379,9 @@ async def create_post_start(message: types.Message, state: FSMContext):
 
     reason = denial(user_id, "posting")
     if reason:
-        await message.answer(reason)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(message, reason, feature="posting")
         return
 
     await state.clear()

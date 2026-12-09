@@ -249,30 +249,66 @@ async def handle_referral_share_prepare(request: web.Request) -> web.Response:
             )
         )
         prepared_id = getattr(prepared, "id", None)
-        if not prepared_id:
-            logger.warning("savePreparedInlineMessage empty id for user %s", user_id)
+        if prepared_id:
             return web.json_response(
-                {"ok": False, "error": "PREPARE_EMPTY", "shareUrl": share_url, "deepLink": deep_link}
+                {
+                    "ok": True,
+                    "id": prepared_id,
+                    "shareUrl": share_url,
+                    "deepLink": deep_link,
+                }
             )
-        return web.json_response(
-            {
-                "ok": True,
-                "id": prepared_id,
-                "shareUrl": share_url,
-                "deepLink": deep_link,
-            }
-        )
+        logger.warning("savePreparedInlineMessage empty id for user %s", user_id)
     except Exception as e:
-        logger.exception("savePreparedInlineMessage failed for %s", user_id)
-        return web.json_response(
-            {
-                "ok": False,
-                "error": str(e)[:200],
-                "shareUrl": share_url,
-                "deepLink": deep_link,
-            },
-            status=500,
-        )
+        logger.warning("savePreparedInlineMessage URL photo failed for %s: %s", user_id, e)
+
+    # Fallback: cached file_id (якщо публічний URL фото недоступний для Telegram)
+    try:
+        from aiogram.types import InlineQueryResultCachedPhoto
+
+        from utils.referral_share import get_referral_photo_file_id
+
+        file_id = await get_referral_photo_file_id(bot)
+        if file_id:
+            cached = InlineQueryResultCachedPhoto(
+                id=result_id,
+                photo_file_id=file_id,
+                caption=caption,
+                parse_mode="HTML",
+                reply_markup=markup,
+            )
+            prepared = await bot(
+                SavePreparedInlineMessage(
+                    user_id=user_id,
+                    result=cached,
+                    allow_user_chats=True,
+                    allow_group_chats=True,
+                    allow_channel_chats=True,
+                    allow_bot_chats=True,
+                )
+            )
+            prepared_id = getattr(prepared, "id", None)
+            if prepared_id:
+                return web.json_response(
+                    {
+                        "ok": True,
+                        "id": prepared_id,
+                        "shareUrl": share_url,
+                        "deepLink": deep_link,
+                    }
+                )
+    except Exception:
+        logger.exception("savePreparedInlineMessage cached fallback failed for %s", user_id)
+
+    return web.json_response(
+        {
+            "ok": False,
+            "error": "PREPARE_FAILED",
+            "shareUrl": share_url,
+            "deepLink": deep_link,
+        },
+        status=500,
+    )
 
 
 def register_referral_share_routes(app: web.Application) -> None:

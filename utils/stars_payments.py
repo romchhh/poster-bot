@@ -1,12 +1,11 @@
-"""Telegram Stars (XTR) catalog for token packs and plan renewals (§10 / §13)."""
+"""Telegram Stars (XTR) catalog for token packs and plan renewals."""
 
 from __future__ import annotations
 
 import os
 from typing import Any
 
-# Defaults approximate USD packs from TZ ($35 / $89 / $249) via ~$0.013–0.02/star.
-# Override with STARS_TOKENS_50 / STARS_PLAN_PRO_30 etc.
+from database_functions.billing_db import PLAN_RANK, PLANS, TOKEN_PACKS
 
 
 def _int_env(name: str, default: int) -> int:
@@ -19,10 +18,12 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+# Defaults ≈ TZ USD packs; override via env.
+_DEFAULT_TOKEN_STARS = {50: 1750, 150: 4450, 500: 12450}
+
 TOKEN_PACK_STARS: dict[int, int] = {
-    50: _int_env("STARS_TOKENS_50", 1750),
-    150: _int_env("STARS_TOKENS_150", 4450),
-    500: _int_env("STARS_TOKENS_500", 12450),
+    int(n): _int_env(f"STARS_TOKENS_{n}", _DEFAULT_TOKEN_STARS.get(int(n), 1750))
+    for n in TOKEN_PACKS
 }
 
 PLAN_STARS: dict[str, dict[str, Any]] = {
@@ -30,16 +31,19 @@ PLAN_STARS: dict[str, dict[str, Any]] = {
         "days": 30,
         "stars": _int_env("STARS_PLAN_START_30", 1500),
         "title": "START · 30 днів",
+        "blurb": "Публікація без ліміту каналів · 1 premium-емодзі",
     },
     "pro": {
         "days": 30,
         "stars": _int_env("STARS_PLAN_PRO_30", 3500),
         "title": "PRO · 30 днів",
+        "blurb": "AI + 150 токенів · 3 premium-емодзі",
     },
     "ultra": {
         "days": 30,
         "stars": _int_env("STARS_PLAN_ULTRA_30", 7500),
         "title": "ULTRA · 30 днів",
+        "blurb": "AI + редактори + 500 токенів · 10 premium-емодзі",
     },
 }
 
@@ -72,13 +76,15 @@ def parse_payload(payload: str) -> dict[str, Any] | None:
             "days": days,
             "stars": int(spec["stars"]),
             "title": spec["title"],
+            "blurb": spec.get("blurb") or "",
         }
     return None
 
 
-def catalog_rows() -> list[dict[str, Any]]:
-    rows = []
-    for tokens, stars in TOKEN_PACK_STARS.items():
+def token_catalog_rows() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for tokens in TOKEN_PACKS:
+        stars = TOKEN_PACK_STARS[int(tokens)]
         rows.append(
             {
                 "kind": "tokens",
@@ -86,18 +92,63 @@ def catalog_rows() -> list[dict[str, Any]]:
                 "payload": f"tok:{tokens}",
                 "stars": stars,
                 "title": f"SkyPost · {tokens} токенів",
-                "description": f"Пакет на {tokens} токенів для AI / пошуку зображень.",
+                "description": (
+                    f"Пакет +{tokens} токенів для AI-текстів, зображень і пошуку. "
+                    f"Оплата Telegram Stars."
+                ),
             }
         )
+    return rows
+
+
+def plan_catalog_rows() -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
     for plan, spec in PLAN_STARS.items():
+        blurb = spec.get("blurb") or ""
         rows.append(
             {
                 "kind": "plan",
+                "plan": plan,
                 "label": f"{spec['title']} · {spec['stars']}⭐",
                 "payload": f"plan:{plan}:{spec['days']}",
                 "stars": int(spec["stars"]),
                 "title": f"SkyPost · {spec['title']}",
-                "description": f"Підписка {plan.upper()} на {spec['days']} днів.",
+                "description": f"{blurb}. Підписка на {spec['days']} днів через Stars.",
+                "blurb": blurb,
             }
         )
     return rows
+
+
+def catalog_rows() -> list[dict[str, Any]]:
+    return token_catalog_rows() + plan_catalog_rows()
+
+
+def find_catalog_item(payload: str) -> dict[str, Any] | None:
+    return next((c for c in catalog_rows() if c["payload"] == payload), None)
+
+
+def plan_purchase_effect(current_plan: str, *, active: bool, buy_plan: str) -> str:
+    """same | upgrade | renew_keep — що станеться після оплати."""
+    if not active or current_plan in (None, "none"):
+        return "activate"
+    if buy_plan == current_plan:
+        return "renew"
+    if PLAN_RANK.get(buy_plan, 0) > PLAN_RANK.get(current_plan, 0):
+        return "upgrade"
+    if PLAN_RANK.get(buy_plan, 0) < PLAN_RANK.get(current_plan, 0):
+        return "extend_keep"
+    return "renew"
+
+
+def plan_features_html() -> str:
+    lines = []
+    for key in ("start", "pro", "ultra"):
+        spec = PLAN_STARS[key]
+        meta = PLANS[key]
+        ai = "AI ✓" if meta["ai"] else "без AI"
+        editors = "редактори ✓" if meta["editors"] else "без редакторів"
+        lines.append(
+            f"• <b>{meta['title']}</b> — {spec['blurb']} ({ai}, {editors})"
+        )
+    return "\n".join(lines)

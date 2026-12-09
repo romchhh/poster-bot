@@ -43,7 +43,9 @@ async def schedule_post_callback(callback: types.CallbackQuery, state: FSMContex
 
     reason = denial(uid, "posting")
     if reason:
-        await callback.answer(reason, show_alert=True)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(callback, reason, feature="posting")
         return
     tz_hint = user_timezone_label(uid)
     await callback.message.edit_text(

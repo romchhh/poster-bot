@@ -117,8 +117,13 @@ def get_back_to_settings_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-def get_profile_keyboard(referral_link: str) -> InlineKeyboardMarkup:
-    """Поділитися = Mini App shareMessage (як ElfDuck); fallback — inline + t.me/share/url."""
+def get_profile_keyboard(
+    referral_link: str,
+    *,
+    active: bool = False,
+    low_tokens: bool = False,
+) -> InlineKeyboardMarkup:
+    """Поділитися = Mini App shareMessage (як ElfDuck); покупки — Telegram Stars."""
     from aiogram.types import WebAppInfo
 
     from utils.referral_share import REFERRAL_SHARE_QUERY
@@ -145,10 +150,17 @@ def get_profile_keyboard(referral_link: str) -> InlineKeyboardMarkup:
             icon_custom_emoji_id=Icon.send,
         )
 
+    if not active:
+        buy_text = "⭐ Купити тариф через Stars"
+    elif low_tokens:
+        buy_text = "⭐ Купити токени / продовжити"
+    else:
+        buy_text = "⭐ Тарифи та токени (Stars)"
+
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
-                text="💳 Купити токени / тариф",
+                text=buy_text,
                 callback_data="buy_menu",
                 icon_custom_emoji_id=Icon.spark,
             )

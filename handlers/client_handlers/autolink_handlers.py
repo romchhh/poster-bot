@@ -81,7 +81,9 @@ async def open_autolinks(callback: types.CallbackQuery, state: FSMContext):
 
     reason = denial(callback.from_user.id, "posting")
     if reason:
-        await callback.answer(reason, show_alert=True)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(callback, reason, feature="posting")
         return
     await state.clear()
     await _show_channels(callback.message, callback.from_user.id, edit=True)

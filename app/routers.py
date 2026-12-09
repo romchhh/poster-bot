@@ -57,6 +57,8 @@ def register_routers(dp: Dispatcher) -> None:
     from handlers.client_handlers.payments_handlers import router as payments_router
 
     # Order matters: narrower / deep-link handlers before broad catch-alls.
+    # Payments early: successful_payment / pre_checkout must not be shadowed.
+    dp.include_router(payments_router)
     dp.include_router(client_router)
     dp.include_router(referral_share_router)
     dp.include_router(chatgpt_router)
@@ -65,7 +67,6 @@ def register_routers(dp: Dispatcher) -> None:
     dp.include_router(copy_news_router)
     dp.include_router(clone_settings_router)
     dp.include_router(copy_mirror_publish_router)
-    dp.include_router(payments_router)
     dp.include_router(add_channel_router)
     dp.include_router(admin_router)
     dp.include_router(mailing_router)

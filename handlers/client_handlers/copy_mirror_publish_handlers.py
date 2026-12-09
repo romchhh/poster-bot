@@ -151,7 +151,9 @@ async def mirror_improve_via_ai(callback: types.CallbackQuery, state: FSMContext
 
     reason = denial(callback.from_user.id, "ai")
     if reason:
-        await callback.answer(reason, show_alert=True)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(callback, reason, feature="ai")
         return
 
     extras = get_copy_mirror_pending_extras(pk)

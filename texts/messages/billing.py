@@ -1,4 +1,4 @@
-"""User notices for plans, tokens, and referral bonuses."""
+"""User notices for plans, tokens, Stars buy flow, and referral bonuses."""
 
 from __future__ import annotations
 
@@ -8,6 +8,62 @@ from utils.ui_emoji import E
 
 def _fmt_ends(ends_at: str | None) -> str:
     return format_user_datetime(ends_at)
+
+
+def buy_hub(*, title: str, tokens: float, active: bool, ends_at: str | None) -> str:
+    status = "активний" if active else "немає"
+    ends_line = f"\n{E.calendar} Діє до: <b>{_fmt_ends(ends_at)}</b>" if ends_at else ""
+    return (
+        f"💳 <b>Покупка через Telegram Stars</b>\n\n"
+        f"Тариф: <b>{title}</b> · {status}{ends_line}\n"
+        f"Токени: <b>{tokens:g}</b>\n\n"
+        f"Оплата зірками прямо в Telegram — без карток і реквізитів.\n"
+        f"Оберіть розділ:"
+    )
+
+
+def buy_plans_screen(*, title: str, active: bool, features_html: str) -> str:
+    cur = f"Зараз: <b>{title}</b>" + (" (активний)" if active else "")
+    return (
+        f"💎 <b>Тарифи · 30 днів</b>\n\n"
+        f"{cur}\n\n"
+        f"{features_html}\n\n"
+        f"Оплата Telegram Stars. Якщо купуєте нижчий тариф при активному вищому — "
+        f"дні додаються без зниження тарифу."
+    )
+
+
+def buy_tokens_screen(*, tokens: float) -> str:
+    return (
+        f"🪙 <b>Пакети токенів</b>\n\n"
+        f"Баланс: <b>{tokens:g}</b>\n\n"
+        f"Токени витрачаються на AI-тексти, генерацію зображень і пошук.\n"
+        f"Оплата Telegram Stars — зарахування миттєве."
+    )
+
+
+def buy_item_preview(*, title: str, description: str, stars: int, note: str = "") -> str:
+    extra = f"\n\n{note}" if note else ""
+    return (
+        f"⭐ <b>{title}</b>\n\n"
+        f"{description}\n\n"
+        f"До сплати: <b>{stars}</b> Stars{extra}"
+    )
+
+
+def plan_effect_note(*, effect: str, current_title: str, buy_title: str) -> str:
+    if effect == "activate":
+        return f"Після оплати активується <b>{buy_title}</b>."
+    if effect == "renew":
+        return f"Продовжить ваш <b>{current_title}</b> на +30 днів (+ токени тарифу)."
+    if effect == "upgrade":
+        return f"Апгрейд: <b>{current_title}</b> → <b>{buy_title}</b> (+ дні й токени)."
+    if effect == "extend_keep":
+        return (
+            f"У вас активний <b>{current_title}</b>. Купівля <b>{buy_title}</b> "
+            f"додасть дні й токени пакета <b>без зниження</b> тарифу."
+        )
+    return ""
 
 
 def plan_granted(*, title: str, days: int, ends_at: str | None, tokens: float, balance: float) -> str:

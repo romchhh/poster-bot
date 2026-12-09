@@ -51,7 +51,9 @@ _SCENARIO_TITLES = {v["title"]: k for k, v in SCENARIOS.items()}
 async def _hub_payload(user_id: int) -> tuple[str, types.InlineKeyboardMarkup] | tuple[str, None]:
     reason = denial(user_id, "ai")
     if reason:
-        return cgpt_msg.ACCESS_DENIED, None
+        from utils.billing_ux import get_denial_keyboard
+
+        return cgpt_msg.ACCESS_DENIED, get_denial_keyboard(feature="ai")
     info = snapshot(user_id)
     sessions = list_sessions(user_id)
     customs = list_user_prompts(user_id)

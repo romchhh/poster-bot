@@ -1,4 +1,4 @@
-"""Plans, tokens, blocks, and referral rewards. Issued by an admin, not by checkout."""
+"""Plans, tokens, blocks, referral rewards, and Telegram Stars checkout."""
 
 from __future__ import annotations
 
@@ -13,6 +13,16 @@ PLANS = {
     "start": {"title": "START", "channels": None, "emoji": 1, "tokens": 0, "ai": False, "editors": False, "posting": True},
     "pro": {"title": "PRO", "channels": None, "emoji": 3, "tokens": 150, "ai": True, "editors": False, "posting": True},
     "ultra": {"title": "ULTRA", "channels": None, "emoji": 10, "tokens": 500, "ai": True, "editors": True, "posting": True},
+}
+
+# Вищий ранг = сильніший тариф (для Stars upgrade / anti-downgrade).
+PLAN_RANK = {
+    "none": 0,
+    "trial": 1,
+    "beta": 2,
+    "start": 3,
+    "pro": 4,
+    "ultra": 5,
 }
 
 TOKEN_COSTS = {
@@ -67,23 +77,51 @@ def create_billing_tables() -> None:
             charge_id TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL,
             payload TEXT,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            stars INTEGER,
+            kind TEXT
         );
         """
     )
     conn.commit()
+    for col_sql in (
+        "ALTER TABLE stars_payments ADD COLUMN stars INTEGER",
+        "ALTER TABLE stars_payments ADD COLUMN kind TEXT",
+    ):
+        try:
+            cursor.execute(col_sql)
+            conn.commit()
+        except Exception:
+            pass
 
 
-def try_record_stars_payment(charge_id: str, user_id: int, payload: str) -> bool:
+def try_record_stars_payment(
+    charge_id: str,
+    user_id: int,
+    payload: str,
+    *,
+    stars: int | None = None,
+    kind: str | None = None,
+) -> bool:
     """True якщо charge_id новий (можна нараховувати). False = вже оброблено."""
-    if not charge_id:
-        return False
+    cid = (charge_id or "").strip()
+    if not cid:
+        # Не відмовляємо в нарахуванні через порожній id — стабільний fallback.
+        cid = f"fallback:{int(user_id)}:{(payload or '')[:80]}"
     cursor.execute(
         """
-        INSERT OR IGNORE INTO stars_payments (charge_id, user_id, payload, created_at)
-        VALUES (?, ?, ?, ?)
+        INSERT OR IGNORE INTO stars_payments
+        (charge_id, user_id, payload, created_at, stars, kind)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        (str(charge_id), int(user_id), payload or "", _fmt(_now())),
+        (
+            str(cid),
+            int(user_id),
+            payload or "",
+            _fmt(_now()),
+            int(stars) if stars is not None else None,
+            kind,
+        ),
     )
     conn.commit()
     return cursor.rowcount == 1
@@ -187,16 +225,16 @@ def _reason(info: dict, feature: str) -> str | None:
         return "Акаунт заблоковано. Напишіть у підтримку."
     if feature == "ai":
         if not info["active"]:
-            return "Потрібна активна підписка. Її видає адміністратор."
+            return "Потрібна активна підписка. Купіть у Профіль → Купити через Stars."
         if not info["ai"]:
-            return "AI доступний на PRO, ULTRA і в беті."
+            return "AI доступний на PRO / ULTRA. Оновіть тариф через Stars у профілі."
         return None
     if feature == "editors":
         if not info["editors"]:
             return "Редакторів каналу може додавати лише тариф ULTRA."
         return None
     if not info["posting"]:
-        return "Потрібна активна підписка. Її видає адміністратор."
+        return "Потрібна активна підписка. Купіть у Профіль → Купити через Stars."
     return None
 
 
@@ -219,7 +257,10 @@ def spend_tokens(user_id: int, kind: str) -> str | None:
         return reason
     cost = TOKEN_COSTS[kind]
     if info["tokens"] + 1e-9 < cost:
-        return f"Не вистачає токенів: потрібно {cost:g}, на балансі {info['tokens']:g}."
+        return (
+            f"Не вистачає токенів: потрібно {cost:g}, на балансі {info['tokens']:g}. "
+            f"Купіть пакет у Профіль → Stars."
+        )
     cursor.execute(
         "UPDATE user_billing SET token_balance = token_balance - ? WHERE user_id = ?",
         (cost, int(user_id)),
@@ -259,16 +300,33 @@ def _add_days(user_id: int, days: int, *, as_plan: str | None = None, count_bonu
     return _fmt(ends)
 
 
-def grant_plan(user_id: int, plan: str, days: int, actor_id: int | None = None) -> list[tuple[int, str]]:
+def grant_plan(
+    user_id: int,
+    plan: str,
+    days: int,
+    actor_id: int | None = None,
+    *,
+    prevent_downgrade: bool = True,
+) -> list[tuple[int, str]]:
+    """Активує/продовжує тариф. За замовчуванням не знижує активний вищий план."""
     if plan not in PLANS or plan == "none":
         raise ValueError(plan)
     _ensure(user_id)
     info = snapshot(user_id)
     base = _now()
     current_ends = _parse(info.get("ends_at"))
-    if current_ends and current_ends > base and info.get("stored_plan") not in (None, "none"):
+    current_plan = info.get("stored_plan") or "none"
+    active_higher = (
+        bool(info.get("active"))
+        and current_ends is not None
+        and current_ends > base
+        and PLAN_RANK.get(current_plan, 0) > PLAN_RANK.get(plan, 0)
+    )
+    effective_plan = current_plan if (prevent_downgrade and active_higher) else plan
+    if current_ends and current_ends > base and current_plan not in (None, "none"):
         base = current_ends
     ends = base + timedelta(days=int(days))
+    # Токени пакета — завжди від купленого SKU (навіть якщо план не знижуємо).
     included = PLANS[plan]["tokens"]
     cursor.execute(
         """
@@ -276,11 +334,15 @@ def grant_plan(user_id: int, plan: str, days: int, actor_id: int | None = None) 
         SET plan = ?, ends_at = ?, token_balance = token_balance + ?, blocked = 0
         WHERE user_id = ?
         """,
-        (plan, _fmt(ends), included, int(user_id)),
+        (effective_plan, _fmt(ends), included, int(user_id)),
     )
     conn.commit()
-    _log(user_id, "grant", f"{plan} +{days}д +{included} токенів", actor_id)
-    notes = []
+    detail = f"{effective_plan} +{days}д +{included} токенів"
+    if effective_plan != plan:
+        detail += f" (куплено {plan}, даунгрейд заблоковано)"
+    _log(user_id, "grant", detail, actor_id)
+    notes: list[tuple[int, str]] = []
+    # Реферальний бонус — за фактично куплений платний план (PRO/ULTRA).
     if plan in PAID_REFERRAL_TOKENS:
         notes.extend(_reward_paid_plan(int(user_id), plan))
     return notes
@@ -379,7 +441,10 @@ def transfer_tokens(
     if not info.get("editors"):
         return "Передача токенів доступна лише на ULTRA."
     if info["tokens"] + 1e-9 < amount:
-        return f"Не вистачає токенів: на балансі {info['tokens']:g}."
+        return (
+            f"Не вистачає токенів: на балансі {info['tokens']:g}. "
+            f"Купіть пакет у Профіль → Stars."
+        )
     cursor.execute(
         "UPDATE user_billing SET token_balance = token_balance - ? WHERE user_id = ?",
         (float(amount), int(owner_id)),

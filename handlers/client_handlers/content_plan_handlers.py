@@ -281,7 +281,9 @@ async def content_plan_start(message: types.Message, state: FSMContext):
 
     reason = denial(user_id, "posting")
     if reason:
-        await message.answer(reason)
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(message, reason, feature="posting")
         return
     await state.clear()
 
@@ -1889,7 +1891,9 @@ async def execute_cp_publish_now(
         owner_uid = int(post_row[1])
         reason = denial(owner_uid, "posting")
         if reason:
-            await callback.answer(reason, show_alert=True)
+            from utils.billing_ux import reject_with_buy
+
+            await reject_with_buy(callback, reason, feature="posting")
             return
         if not claim_scheduled_post(post_id):
             await callback.answer("Вже публікується або оброблено.", show_alert=True)

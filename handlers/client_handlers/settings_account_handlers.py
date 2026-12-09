@@ -14,7 +14,6 @@ from keyboards.client_keyboards.settings_keyboards import (
     get_settings_main_keyboard,
     get_timezone_selection_keyboard,
 )
-from utils.datetime_ui import format_user_datetime
 from database_functions.client_db import (
     get_user_language,
     get_user_timezone,
@@ -49,7 +48,7 @@ def _profile_counts(user_id: int) -> tuple[int, int]:
 
 async def profile_payload_for(user: types.User) -> tuple[str, InlineKeyboardMarkup]:
     from app.runtime import bot
-    from database_functions.billing_db import snapshot
+    from database_functions.billing_db import THRESHOLD_BONUS, snapshot
     from texts.messages.settings import profile_screen
 
     name = user.full_name or user.username or "Користувач"
@@ -58,6 +57,8 @@ async def profile_payload_for(user: types.User) -> tuple[str, InlineKeyboardMark
     me = await bot.get_me()
     username = me.username or ""
     link = f"https://t.me/{username}?start=ref_{user.id}" if username else f"ref_{user.id}"
+    next_goal = info.get("next_goal")
+    next_bonus = THRESHOLD_BONUS.get(next_goal) if next_goal else None
     text = profile_screen(
         name=name,
         user_id=user.id,
@@ -67,11 +68,19 @@ async def profile_payload_for(user: types.User) -> tuple[str, InlineKeyboardMark
         plan=info["title"],
         tokens=info["tokens"],
         bonus_days=info["bonus_days"],
-        next_goal=info["next_goal"],
+        next_goal=next_goal,
         link=link,
         low_tokens=info["tokens"] < 1,
+        ends_at=info.get("ends_at"),
+        active=bool(info.get("active")),
+        next_bonus_days=next_bonus[0] if next_bonus else None,
+        next_bonus_tokens=float(next_bonus[1]) if next_bonus else None,
     )
-    return text, get_profile_keyboard(link)
+    return text, get_profile_keyboard(
+        link,
+        active=bool(info.get("active")),
+        low_tokens=info["tokens"] < 1,
+    )
 
 
 async def profile_text_for(user: types.User) -> str:
@@ -103,23 +112,37 @@ async def add_channel_settings(callback: types.CallbackQuery, state: FSMContext)
 @router.callback_query(F.data == "settings_subscription")
 async def subscription_settings(callback: types.CallbackQuery, state: FSMContext):
     from database_functions.billing_db import snapshot
+    from texts.messages.settings import subscription_screen
 
     info = snapshot(callback.from_user.id)
-    limit = "без обмежень" if info["channel_limit"] is None else str(info["channel_limit"])
-    ends = "—"
-    if info["ends_at"]:
-        ends = format_user_datetime(info["ends_at"])
-    status = "активний" if info["active"] else "немає"
-    message_text = (
-        f"{E.gem} <b>Моя підписка</b>\n\n"
-        f"Тариф: <b>{info['title']}</b> · {status}\n"
-        f"{E.calendar} Діє до: {ends}\n"
-        f"Токени: <b>{info['tokens']:g}</b>\n"
-        f"{E.channel} Ліміт каналів: {limit}\n\n"
-        f"Тариф видає адміністратор."
+    message_text = subscription_screen(
+        title=info["title"],
+        active=bool(info["active"]),
+        ends_at=info.get("ends_at"),
+        tokens=float(info["tokens"]),
+        channel_limit=info.get("channel_limit"),
+    )
+    buy_label = (
+        "⭐ Продовжити / купити через Stars"
+        if info["active"]
+        else "⭐ Купити тариф через Stars"
     )
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=buy_label,
+                    callback_data="buy_menu",
+                    icon_custom_emoji_id=Icon.spark,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🪙 Пакети токенів",
+                    callback_data="buy_tokens",
+                    icon_custom_emoji_id=Icon.list,
+                )
+            ],
             [
                 InlineKeyboardButton(
                     text="Назад",
