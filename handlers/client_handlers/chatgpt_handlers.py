@@ -428,6 +428,8 @@ async def chatgpt_user_message(message: types.Message, state: FSMContext):
         await message.answer("Сесію втрачено. Відкрийте AI-асистент знову.")
         await state.clear()
         return
+    # Тримати FSM chatting на весь turn — щоб наступні повідомлення знову йшли в діалог.
+    await state.set_state(ChatGPTStates.chatting)
     show_apply = bool(data.get("chatgpt_apply_pending_id"))
     answer, err, _meta = await run_live_chat_turn(
         anchor=message,
@@ -437,6 +439,8 @@ async def chatgpt_user_message(message: types.Message, state: FSMContext):
         show_apply=show_apply,
         reply_to=message,
     )
+    await state.set_state(ChatGPTStates.chatting)
+    await state.update_data(chatgpt_session_id=int(sid))
     if err:
         return
     await state.update_data(

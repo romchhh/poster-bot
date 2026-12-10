@@ -246,6 +246,33 @@ async def alerts_manage(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("alerts_help_"))
+async def alerts_help(callback: types.CallbackQuery, state: FSMContext):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    from texts.messages.alerts import ALERTS_GUIDE_HTML
+    from utils.ui_emoji import Icon
+
+    channel_id = callback.data.removeprefix("alerts_help_")
+    await state.clear()
+    await callback.message.edit_text(
+        ALERTS_GUIDE_HTML,
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="Назад до тривог",
+                        callback_data=f"alerts_manage_{channel_id}",
+                        icon_custom_emoji_id=Icon.back,
+                    )
+                ]
+            ]
+        ),
+        disable_web_page_preview=True,
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("alerts_toggle_status_"))
 async def alerts_toggle_status(callback: types.CallbackQuery, state: FSMContext):
     channel_id = callback.data.removeprefix("alerts_toggle_status_")

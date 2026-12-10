@@ -172,9 +172,14 @@ class LiveAssistantReply:
     async def finish(self, answer: str, meta: dict[str, Any]) -> None:
         cancelled = bool(meta.get("cancelled") or meta.get("partial"))
         body = format_assistant_html(answer)
-        text = body + self._footer(meta, cancelled=cancelled)
+        cont = "\n\n<i>Можете писати далі — діалог триває.</i>"
+        text = body + self._footer(meta, cancelled=cancelled) + cont
         if cancelled and not body:
-            text = f"{E.warn} <b>Зупинено</b>" + self._footer(meta, cancelled=True)
+            text = (
+                f"{E.warn} <b>Зупинено</b>"
+                + self._footer(meta, cancelled=True)
+                + cont
+            )
         kb = get_assistant_actions_keyboard(
             self.session_id, show_apply_pending=self.show_apply
         )
