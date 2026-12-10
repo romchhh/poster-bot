@@ -82,6 +82,51 @@ DANGER_LEVEL_UA: dict[str, str] = {
 _DANGER_STORED = frozenset({"YELLOW", "RED"})
 
 
+def _normalize_danger_token(raw: Any) -> str | None:
+    """Red/Yellow/RED/жовтий… → 'red'|'yellow'|None."""
+    if raw is None:
+        return None
+    s = str(raw).strip().lower()
+    if not s:
+        return None
+    if s in {"red", "r", "червоний", "червона", "червоне"}:
+        return "red"
+    if s in {"yellow", "y", "жовтий", "жовта", "жовте"}:
+        return "yellow"
+    if "red" in s or "червон" in s:
+        return "red"
+    if "yellow" in s or "жовт" in s:
+        return "yellow"
+    return None
+
+
+def _level_code_from_item(lv: Any) -> str | None:
+    """Один елемент activeAlertLevels → 'red'|'yellow'|None."""
+    if isinstance(lv, dict):
+        for key in (
+            "alertLevel",
+            "alert_level",
+            "level",
+            "name",
+            "code",
+            "value",
+        ):
+            code = _normalize_danger_token(lv.get(key))
+            if code:
+                return code
+        # інколи приходить {"Red": true} / один непорожній value
+        for val in lv.values():
+            if isinstance(val, (dict, list, bool)) or val is None:
+                continue
+            code = _normalize_danger_token(val)
+            if code:
+                return code
+        return None
+    if isinstance(lv, str):
+        return _normalize_danger_token(lv)
+    return _normalize_danger_token(lv)
+
+
 def extract_alert_levels(alert: dict[str, Any]) -> set[str]:
     """activeAlertLevels → {'yellow','red',...}."""
     levels: set[str] = set()
@@ -91,12 +136,9 @@ def extract_alert_levels(alert: dict[str, Any]) -> set[str]:
     if not isinstance(raw, list):
         return levels
     for lv in raw:
-        if isinstance(lv, dict):
-            v = lv.get("alertLevel") or lv.get("alert_level") or ""
-            if v:
-                levels.add(str(v).lower())
-        elif isinstance(lv, str) and lv.strip():
-            levels.add(lv.strip().lower())
+        code = _level_code_from_item(lv)
+        if code:
+            levels.add(code)
     return levels
 
 
@@ -509,12 +551,19 @@ def normalize_alert_region(payload: dict[str, Any]) -> dict[str, Any] | None:
         levels_norm: list[dict[str, str]] = []
         if isinstance(levels_raw, list):
             for lv in levels_raw:
+                code = _level_code_from_item(lv)
+                if not code:
+                    continue
+                # Canonical Title-case як в Ukraine Alarm API ("Red"/"Yellow")
+                entry: dict[str, str] = {"alertLevel": code.capitalize()}
                 if isinstance(lv, dict):
-                    code = lv.get("alertLevel") or lv.get("alert_level")
-                    if code:
-                        levels_norm.append({"alertLevel": str(code)})
-                elif isinstance(lv, str) and lv.strip():
-                    levels_norm.append({"alertLevel": lv.strip()})
+                    reason = lv.get("reason")
+                    created = lv.get("createdAt") or lv.get("created_at")
+                    if reason is not None:
+                        entry["reason"] = str(reason)
+                    if created is not None:
+                        entry["createdAt"] = str(created)
+                levels_norm.append(entry)
         active.append(
             {
                 "regionId": str(a_rid if a_rid is not None else rid),

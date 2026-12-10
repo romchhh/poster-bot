@@ -63,15 +63,61 @@ def alerts_http_port() -> int:
         return 8080
 
 
+_last_webhook_register: dict[str, Any] = {
+    "ok": None,
+    "method": None,
+    "status": None,
+    "url": None,
+    "error": None,
+}
+
+
+def last_webhook_register_info() -> dict[str, Any]:
+    return dict(_last_webhook_register)
+
+
+def _set_register_info(
+    *,
+    ok: bool,
+    method: str | None,
+    status: int | None,
+    url: str,
+    error: str | None = None,
+) -> None:
+    _last_webhook_register.update(
+        {
+            "ok": ok,
+            "method": method,
+            "status": status,
+            "url": url,
+            "error": error,
+        }
+    )
+
+
 async def register_ukraine_alarm_webhook(url: str | None = None) -> bool:
-    """POST then PATCH webHookUrl at Ukraine Alarm API (retries on 429)."""
+    """
+    Підписка на webhook Ukraine Alarm (1 URL на API-ключ).
+
+    Важливо:
+    - POST = перша підписка
+    - PATCH = оновити/підтвердити URL існуючої підписки
+    - Раніше при POST 200 ми одразу return True і НЕ робили PATCH.
+      Якщо підписка вже була (або «зламалась» після помилок доставки),
+      POST часто нічого не змінює → вебхуки перестають приходити.
+    - Ліміт API ~1 req/хв на ключ (разом із GET /alerts) — між спробами чекаємо.
+    """
     key = alerts_key()
     if not key:
         logger.error("ALERTS_KEY missing — cannot register webhook")
+        _set_register_info(ok=False, method=None, status=None, url="", error="no ALERTS_KEY")
         return False
     target = (url or alerts_webhook_url()).strip()
     if not target.startswith("https://"):
         logger.error("Webhook URL must be https:// (got %s)", target)
+        _set_register_info(
+            ok=False, method=None, status=None, url=target, error="url must be https"
+        )
         return False
     headers = {
         "Authorization": key,
@@ -85,47 +131,107 @@ async def register_ukraine_alarm_webhook(url: str | None = None) -> bool:
             method, f"{_ALERTS_API}/webhook", headers=headers, json=body
         )
 
-    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-        for attempt in range(3):
-            post = await _once(client, "POST")
-            if post.status_code in (200, 201, 204):
-                logger.info("Ukraine Alarm webhook registered (POST): %s", target)
-                return True
-            if post.status_code == 429:
-                wait = 65 if attempt == 0 else 70
-                logger.warning("Ukraine Alarm POST 429 — wait %ss (attempt %s)", wait, attempt + 1)
-                await asyncio.sleep(wait)
-                continue
-            if post.status_code in (400, 409, 422):
-                logger.info(
-                    "Ukraine Alarm POST webhook %s — trying PATCH. body=%s",
-                    post.status_code,
-                    (post.text or "")[:200],
-                )
-            else:
-                logger.warning(
-                    "Ukraine Alarm POST webhook %s: %s",
-                    post.status_code,
-                    (post.text or "")[:300],
-                )
-            break
+    async def _with_429_retries(
+        client: httpx.AsyncClient, method: str, *, attempts: int = 3
+    ) -> httpx.Response:
+        last: httpx.Response | None = None
+        for attempt in range(attempts):
+            last = await _once(client, method)
+            if last.status_code != 429:
+                return last
+            wait = 65 if attempt == 0 else 70
+            logger.warning(
+                "Ukraine Alarm %s webhook 429 — wait %ss (attempt %s)",
+                method,
+                wait,
+                attempt + 1,
+            )
+            await asyncio.sleep(wait)
+        assert last is not None
+        return last
 
-        for attempt in range(3):
-            patch = await _once(client, "PATCH")
-            if patch.status_code in (200, 201, 204):
-                logger.info("Ukraine Alarm webhook updated (PATCH): %s", target)
-                return True
-            if patch.status_code == 429:
-                wait = 65 if attempt == 0 else 70
-                logger.warning("Ukraine Alarm PATCH 429 — wait %ss (attempt %s)", wait, attempt + 1)
-                await asyncio.sleep(wait)
-                continue
-            logger.error(
-                "Ukraine Alarm PATCH webhook failed %s: %s",
+    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+        # 1) PATCH першим — оновлює URL уже існуючої підписки (типовий prod-кейс).
+        patch = await _with_429_retries(client, "PATCH")
+        if patch.status_code in (200, 201, 204):
+            logger.info("Ukraine Alarm webhook updated (PATCH): %s", target)
+            _set_register_info(ok=True, method="PATCH", status=patch.status_code, url=target)
+            return True
+
+        patch_body = (patch.text or "")[:240]
+        # Немає підписки / некоректний стан → створюємо POST.
+        if patch.status_code in (400, 404, 409, 422):
+            logger.info(
+                "Ukraine Alarm PATCH %s — creating via POST. body=%s",
                 patch.status_code,
-                (patch.text or "")[:300],
+                patch_body,
+            )
+        elif patch.status_code == 429:
+            logger.error("Ukraine Alarm PATCH still 429 after retries")
+            _set_register_info(
+                ok=False,
+                method="PATCH",
+                status=429,
+                url=target,
+                error=patch_body or "429",
             )
             return False
+        else:
+            logger.warning(
+                "Ukraine Alarm PATCH webhook %s: %s — trying POST",
+                patch.status_code,
+                patch_body,
+            )
+
+        # Пауза: той самий ключ ділить ліміт із GET /alerts.
+        await asyncio.sleep(2)
+        post = await _with_429_retries(client, "POST")
+        if post.status_code in (200, 201, 204):
+            logger.info("Ukraine Alarm webhook registered (POST): %s", target)
+            _set_register_info(ok=True, method="POST", status=post.status_code, url=target)
+            return True
+
+        # POST «вже існує» → ще раз PATCH після паузи на ліміт.
+        if post.status_code in (400, 409, 422):
+            logger.info(
+                "Ukraine Alarm POST %s (already subscribed?) — retry PATCH. body=%s",
+                post.status_code,
+                (post.text or "")[:240],
+            )
+            await asyncio.sleep(65)
+            patch2 = await _with_429_retries(client, "PATCH")
+            if patch2.status_code in (200, 201, 204):
+                logger.info("Ukraine Alarm webhook updated (PATCH retry): %s", target)
+                _set_register_info(
+                    ok=True, method="PATCH", status=patch2.status_code, url=target
+                )
+                return True
+            _set_register_info(
+                ok=False,
+                method="PATCH",
+                status=patch2.status_code,
+                url=target,
+                error=(patch2.text or "")[:240],
+            )
+            logger.error(
+                "Ukraine Alarm webhook register failed after POST+PATCH: %s %s",
+                patch2.status_code,
+                (patch2.text or "")[:240],
+            )
+            return False
+
+        _set_register_info(
+            ok=False,
+            method="POST",
+            status=post.status_code,
+            url=target,
+            error=(post.text or "")[:240],
+        )
+        logger.error(
+            "Ukraine Alarm POST webhook failed %s: %s",
+            post.status_code,
+            (post.text or "")[:300],
+        )
         return False
 
 
@@ -290,6 +396,7 @@ async def handle_health(request: web.Request) -> web.Response:
             "ok": True,
             "service": "skypost-alerts",
             "webhook": alerts_webhook_url(),
+            "webhook_register": last_webhook_register_info(),
             "status_page": alerts_webhook_url(),
             "referral_share": share_url,
         }

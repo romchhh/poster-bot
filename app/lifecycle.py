@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from aiogram import Bot
@@ -15,7 +16,8 @@ async def register_jobs(bot_instance: Bot) -> None:
     from utils.copy_utils.news_api_poll import poll_news_api_and_deliver
     from utils.news_api import ODB_NEWS_POLL_INTERVAL_MINUTES
     from utils.scheduler import check_and_publish_scheduled_posts
-    from utils.alerts_service import process_collection_posts
+    from utils.alerts_service import process_alert_changes, process_collection_posts
+    from utils.alerts_webhook import register_ukraine_alarm_webhook
 
     ensure_scheduler_started()
 
@@ -46,13 +48,39 @@ async def register_jobs(bot_instance: Bot) -> None:
         id="poll_news_api_geo",
         replace_existing=True,
     )
-    # Start/end alerts come via Ukraine Alarm webhook; only collection posts stay on cron.
+    # Webhook може мовчати днями — підтягуємо знімок GET /alerts (~1 req/хв ліміт API).
+    scheduler.add_job(
+        process_alert_changes,
+        "interval",
+        seconds=90,
+        kwargs={"use_network": True},
+        id="alerts_api_reconcile",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.add_job(
         process_collection_posts,
         "interval",
         minutes=5,
         id="alerts_collection_posts",
         replace_existing=True,
+    )
+
+    async def _reregister_ukraine_alarm_webhook() -> None:
+        ok = await register_ukraine_alarm_webhook()
+        logger.info(
+            "Ukraine Alarm webhook re-register: %s", "OK" if ok else "FAILED"
+        )
+
+    scheduler.add_job(
+        _reregister_ukraine_alarm_webhook,
+        "interval",
+        hours=6,
+        id="alerts_webhook_reregister",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
     )
 
     def _purge_geo_seen() -> None:
@@ -134,6 +162,12 @@ async def on_startup(*_args) -> None:
 
     try:
         await start_alerts_http_server()
+        # Спочатку GET /alerts (bootstrap), потім webhook.
+        # Один ALERTS_KEY ≈ 1 req/хв: якщо навпаки — PATCH/POST webhook ловить 429
+        # і ми помилково вважали підписку OK після «порожнього» POST 200.
+        await bootstrap_ukraine_alarm_snapshot()
+        await process_alert_changes(use_network=False, seed_only=True)
+        await asyncio.sleep(65)
         registered = await register_ukraine_alarm_webhook()
         logger.info(
             "Ukraine Alarm webhook %s → %s",
@@ -148,10 +182,6 @@ async def on_startup(*_args) -> None:
                 f"Не вдалося зареєструвати webhook → {alerts_webhook_url()}",
                 alert_key="ukraine_alarm_webhook_register",
             )
-        # Повна ініціалізація БД тривог з API (жовті/червоні рівні).
-        # seed_only: не постимо «старт» для вже активних (Київ тощо) — лише sync стану.
-        await bootstrap_ukraine_alarm_snapshot()
-        await process_alert_changes(use_network=False, seed_only=True)
     except Exception as e:
         logger.exception("Ukraine Alarm webhook startup failed")
         try:

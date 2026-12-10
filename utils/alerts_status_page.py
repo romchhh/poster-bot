@@ -140,8 +140,20 @@ def _type_label(code: str) -> str:
     return ALERT_TYPE_UA.get(code, code)
 
 
+def _snapshot_age_seconds(updated_at: str | None) -> float | None:
+    """Вік updated_at (формат dd.mm.YYYY HH:MM:SS, Київ) у секундах."""
+    if not updated_at:
+        return None
+    try:
+        dt = datetime.strptime(updated_at.strip(), "%d.%m.%Y %H:%M:%S")
+        dt = dt.replace(tzinfo=ZoneInfo("Europe/Kyiv"))
+        return max(0.0, (_kyiv_now() - dt).total_seconds())
+    except Exception:
+        return None
+
+
 async def load_alerts_snapshot() -> dict[str, Any]:
-    """Сторінка/карта — лише з БД (оновлюється webhook + рідкісний GET sync)."""
+    """Сторінка/карта — з локального знімка (webhook + periodic GET /alerts)."""
     data = peek_cached_ukraine_alerts() or []
     updated = get_ukraine_alarm_meta("updated_at")
     source = get_ukraine_alarm_meta("source") or "db"
@@ -151,6 +163,14 @@ async def load_alerts_snapshot() -> dict[str, Any]:
             "У БД ще немає знімка тривог. Дочекайтесь webhook або першого sync API "
             "(сторінка більше не бʼє ліміт 429)."
         )
+    else:
+        age = _snapshot_age_seconds(updated)
+        # Якщо знімок старший за ~15 хв — дані підозріло застарілі (нема sync/webhook).
+        if age is not None and age > 15 * 60:
+            mins = int(age // 60)
+            err = (
+                f"Знімок застарілий (~{mins} хв). Перевірте webhook і periodic GET /alerts."
+            )
     view = _build_view(data, cached=True, error=err)
     if updated:
         view["db_updated_at"] = updated
