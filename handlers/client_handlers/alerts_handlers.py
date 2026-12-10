@@ -13,6 +13,7 @@ from database_functions.alerts_db import (
     add_channel_alerts_settings,
     delete_channel_alerts_settings,
     get_channel_alerts_settings,
+    update_channel_alerts_direction_copy,
     update_channel_alerts_parse_all,
     update_channel_alerts_photo,
     update_channel_alerts_regions,
@@ -164,7 +165,10 @@ def _settings_summary(settings: dict) -> str:
         f"<b>🟡 Жовта:</b> {_kind_line('yellow', 'yellow_alert_text', 'yellow_alert_entities', yellow_preview)}\n"
         f"<b>🔴 Червона:</b> {_kind_line('red', 'red_alert_text', 'red_alert_entities', red_preview)}\n"
         f"<b>✅ Відбій:</b> {_kind_line('end', 'end_alert_text', 'end_alert_entities')}\n"
-        f"<b>Напрямок:</b> {_kind_line('direction', 'direction_alert_text', 'direction_alert_entities')}\n"
+        f"<b>Напрямок (шаблон):</b> {_kind_line('direction', 'direction_alert_text', 'direction_alert_entities')}\n"
+        f"<b>Копія напрямів:</b> "
+        f"{'✅ @povitryanatrivogaaa' if settings.get('direction_copy') else '☑️ вимкнено'}"
+        f" <i>(ракети/БПЛА по регіонах підписки, без апруву, з автопідписом)</i>\n"
         f"<b>Збір (кожні 30 хв):</b> {_kind_line('collection', 'collection_text', 'collection_entities')}"
     )
 
@@ -302,6 +306,26 @@ async def alerts_toggle_parse_all(callback: types.CallbackQuery, state: FSMConte
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("alerts_toggle_direction_copy_"))
+async def alerts_toggle_direction_copy(callback: types.CallbackQuery, state: FSMContext):
+    channel_id = callback.data.removeprefix("alerts_toggle_direction_copy_")
+    user_id = callback.from_user.id
+    settings = get_channel_alerts_settings(user_id, channel_id)
+    if not settings:
+        await callback.answer("❌ Немає налаштувань")
+        return
+    enabled = not bool(settings.get("direction_copy"))
+    update_channel_alerts_direction_copy(user_id, channel_id, enabled)
+    await state.clear()
+    if not await _show_alerts_manage(callback.message, user_id, channel_id):
+        await callback.answer("❌ Канал не знайдено", show_alert=True)
+        return
+    await callback.answer(
+        "Напрями увімкнено" if enabled else "Напрями вимкнено",
+        show_alert=False,
+    )
+
+
 @router.callback_query(F.data.startswith("alerts_regions_"))
 async def alerts_regions_menu(callback: types.CallbackQuery, state: FSMContext):
     channel_id = callback.data.removeprefix("alerts_regions_")
@@ -410,7 +434,13 @@ async def alerts_edit_text(callback: types.CallbackQuery, state: FSMContext):
         "<code>{oblast_name}</code> — область підписки\n"
         "<code>{region_type}</code> — область/район/громада\n"
         "<code>{alert_types}</code> — типи тривог\n"
-        "<code>{danger_level}</code> — жовта / червона",
+        "<code>{danger_level}</code> — жовта / червона"
+        + (
+            "\n<code>{source_text}</code> — фрагмент з @povitryanatrivogaaa "
+            "(якщо порожньо — поститься сам текст донора)"
+            if kind == "direction"
+            else ""
+        ),
         parse_mode="HTML",
         reply_markup=get_alerts_text_input_cancel_keyboard(channel_id, kind),
     )

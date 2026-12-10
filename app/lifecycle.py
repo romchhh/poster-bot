@@ -108,6 +108,12 @@ async def on_startup(*_args) -> None:
         logger.exception("Ukraine Alarm DB hydrate failed")
     await register_jobs(bot)
     await start_copy_mirror_monitor(bot)
+    try:
+        from utils.alerts_direction_monitor import start_alerts_direction_monitor
+
+        await start_alerts_direction_monitor(bot)
+    except Exception:
+        logger.exception("Alerts direction monitor failed to start")
 
     from utils.news_api import probe_odb_news_api_on_startup
     from utils.referral_share import ensure_referral_photo_file_id
@@ -142,9 +148,10 @@ async def on_startup(*_args) -> None:
                 f"Не вдалося зареєструвати webhook → {alerts_webhook_url()}",
                 alert_key="ukraine_alarm_webhook_register",
             )
-        # Повна ініціалізація БД тривог з API (жовті/червоні рівні)
+        # Повна ініціалізація БД тривог з API (жовті/червоні рівні).
+        # seed_only: не постимо «старт» для вже активних (Київ тощо) — лише sync стану.
         await bootstrap_ukraine_alarm_snapshot()
-        await process_alert_changes(use_network=False)
+        await process_alert_changes(use_network=False, seed_only=True)
     except Exception as e:
         logger.exception("Ukraine Alarm webhook startup failed")
         try:
@@ -170,6 +177,12 @@ async def on_shutdown(*_args) -> None:
         logger.debug("get_me during shutdown failed", exc_info=True)
 
     await stop_copy_mirror_monitor()
+    try:
+        from utils.alerts_direction_monitor import stop_alerts_direction_monitor
+
+        await stop_alerts_direction_monitor()
+    except Exception:
+        logger.debug("stop direction monitor failed", exc_info=True)
     await disconnect_telethon()
     try:
         await stop_alerts_http_server()

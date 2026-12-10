@@ -1031,6 +1031,11 @@ def _resolve_level_template(settings: dict, level: str) -> tuple[str, str | None
     )
 
 
+def _has_level_template(settings: dict, level: str) -> bool:
+    text, _ents, file_id, _mt = _resolve_level_template(settings, level)
+    return bool((text or "").strip() or file_id)
+
+
 async def send_level_alert_message(
     channel_id: str,
     region_id: str,
@@ -1038,18 +1043,24 @@ async def send_level_alert_message(
     settings: dict,
     *,
     level: str,
-) -> None:
-    """Пост жовтої або червоної тривоги (fallback на legacy start_alert_text)."""
+) -> bool:
+    """Пост жовтої або червоної тривоги. True якщо відправлено."""
     level = (level or "red").lower()
     text, ents, file_id, media_type = _resolve_level_template(settings, level)
     if not (text or "").strip() and not file_id:
-        return
+        logger.warning(
+            "alert start skipped channel=%s region=%s level=%s: empty yellow/red/start template",
+            channel_id,
+            region_id,
+            level,
+        )
+        return False
     payload = dict(alert_info)
     payload["danger_level"] = level
     text = _apply_placeholders(text or "", payload)
     html = _entities_to_html(text, ents) if text else ""
     try:
-        await _send_html(
+        return await _send_html(
             int(channel_id),
             html,
             media_file_id=file_id,
@@ -1057,29 +1068,30 @@ async def send_level_alert_message(
         )
     except (TypeError, ValueError):
         logger.warning("invalid channel_id %s", channel_id)
+        return False
 
 
 async def send_start_alert_message(
     channel_id: str, region_id: str, alert_info: dict, settings: dict
-) -> None:
+) -> bool:
     """Сумісність: старт = рівень з alert_info.danger_level."""
     level = alert_info.get("danger_level") or "red"
-    await send_level_alert_message(
+    return await send_level_alert_message(
         channel_id, region_id, alert_info, settings, level=str(level)
     )
 
 
 async def send_end_alert_message(
     channel_id: str, region_id: str, alert_info: dict, settings: dict
-) -> None:
+) -> bool:
     text = settings.get("end_alert_text") or ""
     file_id = settings.get("end_photo_file_id")
     if not text.strip() and not file_id:
-        return
+        return False
     text = _apply_placeholders(text, alert_info) if text else ""
     html = _entities_to_html(text, settings.get("end_alert_entities")) if text else ""
     try:
-        await _send_html(
+        return await _send_html(
             int(channel_id),
             html,
             media_file_id=file_id,
@@ -1087,6 +1099,7 @@ async def send_end_alert_message(
         )
     except (TypeError, ValueError):
         logger.warning("invalid channel_id %s", channel_id)
+        return False
 
 
 def _normalize_stored_danger(alert_type: str | None) -> str:
@@ -1146,11 +1159,16 @@ async def process_single_channel(
     channel_id: str,
     settings: dict,
     active_api: dict[str, dict[str, Any]],
+    *,
+    seed_only: bool = False,
 ) -> None:
     """
     Пости по кожному API-регіону (громада / район / область).
     Жовта і червона — окремі тексти; зміна рівня (yellow↔red) — новий пост.
     Підписка в UI — області; матчимо через resolve_oblast_key(api_region_id).
+
+    seed_only=True — лише синхронізувати active_alerts без постів (startup bootstrap),
+    щоб уже активний Київ не «зʼїв» справжній старт після рестарту.
     """
     rows = get_active_alerts_for_channel(user_id, channel_id)
     active_before = {str(a["region_id"]) for a in rows}
@@ -1176,9 +1194,30 @@ async def process_single_channel(
             new_level = "RED"
 
         if rid not in active_before:
-            await send_level_alert_message(
+            if seed_only:
+                add_active_alert(user_id, channel_id, rid, new_level)
+                active_before.add(rid)
+                level_before[rid] = new_level
+                continue
+            if not _has_level_template(settings, new_level.lower()):
+                logger.warning(
+                    "skip start mark channel=%s region=%s (%s) level=%s: no template",
+                    channel_id,
+                    rid,
+                    info.get("region_name"),
+                    new_level,
+                )
+                continue
+            sent = await send_level_alert_message(
                 channel_id, rid, info, settings, level=new_level.lower()
             )
+            if not sent:
+                logger.warning(
+                    "start post failed channel=%s region=%s — not marking active",
+                    channel_id,
+                    rid,
+                )
+                continue
             add_active_alert(user_id, channel_id, rid, new_level)
             active_before.add(rid)
             level_before[rid] = new_level
@@ -1186,11 +1225,29 @@ async def process_single_channel(
 
         prev_level = level_before.get(rid) or "RED"
         if prev_level != new_level:
-            await send_level_alert_message(
+            if seed_only:
+                add_active_alert(user_id, channel_id, rid, new_level)
+                level_before[rid] = new_level
+                continue
+            if not _has_level_template(settings, new_level.lower()):
+                # Рівень у БД оновлюємо, щоб не спамити на кожному sync, але пост не шлемо.
+                add_active_alert(user_id, channel_id, rid, new_level)
+                level_before[rid] = new_level
+                continue
+            sent = await send_level_alert_message(
                 channel_id, rid, info, settings, level=new_level.lower()
             )
-            add_active_alert(user_id, channel_id, rid, new_level)
-            level_before[rid] = new_level
+            if sent:
+                add_active_alert(user_id, channel_id, rid, new_level)
+                level_before[rid] = new_level
+
+    if seed_only:
+        # Під час bootstrap не шлемо відбої — лише прибираємо «зайві» якщо їх немає в API.
+        for rid in list(active_before):
+            if rid not in relevant_now:
+                remove_active_alert(user_id, channel_id, rid)
+                active_before.discard(rid)
+        return
 
     # Відбій по кожному регіону, якого більше немає в API
     for rid in list(active_before):
@@ -1213,11 +1270,14 @@ async def process_single_channel(
         active_before.discard(rid)
 
 
-async def process_alert_changes(*, use_network: bool = True) -> None:
+async def process_alert_changes(
+    *, use_network: bool = True, seed_only: bool = False
+) -> None:
     """
     Sync каналів із поточним знімком активних регіонів.
     use_network=True спочатку оновлює знімок API→БД навіть без підписаних каналів.
     use_network=False — лише кеш (після webhook upsert / після bootstrap).
+    seed_only=True — без постів (startup), лише вирівняти active_alerts.
     """
     if use_network:
         alerts_data = await get_ukraine_alerts_with_retry()
@@ -1225,12 +1285,14 @@ async def process_alert_changes(*, use_network: bool = True) -> None:
         alerts_data = peek_cached_ukraine_alerts()
 
     if alerts_data is None:
-        await process_collection_posts()
+        if not seed_only:
+            await process_collection_posts()
         return
 
     channels = get_active_alerts_channels()
     if not channels:
-        await process_collection_posts()
+        if not seed_only:
+            await process_collection_posts()
         return
 
     active_api = index_active_api_regions(alerts_data)
@@ -1241,7 +1303,9 @@ async def process_alert_changes(*, use_network: bool = True) -> None:
         if not channel.get("parse_all") and not (channel.get("regions") or []):
             continue
         try:
-            await process_single_channel(user_id, channel_id, channel, active_api)
+            await process_single_channel(
+                user_id, channel_id, channel, active_api, seed_only=seed_only
+            )
         except Exception:
             logger.exception("channel alerts %s", channel_id)
 
@@ -1251,4 +1315,5 @@ async def process_alert_changes(*, use_network: bool = True) -> None:
         if rid not in active_ids:
             _region_meta.pop(rid, None)
 
-    await process_collection_posts()
+    if not seed_only:
+        await process_collection_posts()

@@ -41,7 +41,17 @@ def get_alerts_main_keyboard(channel_id: int | str, settings: dict) -> InlineKey
             InlineKeyboardButton(text="📣 Пост збору", callback_data=f"alerts_collection_text_{cid}"),
         ],
         [
-            InlineKeyboardButton(text="🧭 Напрямок", callback_data=f"alerts_direction_text_{cid}"),
+            InlineKeyboardButton(text="🧭 Напрямок (шаблон)", callback_data=f"alerts_direction_text_{cid}"),
+        ],
+        [
+            InlineKeyboardButton(
+                text=(
+                    "✅ Напрями з @povitryanatrivogaaa: увімкнено"
+                    if settings.get("direction_copy")
+                    else "☑️ Напрями з @povitryanatrivogaaa: вимкнено"
+                ),
+                callback_data=f"alerts_toggle_direction_copy_{cid}",
+            ),
         ],
         [
             InlineKeyboardButton(

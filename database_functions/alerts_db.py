@@ -65,6 +65,7 @@ def create_alerts_tables() -> None:
         "ALTER TABLE channel_alerts ADD COLUMN direction_media_type TEXT DEFAULT 'photo'",
         "ALTER TABLE channel_alerts ADD COLUMN collection_photo_file_id TEXT",
         "ALTER TABLE channel_alerts ADD COLUMN collection_media_type TEXT DEFAULT 'photo'",
+        "ALTER TABLE channel_alerts ADD COLUMN direction_copy INTEGER DEFAULT 0",
     ):
         try:
             cursor.execute(col_sql)
@@ -167,7 +168,8 @@ _SETTINGS_SELECT = """
     yellow_photo_file_id, yellow_media_type,
     red_photo_file_id, red_media_type,
     direction_photo_file_id, direction_media_type,
-    collection_photo_file_id, collection_media_type
+    collection_photo_file_id, collection_media_type,
+    direction_copy
 """
 
 
@@ -219,6 +221,9 @@ def _row_to_settings(row: tuple) -> dict:
             media[key] = val or "photo"
         else:
             media[key] = val
+    direction_copy = 0
+    if len(extra) > 4 + len(media_keys):
+        direction_copy = extra[4 + len(media_keys)] or 0
     return {
         "id": _id,
         "channel_title": channel_title,
@@ -241,6 +246,7 @@ def _row_to_settings(row: tuple) -> dict:
         "last_collection_at": last_collection_at,
         "created_at": created_at,
         "updated_at": updated_at,
+        "direction_copy": bool(direction_copy),
         **media,
     }
 
@@ -416,6 +422,59 @@ def update_channel_alerts_parse_all(user_id: int, channel_id: str | int, parse_a
     except Exception as e:
         print(f"update_channel_alerts_parse_all: {e}")
         return False
+
+
+def update_channel_alerts_direction_copy(
+    user_id: int, channel_id: str | int, enabled: bool
+) -> bool:
+    try:
+        cursor.execute(
+            """
+            UPDATE channel_alerts SET direction_copy = ?, updated_at = ?
+            WHERE user_id = ? AND channel_id = ?
+            """,
+            (1 if enabled else 0, _now(), user_id, str(channel_id)),
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+    except Exception as e:
+        print(f"update_channel_alerts_direction_copy: {e}")
+        return False
+
+
+def list_direction_copy_channels() -> list[dict]:
+    """Активні канали з увімкненим копіюванням напрямків."""
+    try:
+        cursor.execute(
+            """
+            SELECT user_id, channel_id, channel_title, regions, parse_all,
+                   direction_alert_text, direction_alert_entities,
+                   direction_photo_file_id, direction_media_type
+            FROM channel_alerts
+            WHERE status = 'active' AND COALESCE(direction_copy, 0) = 1
+            """
+        )
+        out: list[dict] = []
+        for row in cursor.fetchall():
+            out.append(
+                {
+                    "user_id": row[0],
+                    "channel_id": row[1],
+                    "channel_title": row[2],
+                    "regions": json.loads(row[3]) if row[3] else [],
+                    "parse_all": bool(row[4]),
+                    "direction_alert_text": row[5],
+                    "direction_alert_entities": row[6],
+                    "direction_photo_file_id": row[7],
+                    "direction_media_type": (row[8] or "photo"),
+                    "direction_copy": True,
+                    "status": "active",
+                }
+            )
+        return out
+    except Exception as e:
+        print(f"list_direction_copy_channels: {e}")
+        return []
 
 
 def update_last_collection_at(user_id: int, channel_id: str | int) -> bool:
