@@ -420,7 +420,7 @@ def get_content_plan_post_actions_keyboard(post_type, post_id, language=None):
         keyboard.append(
             [
                 InlineKeyboardButton(
-                    text="↩️ Скасувати відкладку",
+                    text="Скасувати відкладку",
                     icon_custom_emoji_id=Icon.cancel,
                     callback_data=f"cp_unschedule:{post_id}",
                 )

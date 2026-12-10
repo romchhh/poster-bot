@@ -439,7 +439,7 @@ def get_reply_picker_keyboard(
     rows.append(
         [
             InlineKeyboardButton(
-                text="🔗 Посилання / forward",
+                text="Посилання / forward",
                 callback_data="pub_reply_link",
                 icon_custom_emoji_id=Icon.link,
             )

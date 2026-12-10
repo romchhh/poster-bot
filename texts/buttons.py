@@ -82,10 +82,10 @@ class ChatGPT:
     sessions = "Мої чати"
     end_chat = "Завершити чат"
     hub = "До AI-меню"
-    save_prompt = "💾 Зберегти як промпт"
-    regenerate = "🔄 Ще раз"
-    apply_pending = "📥 Вставити в апрув"
-    stop = "⏹ Зупинити"
+    save_prompt = "Зберегти як промпт"
+    regenerate = "Ще раз"
+    apply_pending = "Вставити в апрув"
+    stop = "Зупинити"
 
 
 class Support:
@@ -246,9 +246,9 @@ class Copy:
     select_all_channels = Post.select_all_channels
     confirm_and_publish = "Підтвердити та опублікувати"
     schedule_on_date = "Запланувати на дату"
-    manage_delete_all = "🗑 Видалити з усіх каналів"
-    manage_edit_text = "✏️ Змінити текст"
-    manage_edit_media = "🖼 Змінити медіа"
+    manage_delete_all = "Видалити з усіх каналів"
+    manage_edit_text = "Змінити текст"
+    manage_edit_media = "Змінити медіа"
     manage_hide = "Сховати меню"
     back_to_folders = "Назад до списку папок"
     back_to_folders_short = "Назад до папок"

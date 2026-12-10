@@ -40,7 +40,7 @@ def _back_row() -> list[list[InlineKeyboardButton]]:
     return [
         [
             InlineKeyboardButton(
-                text="◀️ Назад",
+                text="Назад",
                 callback_data="buy_menu",
                 icon_custom_emoji_id=Icon.back,
             )
@@ -60,14 +60,14 @@ def get_buy_hub_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="💎 Тарифи",
+                    text="Тарифи",
                     callback_data="buy_plans",
                     icon_custom_emoji_id=Icon.spark,
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🪙 Пакети токенів",
+                    text="Пакети токенів",
                     callback_data="buy_tokens",
                     icon_custom_emoji_id=Icon.list,
                 )
@@ -126,14 +126,14 @@ def get_buy_confirm_keyboard(payload: str) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ Оплатити Stars",
+                    text="Оплатити Stars",
                     callback_data=f"buy_stars_pay:{payload}",
                     icon_custom_emoji_id=Icon.spark,
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="◀️ Назад",
+                    text="Назад",
                     callback_data=back,
                     icon_custom_emoji_id=Icon.back,
                 )
@@ -149,7 +149,7 @@ def _after_payment_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="💳 Ще покупки",
+                    text="Ще покупки",
                     callback_data="buy_menu",
                     icon_custom_emoji_id=Icon.spark,
                 )

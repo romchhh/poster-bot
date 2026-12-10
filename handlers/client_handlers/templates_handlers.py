@@ -26,7 +26,7 @@ def _templates_kb(channel_id: int, items: list[dict]) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text="➕ Додати шаблон",
+                text="Додати шаблон",
                 callback_data=f"tpl_add_{channel_id}",
                 icon_custom_emoji_id=Icon.add,
             )

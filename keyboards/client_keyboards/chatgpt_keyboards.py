@@ -162,8 +162,9 @@ def get_prompts_keyboard(
                         callback_data=f"cgpt_pr_{int(p['id'])}",
                     ),
                     InlineKeyboardButton(
-                        text="🗑",
+                        text="Видалити",
                         callback_data=f"cgpt_prd_{int(p['id'])}",
+                        icon_custom_emoji_id=Icon.trash,
                     ),
                 ]
             )
@@ -171,7 +172,7 @@ def get_prompts_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="➕ Новий промпт",
+                    text="Новий промпт",
                     callback_data="cgpt_pr_add",
                     icon_custom_emoji_id=Icon.add,
                 )
@@ -256,10 +257,12 @@ def get_assistant_actions_keyboard(
             InlineKeyboardButton(
                 text=ChatGPT.save_prompt,
                 callback_data=f"cgpt_save_{session_id}",
+                icon_custom_emoji_id=Icon.doc,
             ),
             InlineKeyboardButton(
                 text=ChatGPT.regenerate,
                 callback_data=f"cgpt_regen_{session_id}",
+                icon_custom_emoji_id=Icon.refresh,
             ),
         ]
     ]
@@ -269,6 +272,7 @@ def get_assistant_actions_keyboard(
                 InlineKeyboardButton(
                     text=ChatGPT.apply_pending,
                     callback_data=f"cgpt_apply_{session_id}",
+                    icon_custom_emoji_id=Icon.ok,
                 )
             ]
         )
@@ -279,7 +283,7 @@ def get_prompt_detail_keyboard(prompt_id: int, *, builtin: bool) -> InlineKeyboa
     rows = [
         [
             InlineKeyboardButton(
-                text="▶️ Запустити з цим промптом",
+                text="Запустити з цим промптом",
                 callback_data=f"cgpt_prrun_{prompt_id}",
                 icon_custom_emoji_id=Icon.ok,
             )
@@ -289,12 +293,14 @@ def get_prompt_detail_keyboard(prompt_id: int, *, builtin: bool) -> InlineKeyboa
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="⭐ Обране",
+                    text="Обране",
                     callback_data=f"cgpt_prf_{prompt_id}",
+                    icon_custom_emoji_id=Icon.star,
                 ),
                 InlineKeyboardButton(
-                    text="🗑 Видалити",
+                    text="Видалити",
                     callback_data=f"cgpt_prd_{prompt_id}",
+                    icon_custom_emoji_id=Icon.trash,
                 ),
             ]
         )

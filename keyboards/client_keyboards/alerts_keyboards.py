@@ -65,14 +65,14 @@ def get_alerts_main_keyboard(channel_id: int | str, settings: dict) -> InlineKey
         ],
         [
             InlineKeyboardButton(
-                text="🗑 Видалити налаштування",
+                text="Видалити налаштування",
                 callback_data=f"alerts_delete_{cid}",
                 icon_custom_emoji_id=Icon.trash,
             )
         ],
         [
             InlineKeyboardButton(
-                text="◀️ До каналу",
+                text="До каналу",
                 icon_custom_emoji_id=Icon.settings,
                 callback_data=f"channel_settings_{channel_id}",
             )

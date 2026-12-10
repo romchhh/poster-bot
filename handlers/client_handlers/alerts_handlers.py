@@ -279,7 +279,7 @@ async def alerts_delete(callback: types.CallbackQuery, state: FSMContext):
             inline_keyboard=[
                 [
                     InlineKeyboardButton(
-                        text="◀️ До каналу",
+                        text="До каналу",
                         icon_custom_emoji_id=Icon.settings,
                         callback_data=f"channel_settings_{channel_id}",
                     )

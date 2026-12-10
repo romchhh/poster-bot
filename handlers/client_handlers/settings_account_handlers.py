@@ -138,7 +138,7 @@ async def subscription_settings(callback: types.CallbackQuery, state: FSMContext
             ],
             [
                 InlineKeyboardButton(
-                    text="🪙 Пакети токенів",
+                    text="Пакети токенів",
                     callback_data="buy_tokens",
                     icon_custom_emoji_id=Icon.list,
                 )

@@ -198,14 +198,14 @@ async def mirror_improve_via_ai(callback: types.CallbackQuery, state: FSMContext
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="⚡ Швидко покращити",
+                    text="Швидко покращити",
                     callback_data=f"cpyaitq_{pk}",
                     icon_custom_emoji_id=Icon.spark,
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="💬 Відкрити AI-чат",
+                    text="Відкрити AI-чат",
                     callback_data=f"cpyaitc_{pk}",
                     icon_custom_emoji_id=Icon.chat,
                 )
