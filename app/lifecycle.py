@@ -162,34 +162,40 @@ async def on_startup(*_args) -> None:
 
     try:
         await start_alerts_http_server()
-        # Спочатку GET /alerts (bootstrap), потім webhook.
-        # Один ALERTS_KEY ≈ 1 req/хв: якщо навпаки — PATCH/POST webhook ловить 429
-        # і ми помилково вважали підписку OK після «порожнього» POST 200.
+        # Bootstrap з кешу/API — без блокування старту. 429 → лишаємо hydrate з БД.
         await bootstrap_ukraine_alarm_snapshot()
         await process_alert_changes(use_network=False, seed_only=True)
-        await asyncio.sleep(65)
-        registered = await register_ukraine_alarm_webhook()
-        logger.info(
-            "Ukraine Alarm webhook %s → %s",
-            "OK" if registered else "FAILED",
-            alerts_webhook_url(),
-        )
-        if not registered:
-            from utils.admin_notifications import notify_service_unavailable
-
-            await notify_service_unavailable(
-                "Ukraine Alarm webhook",
-                f"Не вдалося зареєструвати webhook → {alerts_webhook_url()}",
-                alert_key="ukraine_alarm_webhook_register",
-            )
     except Exception as e:
-        logger.exception("Ukraine Alarm webhook startup failed")
+        logger.exception("Ukraine Alarm bootstrap failed")
         try:
             from utils.admin_notifications import notify_critical_error
 
             await notify_critical_error("Ukraine Alarm (startup)", e)
         except Exception:
             pass
+
+    # Webhook у фоні: PATCH/POST можуть чекати 429 (~1 req/хв) — polling не чекає.
+    async def _register_webhook_bg() -> None:
+        try:
+            await asyncio.sleep(70)
+            registered = await register_ukraine_alarm_webhook()
+            logger.info(
+                "Ukraine Alarm webhook %s → %s",
+                "OK" if registered else "FAILED",
+                alerts_webhook_url(),
+            )
+            if not registered:
+                from utils.admin_notifications import notify_service_unavailable
+
+                await notify_service_unavailable(
+                    "Ukraine Alarm webhook",
+                    f"Не вдалося зареєструвати webhook → {alerts_webhook_url()}",
+                    alert_key="ukraine_alarm_webhook_register",
+                )
+        except Exception:
+            logger.exception("Ukraine Alarm webhook background register failed")
+
+    asyncio.create_task(_register_webhook_bg(), name="ukraine-alarm-webhook-register")
 
     logger.info("Bot @%s is up", me.username)
 
