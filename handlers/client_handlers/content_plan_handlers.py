@@ -69,6 +69,7 @@ from utils.content_plan_utils import (
     format_post_preview,
     hydrate_media_from_channel,
     send_post_preview_to_user,
+    send_published_post_preview_to_user,
     parse_time_input_content_plan,
     post_data_from_scheduled_sqlite_row,
 )
@@ -1014,7 +1015,6 @@ async def view_post_actions(callback: types.CallbackQuery, state: FSMContext):
         ch = get_channel_by_id(channel_id)
         post_link = channel_post_link(ch, int(message_id))
         content_data = published_post_content_data(row)
-        preview = format_post_preview(content_data)
         source = "external"
         try:
             from database_functions.connection import cursor as _cur
@@ -1030,25 +1030,46 @@ async def view_post_actions(callback: types.CallbackQuery, state: FSMContext):
             source = "bot"
         src_mark = "📤 без бота" if source == "external" else "✅ через бота"
 
-        # Без зайвих повідомлень — панель дій прямо в поточному екрані
+        # Превʼю окремим повідомленням (медіа / HTML / кнопки), дії — наступним
         await state.update_data(
-            sent_post_message_id=None,
-            actions_message_id=callback.message.message_id,
+            content_plan_anchor_message_id=callback.message.message_id,
             viewing_post_type=post_type,
             viewing_post_id=post_id,
             selected_channel_id=int(channel_id),
-            content_plan_anchor_message_id=callback.message.message_id,
         )
-        await callback.message.edit_text(
-            text=(
+        sent_post = None
+        try:
+            sent_post = await send_published_post_preview_to_user(
+                callback.bot,
+                callback.from_user.id,
+                channel_id=int(channel_id),
+                message_id=int(message_id),
+                content_data=content_data,
+            )
+        except Exception as e:
+            print(f"published preview error: {e}")
+
+        actions_kb = get_content_plan_post_actions_keyboard(
+            post_type, post_id, post_link=post_link
+        )
+        actions_text = (
+            f"{E.settings} <b>Пост</b> · {src_mark}\n\nОберіть дію:"
+            if sent_post
+            else (
                 f"{E.settings} <b>Пост</b> · {src_mark}\n\n"
-                f"{preview}"
-            ),
+                f"{format_post_preview(content_data)}\n\nОберіть дію:"
+            )
+        )
+        actions_message = await callback.bot.send_message(
+            chat_id=callback.from_user.id,
+            text=actions_text,
             parse_mode="HTML",
-            reply_markup=get_content_plan_post_actions_keyboard(
-                post_type, post_id, post_link=post_link
-            ),
+            reply_markup=actions_kb,
             disable_web_page_preview=True,
+        )
+        await state.update_data(
+            sent_post_message_id=sent_post.message_id if sent_post else None,
+            actions_message_id=actions_message.message_id,
         )
         await state.set_state(ContentPlan.viewing_post)
         await callback.answer()
@@ -1291,6 +1312,12 @@ async def cp_edit_published(callback: types.CallbackQuery, state: FSMContext):
         edit_data["text"] = hydrated_text
 
     data = await state.get_data()
+    preview_mid = data.get("sent_post_message_id")
+    if preview_mid:
+        try:
+            await callback.bot.delete_message(callback.from_user.id, preview_mid)
+        except Exception:
+            pass
     await state.update_data(
         edit_post_data=edit_data,
         cp_r_scope=data.get("content_plan_scope", "channel"),

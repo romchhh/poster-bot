@@ -143,14 +143,7 @@ async def send_published_post_preview_to_user(
     message_id: int,
     content_data: dict,
 ) -> Any:
-    """Превʼю опублікованого поста: file_id з БД або copy з каналу."""
-    has_files = bool(
-        content_data.get("media_files")
-        or content_data.get("media_file_id")
-    )
-    if has_files:
-        return await send_post_preview_to_user(bot, user_id, content_data)
-
+    """Превʼю опублікованого поста: copy з каналу (медіа/HTML/кнопки), інакше з БД."""
     settings = content_data.get("settings") or {}
     msg_ids = settings.get("message_ids")
     if not isinstance(msg_ids, list) or not msg_ids:
