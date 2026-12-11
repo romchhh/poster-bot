@@ -626,11 +626,11 @@ def get_auto_signatures_list_keyboard(
     hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
     sfx = "|cpy" if from_copy_manage else ""
     rows = []
-    for row in signatures:
+    for i, row in enumerate(signatures, start=1):
         sid = row[0]
-        name = (row[2] or "Автопідпис").strip() or "Автопідпис"
         is_default = bool(row[6]) if len(row) > 6 else False
-        label = f"⭐ {name}" if is_default else name
+        # У кнопках немає HTML/premium emoji — короткі мітки; повний текст у повідомленні
+        label = f"⭐ Підпис {i}" if is_default else f"Підпис {i}"
         rows.append(
             [
                 InlineKeyboardButton(

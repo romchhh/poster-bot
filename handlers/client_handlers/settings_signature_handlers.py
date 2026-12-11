@@ -104,19 +104,18 @@ def _list_screen_content(
         )
         return text, keyboard
 
+    # Один рядок на підпис — HTML з преміум-емодзі, без дубля «назва + превʼю»
     lines = []
-    for row in signatures:
-        name = html.escape((row[2] or "Автопідпис").strip() or "Автопідпис")
-        mark = "⭐ " if _sig_is_default(row) else "• "
-        preview = safe_truncate_html(row[3] or "", 80)
-        lines.append(f"{mark}<b>{name}</b>\n{preview}")
+    for i, row in enumerate(signatures, start=1):
+        mark = "⭐ " if _sig_is_default(row) else f"{i}. "
+        preview = safe_truncate_html(row[3] or "", 120).strip() or "<i>порожній</i>"
+        lines.append(f"{mark}{preview}")
     text = (
-        f"{E.sign} <b>АВТОПІДПИСИ</b>\n\n"
+        f"{E.sign} <b>АВТОПІДПИСИ</b> · {len(signatures)}\n\n"
         f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n\n"
         + "\n\n".join(lines)
         + f"\n\n{manual_line}\n\n"
-        "<i>⭐ — дефолтний (ручні пости + формат каналу). "
-        "У створенні поста можна обрати будь-який.</i>"
+        "<i>⭐ — дефолтний. Натисніть підпис нижче, щоб змінити.</i>"
     )
     keyboard = get_auto_signatures_list_keyboard(
         channel_id,
@@ -137,7 +136,7 @@ def _auto_signature_manage_screen_content(
     signature_info = get_auto_signature_by_id(signature_id)
     if not signature_info:
         return None
-    _sig_id, channel_id, signature_name, signature_text, _enabled, *_rest = signature_info
+    _sig_id, channel_id, _signature_name, signature_text, _enabled, *_rest = signature_info
     is_default = _sig_is_default(signature_info)
     channel_info = get_channel_by_id(channel_id, user_id=user_id)
     if not channel_info:
@@ -149,13 +148,13 @@ def _auto_signature_manage_screen_content(
     default_line = (
         f"⭐ <b>{Settings.autosign_default}</b>"
         if is_default
-        else f"<i>Не дефолтний — можна призначити.</i>"
+        else "<i>Не дефолтний — можна призначити.</i>"
     )
     message_text = (
-        f"{E.sign} <b>{html.escape(signature_name or 'Автопідпис')}</b>\n\n"
+        f"{E.sign} <b>Автопідпис</b>\n\n"
         f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n"
         f"{default_line}\n\n"
-        f"💬 <b>Прев'ю:</b>\n{display_text}"
+        f"{display_text}"
     )
     keyboard = get_auto_signature_manage_keyboard(
         signature_id,
