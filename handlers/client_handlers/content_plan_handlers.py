@@ -39,7 +39,10 @@ from database_functions.content_plan_db import (
 from database_functions.posts_db import (
     delete_scheduled_post,
     add_published_post,
+    add_post_deletion_log,
     get_scheduled_post_row,
+    list_channel_published_posts,
+    mark_published_post_deleted,
     update_scheduled_post_content,
     update_scheduled_post_status,
 )
@@ -48,6 +51,7 @@ from keyboards.client_keyboards.content_plan_keyboards import (
     get_content_plan_channel_selection_keyboard,
     get_content_plan_calendar_keyboard,
     get_content_plan_folder_calendar_keyboard,
+    get_content_plan_all_posts_keyboard,
     build_content_plan_day_keyboard,
     get_content_plan_post_actions_keyboard,
     get_content_plan_delete_confirmation_keyboard,
@@ -57,12 +61,14 @@ from keyboards.client_keyboards.content_plan_keyboards import (
     get_clear_content_plan_second_confirmation_keyboard,
 )
 from app.runtime import bot
-from states.client_states import ContentPlan, PostCreation
+from states.client_states import ContentPlan, PostCreation, PostEditing
 from keyboards.client_keyboards.post_keyboards import get_post_editing_keyboard
 from utils.content_plan_utils import (
+    channel_post_link,
+    edit_post_data_from_published,
     format_post_preview,
+    hydrate_media_from_channel,
     send_post_preview_to_user,
-    send_published_post_preview_to_user,
     parse_time_input_content_plan,
     post_data_from_scheduled_sqlite_row,
 )
@@ -397,8 +403,7 @@ async def content_plan_folder_picked(callback: types.CallbackQuery, state: FSMCo
 @router.callback_query(F.data.startswith("cp_select_channel:"))
 async def channel_selected(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
-    
+
     channel_info = get_channel_by_id(channel_id)
     if not channel_info:
         await callback.answer("❌ Канал не знайдено")
@@ -413,11 +418,77 @@ async def channel_selected(callback: types.CallbackQuery, state: FSMContext):
         selected_channel_id=channel_id,
         selected_channel_title=channel_title,
         selected_channel_link=channel_link,
+        selected_date=None,
+        content_plan_all_page=0,
     )
-    
-    await show_content_plan_calendar_screen(callback, state, channel_id, edit_message=True)
-    
+
+    # Одразу список усіх постів — менше кліків до керування
+    await show_all_channel_posts_screen(
+        callback, state, channel_id, page=0, edit_message=True
+    )
     await callback.answer()
+
+
+async def restore_content_plan_after_edit(
+    callback: types.CallbackQuery, state: FSMContext
+) -> bool:
+    """Повертає в день або «Усі пости» після збереження/скасування редагування."""
+    data = await state.get_data()
+    channel_id = data.get("cp_r_channel_id") or data.get("selected_channel_id")
+    selected_date = data.get("cp_r_date") or data.get("selected_date")
+    scope = data.get("cp_r_scope") or data.get("content_plan_scope", "channel")
+    page = data.get("cp_r_page")
+    if page is None:
+        page = data.get("content_plan_date_page", 0)
+    folder_id = data.get("cp_r_folder_id") or data.get("content_plan_folder_id")
+
+    try:
+        if selected_date:
+            if scope == "folder" and folder_id:
+                await show_date_content(
+                    callback,
+                    state,
+                    selected_date,
+                    edit_message=True,
+                    folder_id=int(folder_id),
+                    page=int(page or 0),
+                )
+            elif channel_id:
+                await show_date_content(
+                    callback,
+                    state,
+                    selected_date,
+                    edit_message=True,
+                    channel_id=int(channel_id),
+                    page=int(page or 0),
+                )
+            else:
+                return False
+            return True
+        if channel_id:
+            await show_all_channel_posts_screen(
+                callback,
+                state,
+                int(channel_id),
+                page=int(data.get("content_plan_all_page", 0) or 0),
+                edit_message=True,
+            )
+            return True
+    except Exception as exc:
+        print(f"restore_content_plan_after_edit: {exc}")
+        try:
+            if channel_id:
+                await show_all_channel_posts_screen(
+                    callback,
+                    state,
+                    int(channel_id),
+                    page=0,
+                    edit_message=False,
+                )
+                return True
+        except Exception:
+            pass
+    return False
 
 async def show_date_content(
     callback_or_message,
@@ -482,15 +553,7 @@ async def show_date_content(
             f"{E.notes} На цю дату постів немає.\n"
             "Створіть пост зараз або оберіть іншу дату в календарі."
         )
-        post_buttons = [
-            [
-                InlineKeyboardButton(
-                    text="Створити пост",
-                    callback_data="cp_goto_create",
-                    icon_custom_emoji_id=Icon.sign,
-                )
-            ]
-        ]
+        post_buttons = []
     else:
         posts_list = f"{E.list} Сторінка <b>{{page}}</b> з <b>{{total_pages}}</b> · Усього постів: <b>{{total}}</b>".format(
             page=page + 1, total_pages=total_pages, total=total
@@ -524,9 +587,17 @@ async def show_date_content(
                     )
                     if "file_id" in post_data and "media_file_id" not in post_data:
                         post_data["media_file_id"] = post_data["file_id"]
+                elif post["type"] == "published_log":
+                    raw_payload = post["data"][4] if post.get("data") and len(post["data"]) > 4 else {}
+                    post_data = (
+                        json.loads(raw_payload)
+                        if isinstance(raw_payload, str)
+                        else (raw_payload or {})
+                    )
+                    if isinstance(post_data, dict) and "file_id" in post_data and "media_file_id" not in post_data:
+                        post_data["media_file_id"] = post_data["file_id"]
                 else:
                     post_data = {}
-
                 is_ad_post = False
                 if isinstance(post_data, dict):
                     settings = post_data.get("settings", {})
@@ -940,57 +1011,48 @@ async def view_post_actions(callback: types.CallbackQuery, state: FSMContext):
 
         channel_id = row[2]
         message_id = row[3]
-        url_buttons_raw = row[6] or ""
         ch = get_channel_by_id(channel_id)
-        channel_title = ch[2] if ch else "Канал"
-
-        post_link = None
-        if ch and len(ch) > 3 and ch[3]:
-            post_link = f"https://t.me/{ch[3]}/{message_id}"
-        else:
-            chat_id_str = str(channel_id)
-            chat_id_for_link = chat_id_str[4:] if chat_id_str.startswith("-100") else str(abs(channel_id))
-            post_link = f"https://t.me/c/{chat_id_for_link}/{message_id}"
-
+        post_link = channel_post_link(ch, int(message_id))
+        content_data = published_post_content_data(row)
+        preview = format_post_preview(content_data)
+        source = "external"
         try:
-            bot = callback.bot
-            content_data = published_post_content_data(row)
-            sent_post = await send_published_post_preview_to_user(
-                bot,
-                callback.from_user.id,
-                channel_id=int(channel_id),
-                message_id=int(message_id),
-                content_data=content_data,
-            )
+            from database_functions.connection import cursor as _cur
 
-            actions_message = await bot.send_message(
-                chat_id=callback.from_user.id,
-                text=(
-                    f"{E.settings} "
-                    "Цей пост уже опублікований."
-                ),
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[
-                        [InlineKeyboardButton(text="Відкрити пост", url=post_link, icon_custom_emoji_id=Icon.link)],
-                        [InlineKeyboardButton(text="До дня", callback_data="cp_back_to_date", icon_custom_emoji_id=Icon.back)],
-                    ]
-                ),
-                disable_web_page_preview=True,
+            _cur.execute(
+                "SELECT COALESCE(published_source, 'bot') FROM posts WHERE id = ?",
+                (post_id,),
             )
-            await state.update_data(
-                sent_post_message_id=sent_post.message_id if sent_post else None,
-                actions_message_id=actions_message.message_id,
-            )
-            await state.update_data(viewing_post_type=post_type, viewing_post_id=post_id)
-            await state.set_state(ContentPlan.viewing_post)
-            await callback.answer()
-            return
-        except Exception as e:
-            print(f"Error sending published post: {e}")
-            await callback.answer("❌ Не вдалося надіслати опублікований пост", show_alert=True)
-            return
-    
+            src_row = _cur.fetchone()
+            if src_row:
+                source = src_row[0] or "bot"
+        except Exception:
+            source = "bot"
+        src_mark = "📤 без бота" if source == "external" else "✅ через бота"
+
+        # Без зайвих повідомлень — панель дій прямо в поточному екрані
+        await state.update_data(
+            sent_post_message_id=None,
+            actions_message_id=callback.message.message_id,
+            viewing_post_type=post_type,
+            viewing_post_id=post_id,
+            selected_channel_id=int(channel_id),
+            content_plan_anchor_message_id=callback.message.message_id,
+        )
+        await callback.message.edit_text(
+            text=(
+                f"{E.settings} <b>Пост</b> · {src_mark}\n\n"
+                f"{preview}"
+            ),
+            parse_mode="HTML",
+            reply_markup=get_content_plan_post_actions_keyboard(
+                post_type, post_id, post_link=post_link
+            ),
+            disable_web_page_preview=True,
+        )
+        await state.set_state(ContentPlan.viewing_post)
+        await callback.answer()
+        return
     else:
         await callback.answer("Непідтримуваний тип поста", show_alert=True)
         return
@@ -1026,6 +1088,239 @@ async def view_post_actions(callback: types.CallbackQuery, state: FSMContext):
     
     await state.update_data(viewing_post_type=post_type, viewing_post_id=post_id)
     await state.set_state(ContentPlan.viewing_post)
+    await callback.answer()
+
+
+async def _delete_published_from_channel(user_id: int, post_id: int) -> tuple[bool, str]:
+    """Видаляє опублікований пост з Telegram і позначає в БД. Повертає (ok, note)."""
+    from aiogram.exceptions import TelegramBadRequest
+
+    row = get_published_post_by_id_content_plan(post_id)
+    if not row:
+        return False, "Пост не знайдено"
+    channel_id = int(row[2])
+    message_id = int(row[3])
+    content = published_post_content_data(row)
+    settings = content.get("settings") or {}
+    message_ids = settings.get("message_ids") or [message_id]
+    ids = [int(x) for x in message_ids if x]
+    if message_id not in ids:
+        ids.insert(0, message_id)
+
+    gone = 0
+    detail = ""
+    for mid in ids:
+        try:
+            await bot.delete_message(channel_id, mid)
+        except TelegramBadRequest as exc:
+            err = str(exc).lower()
+            if "not found" in err or "message to delete not found" in err:
+                gone += 1
+                continue
+            detail = str(exc)[:160]
+            add_post_deletion_log(
+                user_id=user_id,
+                channel_id=channel_id,
+                message_id=message_id,
+                post_row_id=post_id,
+                published_date=row[7] or "",
+                status="error",
+                detail=detail,
+            )
+            return False, f"<code>{detail}</code>"
+        except Exception as exc:
+            detail = str(exc)[:160]
+            add_post_deletion_log(
+                user_id=user_id,
+                channel_id=channel_id,
+                message_id=message_id,
+                post_row_id=post_id,
+                published_date=row[7] or "",
+                status="error",
+                detail=detail,
+            )
+            return False, f"<code>{detail}</code>"
+
+    status = "already_gone" if (gone == len(ids) and ids) else "deleted"
+    mark_published_post_deleted(post_id)
+    add_post_deletion_log(
+        user_id=user_id,
+        channel_id=channel_id,
+        message_id=message_id,
+        post_row_id=post_id,
+        published_date=row[7] or "",
+        status=status,
+        detail="",
+    )
+    note = "Повідомлення вже не було в каналі." if status == "already_gone" else ""
+    return True, note
+
+
+async def show_all_channel_posts_screen(
+    callback_or_message,
+    state: FSMContext,
+    channel_id: int,
+    *,
+    page: int = 0,
+    edit_message: bool = True,
+):
+    """Список усіх опублікованих постів каналу (бот + зовнішні)."""
+    PAGE = 10
+    ch = get_channel_by_id(channel_id)
+    if not ch:
+        if hasattr(callback_or_message, "answer"):
+            await callback_or_message.answer("Канал не знайдено", show_alert=True)
+        return
+
+    channel_title = ch[2]
+    channel_link = ch[4] if len(ch) > 4 and ch[4] else "#"
+    posts, total = list_channel_published_posts(
+        channel_id, offset=page * PAGE, limit=PAGE
+    )
+    total_pages = max(1, (total + PAGE - 1) // PAGE)
+    page = max(0, min(page, total_pages - 1))
+    if page > 0 and not posts:
+        posts, total = list_channel_published_posts(
+            channel_id, offset=page * PAGE, limit=PAGE
+        )
+
+    await state.update_data(
+        selected_channel_id=channel_id,
+        selected_channel_title=channel_title,
+        selected_channel_link=channel_link,
+        content_plan_scope="channel",
+        content_plan_all_page=page,
+        selected_date=None,
+        cp_r_date=None,
+        content_plan_anchor_message_id=(
+            callback_or_message.message.message_id
+            if hasattr(callback_or_message, "message") and callback_or_message.message
+            else None
+        ),
+    )
+
+    if total == 0:
+        body = (
+            f"{E.list} <b>Пости каналу</b>\n"
+            f"<a href=\"{channel_link}\">{channel_title}</a>\n\n"
+            "Поки порожньо. Нові пости зʼявляться автоматично.\n"
+            "Або натисніть <b>Створити</b>."
+        )
+    else:
+        body = (
+            f"{E.list} <b>Пости каналу</b>\n"
+            f"<a href=\"{channel_link}\">{channel_title}</a>\n"
+            f"{page + 1}/{total_pages} · {total} шт.\n\n"
+            f"✅ бот · 📤 вручну — торкніться поста"
+        )
+
+    kb = get_content_plan_all_posts_keyboard(
+        channel_id, posts, page=page, total_pages=total_pages
+    )
+    target = (
+        callback_or_message.message
+        if hasattr(callback_or_message, "message")
+        else callback_or_message
+    )
+    if edit_message and hasattr(target, "edit_text"):
+        try:
+            await target.edit_text(
+                body,
+                parse_mode="HTML",
+                reply_markup=kb,
+                disable_web_page_preview=True,
+            )
+            return
+        except Exception:
+            pass
+    await target.answer(
+        body,
+        parse_mode="HTML",
+        reply_markup=kb,
+        disable_web_page_preview=True,
+    )
+
+
+@router.callback_query(F.data.startswith("cp_all_posts:"))
+async def cp_all_posts(callback: types.CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    channel_id = int(parts[1])
+    page = int(parts[2]) if len(parts) > 2 else 0
+    await show_all_channel_posts_screen(
+        callback, state, channel_id, page=page, edit_message=True
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_edit_published:"))
+async def cp_edit_published(callback: types.CallbackQuery, state: FSMContext):
+    post_id = int(callback.data.split(":")[1])
+    row = get_published_post_by_id_content_plan(post_id)
+    if not row:
+        await callback.answer("❌ Пост не знайдено", show_alert=True)
+        return
+
+    channel_id = int(row[2])
+    ch = get_channel_by_id(channel_id, callback.from_user.id) or get_channel_by_id(
+        channel_id
+    )
+    if not ch:
+        await callback.answer("Канал не знайдено", show_alert=True)
+        return
+
+    content = published_post_content_data(row)
+    media_files = list(content.get("media_files") or [])
+    settings = content.get("settings") or {}
+    source_ids = settings.get("message_ids") or [int(row[3])]
+    source_ids = [int(x) for x in source_ids if x]
+
+    hydrated_text = ""
+    if not media_files and content.get("media_type"):
+        await callback.answer("Завантажую медіа…")
+        hydrated_text, media_files = await hydrate_media_from_channel(
+            callback.bot,
+            channel_id,
+            source_ids,
+            stash_chat_id=callback.from_user.id,
+        )
+
+    edit_data = edit_post_data_from_published(
+        row, ch, hydrated_media=media_files or None
+    )
+    if hydrated_text and not (edit_data.get("text") or "").strip():
+        edit_data["text"] = hydrated_text
+
+    data = await state.get_data()
+    await state.update_data(
+        edit_post_data=edit_data,
+        cp_r_scope=data.get("content_plan_scope", "channel"),
+        cp_r_channel_id=data.get("selected_channel_id") or channel_id,
+        cp_r_folder_id=data.get("content_plan_folder_id"),
+        cp_r_date=data.get("selected_date"),
+        cp_r_page=data.get("content_plan_date_page", 0),
+        cp_r_anchor=data.get("content_plan_anchor_message_id")
+        or callback.message.message_id,
+        selected_channel_id=channel_id,
+        selected_channel_title=ch[2],
+        selected_channel_link=ch[4] if len(ch) > 4 and ch[4] else "",
+        sent_post_message_id=None,
+        actions_message_id=None,
+    )
+
+    from handlers.client_handlers.edit_post_handlers import _editing_keyboard
+
+    snippet = format_post_preview(content)[:280]
+    await callback.message.edit_text(
+        text=(
+            f"{E.tools} <b>Редагування</b>\n\n"
+            f"{snippet}\n\n"
+            "Змініть потрібне → <b>Зберегти</b>."
+        ),
+        parse_mode="HTML",
+        reply_markup=_editing_keyboard(edit_data),
+        disable_web_page_preview=True,
+    )
+    await state.set_state(PostEditing.editing_post)
     await callback.answer()
 
 
@@ -1157,6 +1452,7 @@ async def delete_post_confirm(callback: types.CallbackQuery, state: FSMContext):
             preview = format_post_preview(content_data)
         else:
             preview = "Пост не знайдено"
+        confirm_text = "Видалити цей пост із контент-плану?\n\n{preview}"
     elif post_type == 'multi_scheduled':
         post_data = get_scheduled_post_by_id(post_id)
         if post_data:
@@ -1166,11 +1462,24 @@ async def delete_post_confirm(callback: types.CallbackQuery, state: FSMContext):
             preview = format_post_preview(content_data)
         else:
             preview = "Мультипост не знайдено"
+        confirm_text = "Видалити цей пост із контент-плану?\n\n{preview}"
+    elif post_type == "published_log":
+        row = get_published_post_by_id_content_plan(post_id)
+        if row:
+            preview = format_post_preview(published_post_content_data(row))
+        else:
+            preview = "Пост не знайдено"
+        confirm_text = (
+            "Видалити цей пост <b>з каналу</b>?\n\n"
+            "{preview}\n\n"
+            "<i>Повідомлення буде прибрано з Telegram і з журналу контент-плану.</i>"
+        )
     else:
         preview = "Пост не знайдено"
+        confirm_text = "Видалити цей пост?\n\n{preview}"
     
     await callback.message.edit_text(
-        text=("Видалити цей пост?\n\n{preview}").format(preview=preview),
+        text=confirm_text.format(preview=preview),
         parse_mode="HTML",
         reply_markup=get_content_plan_delete_confirmation_keyboard(post_type, post_id),
         disable_web_page_preview=True
@@ -1185,59 +1494,66 @@ async def delete_post_confirmed(callback: types.CallbackQuery, state: FSMContext
     post_id = int(data_parts[2])
     
     try:
+        published_delete_note = ""
         if post_type == 'scheduled':
             success = delete_scheduled_post(post_id)
         elif post_type == 'multi_scheduled':
             success = delete_scheduled_post(post_id)
+        elif post_type == "published_log":
+            success, published_delete_note = await _delete_published_from_channel(
+                callback.from_user.id, post_id
+            )
         else:
             success = False
         
         if success:
-            # Отримуємо інформацію про канал для посилання
             data = await state.get_data()
             channel_title = data.get('selected_channel_title', 'Невідомий канал')
             channel_link = data.get('selected_channel_link', '#')
-            
-            # Форматуємо текст з посиланням на канал
             channel_link_formatted = f"<a href='{channel_link}'>{channel_title}</a>"
-            
-            await callback.message.edit_text(
-                text=("Пост видалено з контент-плану ({channel_link}).").format(channel_link=channel_link_formatted),
-                parse_mode="HTML"
+
+            for mid_key in ("sent_post_message_id", "actions_message_id"):
+                mid = data.get(mid_key)
+                if mid and mid != callback.message.message_id:
+                    try:
+                        await callback.bot.delete_message(callback.from_user.id, mid)
+                    except Exception:
+                        pass
+            await state.update_data(
+                sent_post_message_id=None,
+                actions_message_id=None,
+                edit_post_data=None,
             )
-            
-            await asyncio.sleep(1.5)
-            
-            data = await state.get_data()
-            selected_date = data.get('selected_date')
-            scope = data.get('content_plan_scope', 'channel')
-            page = data.get('content_plan_date_page', 0)
-            if selected_date:
-                if scope == 'folder':
-                    folder_id = data.get('content_plan_folder_id')
-                    if folder_id:
-                        await show_date_content(
-                            callback,
-                            state,
-                            selected_date,
-                            edit_message=True,
-                            folder_id=folder_id,
-                            page=page,
-                        )
-                else:
-                    channel_id = data.get('selected_channel_id')
-                    if channel_id:
-                        await show_date_content(
-                            callback,
-                            state,
-                            selected_date,
-                            edit_message=True,
-                            channel_id=channel_id,
-                            page=page,
-                        )
+
+            # Одразу назад у список — без паузи й зайвого екрана
+            restored = await restore_content_plan_after_edit(callback, state)
+            if restored:
+                await callback.answer(
+                    "Видалено"
+                    if post_type == "published_log"
+                    else "Прибрано з плану"
+                )
+                return
+
+            if post_type == "published_log":
+                done_text = (
+                    f"✅ Пост видалено з каналу ({channel_link_formatted})."
+                    + (f"\n{published_delete_note}" if published_delete_note else "")
+                )
+            else:
+                done_text = (
+                    "Пост видалено з контент-плану ({channel_link})."
+                ).format(channel_link=channel_link_formatted)
+
+            await callback.message.edit_text(
+                text=done_text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
         else:
             await callback.message.edit_text(
-                text=f"{E.warn} Не вдалося видалити пост.",
+                text=f"{E.warn} Не вдалося видалити пост."
+                + (f"\n{published_delete_note}" if published_delete_note else ""),
                 parse_mode="HTML"
             )
             await callback.answer("❌")
@@ -1289,6 +1605,15 @@ async def back_to_date(callback: types.CallbackQuery, state: FSMContext):
     )
     
     if not selected_date:
+        channel_id = data.get("selected_channel_id")
+        if channel_id:
+            await show_all_channel_posts_screen(
+                callback,
+                state,
+                int(channel_id),
+                page=int(data.get("content_plan_all_page", 0) or 0),
+                edit_message=False,
+            )
         await callback.answer()
         return
 

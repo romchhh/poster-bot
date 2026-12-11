@@ -123,3 +123,40 @@ def delete_auto_signature(signature_id: int) -> bool:
     cursor.execute("DELETE FROM auto_signatures WHERE id = ?", (signature_id,))
     conn.commit()
     return cursor.rowcount > 0
+
+
+def get_channel_auto_sig_settings(channel_id: int) -> dict:
+    """Прапорці: підпис на ручні пости / пересилання."""
+    cursor.execute(
+        """
+        SELECT manual_posting, forwarding
+        FROM channel_auto_sig_settings
+        WHERE channel_id = ?
+        """,
+        (int(channel_id),),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return {"manual_posting": False, "forwarding": False}
+    return {
+        "manual_posting": bool(row[0]),
+        "forwarding": bool(row[1]),
+    }
+
+
+def set_channel_auto_sig_manual_posting(channel_id: int, enabled: bool) -> bool:
+    cid = int(channel_id)
+    cursor.execute(
+        """
+        INSERT INTO channel_auto_sig_settings (channel_id, manual_posting, forwarding)
+        VALUES (?, ?, 0)
+        ON CONFLICT(channel_id) DO UPDATE SET manual_posting = excluded.manual_posting
+        """,
+        (cid, 1 if enabled else 0),
+    )
+    conn.commit()
+    return True
+
+
+def is_manual_autosign_enabled(channel_id: int) -> bool:
+    return bool(get_channel_auto_sig_settings(channel_id).get("manual_posting"))

@@ -144,22 +144,166 @@ def add_external_channel_post(
     post_text: str,
     media_type: str | None,
     published_date: str,
+    media_files: list | None = None,
 ) -> int | None:
     """Пост у каналі без бота (channel_post). Повертає id рядка або None якщо дублікат."""
     if published_post_exists(channel_id, message_id):
         return None
+    media_files_json = None
+    media_file_id = None
+    resolved_type = media_type
+    if media_files:
+        media_files_json = json.dumps(media_files, ensure_ascii=False)
+        media_file_id = media_files[0].get("file_id")
+        if not resolved_type:
+            resolved_type = media_files[0].get("type")
+    settings_json = json.dumps(
+        {"message_ids": [int(message_id)]},
+        ensure_ascii=False,
+    )
     cursor.execute(
         """
         INSERT INTO posts
-        (user_id, channel_id, message_id, post_text, media_type, url_buttons,
-         published_date, settings, auto_delete_time, is_deleted, published_source)
-        VALUES (?, ?, ?, ?, ?, '', ?, NULL, NULL, 0, 'external')
+        (user_id, channel_id, message_id, post_text, media_type, media_file_id,
+         media_files, url_buttons, published_date, settings, auto_delete_time,
+         is_deleted, published_source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, 0, 'external')
         """,
-        (user_id, channel_id, message_id, post_text or "", media_type, published_date),
+        (
+            user_id,
+            channel_id,
+            message_id,
+            post_text or "",
+            resolved_type,
+            media_file_id,
+            media_files_json,
+            published_date,
+            settings_json,
+        ),
     )
     conn.commit()
     return cursor.lastrowid
 
+
+def update_published_post_content(
+    post_id: int,
+    *,
+    post_text: str | None = None,
+    media_type: str | None = None,
+    media_files: list | None = None,
+    url_buttons: str | None = None,
+    message_id: int | None = None,
+    settings: dict | None = None,
+) -> bool:
+    """Оновлює вміст рядка posts після редагування на каналі."""
+    cursor.execute(
+        """
+        SELECT post_text, media_type, media_file_id, media_files, url_buttons,
+               message_id, settings
+        FROM posts WHERE id = ?
+        """,
+        (post_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return False
+
+    new_text = post_text if post_text is not None else (row[0] or "")
+    new_media_type = media_type if media_type is not None else row[1]
+    new_media_file_id = row[2]
+    new_media_files_json = row[3]
+    if media_files is not None:
+        new_media_files_json = (
+            json.dumps(media_files, ensure_ascii=False) if media_files else None
+        )
+        new_media_file_id = media_files[0].get("file_id") if media_files else None
+        if media_type is None and media_files:
+            new_media_type = media_files[0].get("type")
+        elif not media_files:
+            new_media_type = None
+    new_url = url_buttons if url_buttons is not None else (row[4] or "")
+    new_message_id = int(message_id) if message_id is not None else row[5]
+    if settings is not None:
+        new_settings_json = json.dumps(settings, ensure_ascii=False)
+    else:
+        new_settings_json = row[6]
+
+    cursor.execute(
+        """
+        UPDATE posts SET
+            post_text = ?, media_type = ?, media_file_id = ?, media_files = ?,
+            url_buttons = ?, message_id = ?, settings = ?
+        WHERE id = ?
+        """,
+        (
+            new_text,
+            new_media_type,
+            new_media_file_id,
+            new_media_files_json,
+            new_url,
+            new_message_id,
+            new_settings_json,
+            post_id,
+        ),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def list_channel_published_posts(
+    channel_id: int,
+    *,
+    offset: int = 0,
+    limit: int = 10,
+) -> tuple[list[dict], int]:
+    """Усі опубліковані пости каналу (бот + зовнішні) з пагінацією."""
+    limit = max(1, min(int(limit), 30))
+    offset = max(0, int(offset))
+    cursor.execute(
+        """
+        SELECT COUNT(*) FROM posts
+        WHERE channel_id = ? AND COALESCE(is_deleted, 0) = 0
+        """,
+        (channel_id,),
+    )
+    total = int(cursor.fetchone()[0] or 0)
+    cursor.execute(
+        """
+        SELECT id, message_id, post_text, media_type, published_date,
+               COALESCE(published_source, 'bot') AS published_source
+        FROM posts
+        WHERE channel_id = ? AND COALESCE(is_deleted, 0) = 0
+        ORDER BY published_date DESC, id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (channel_id, limit, offset),
+    )
+    out: list[dict] = []
+    for row in cursor.fetchall():
+        text = (row[2] or "").replace("\n", " ").strip()
+        preview = (text[:40] + "…") if len(text) > 40 else text
+        if not preview:
+            mt = row[3] or ""
+            labels = {
+                "photo": "Фото",
+                "video": "Відео",
+                "document": "Файл",
+                "animation": "GIF",
+                "audio": "Аудіо",
+            }
+            preview = labels.get(mt, f"msg {row[1]}")
+        out.append(
+            {
+                "id": int(row[0]),
+                "message_id": int(row[1]),
+                "post_text": row[2] or "",
+                "media_type": row[3],
+                "published_date": row[4] or "",
+                "published_source": row[5] or "bot",
+                "preview": preview,
+            }
+        )
+    return out, total
 
 def get_pending_scheduled_posts():
     from database_functions.client_db import get_user_timezone, is_scheduled_post_due

@@ -4,6 +4,7 @@ from utils.ui_emoji import E, Icon
 from texts import Main
 import asyncio
 import html
+import json
 from datetime import datetime
 
 from aiogram import Router, F, types
@@ -190,33 +191,32 @@ async def forwarded_post_received(message: types.Message, state: FSMContext):
 
 def _editing_keyboard(post_data: dict) -> InlineKeyboardMarkup:
     """Клавіатура редактора (аналог get_post_editing_keyboard з нашим «Далі»)."""
+    from texts import ContentPlan as CPText
+
     has_text = bool(post_data.get("text"))
     has_media = bool(post_data.get("media_files"))
     has_url = bool(post_data.get("url_buttons"))
     album = len(post_data.get("media_files") or []) > 1
     settings = post_data.get("settings", {})
+    published_id = post_data.get("published_post_id")
 
-    text_btn = "Редагувати текст" if has_text else "Додати текст"
-    media_btn = "Редагувати медіа" if has_media else "Додати медіа"
-    url_btn = "Редагувати кнопки" if has_url else "Додати кнопки"
-    pin_txt = "Закріпити"
-    notify_on = settings.get("notification", True)
-    notify_txt = "Звук"
-    comments_txt = "Коментарі"
+    text_btn = "Текст" if has_text else "Текст +"
+    media_btn = "Медіа" if has_media else "Медіа +"
+    url_btn = "Кнопки" if has_url else "Кнопки +"
 
     rows = [
-            [
-                InlineKeyboardButton(
-                    text=text_btn,
-                    callback_data="ep_edit_text",
-                    icon_custom_emoji_id=Icon.sign if has_text else Icon.add,
-                ),
-                InlineKeyboardButton(
-                    text=media_btn,
-                    callback_data="ep_edit_media",
-                    icon_custom_emoji_id=Icon.photo if has_media else Icon.add,
-                ),
-            ],
+        [
+            InlineKeyboardButton(
+                text=text_btn,
+                callback_data="ep_edit_text",
+                icon_custom_emoji_id=Icon.sign if has_text else Icon.add,
+            ),
+            InlineKeyboardButton(
+                text=media_btn,
+                callback_data="ep_edit_media",
+                icon_custom_emoji_id=Icon.photo if has_media else Icon.add,
+            ),
+        ],
     ]
     if not album:
         rows.append(
@@ -228,7 +228,40 @@ def _editing_keyboard(post_data: dict) -> InlineKeyboardMarkup:
                 )
             ]
         )
-    rows.extend([
+
+    # Опублікований пост з контент-плану: без зайвих тоглів, одразу «Зберегти»
+    if published_id:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="Скасувати",
+                    icon_custom_emoji_id=Icon.cancel,
+                    callback_data="ep_cancel",
+                ),
+                InlineKeyboardButton(
+                    text=CPText.save_now,
+                    callback_data="ep_confirm",
+                    icon_custom_emoji_id=Icon.ok,
+                ),
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=CPText.from_channel,
+                    icon_custom_emoji_id=Icon.trash,
+                    callback_data=f"cp_delete_confirm:published_log:{published_id}",
+                )
+            ]
+        )
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    pin_txt = "Закріпити"
+    notify_on = settings.get("notification", True)
+    notify_txt = "Звук"
+    comments_txt = "Коментарі"
+    rows.extend(
+        [
             [
                 InlineKeyboardButton(
                     text=pin_txt,
@@ -247,8 +280,16 @@ def _editing_keyboard(post_data: dict) -> InlineKeyboardMarkup:
                 ),
             ],
             [
-                InlineKeyboardButton(text="Скасувати", icon_custom_emoji_id=Icon.cancel, callback_data="ep_cancel"),
-                InlineKeyboardButton(text="Далі", callback_data="ep_next", icon_custom_emoji_id=Icon.next),
+                InlineKeyboardButton(
+                    text="Скасувати",
+                    icon_custom_emoji_id=Icon.cancel,
+                    callback_data="ep_cancel",
+                ),
+                InlineKeyboardButton(
+                    text="Далі",
+                    callback_data="ep_next",
+                    icon_custom_emoji_id=Icon.next,
+                ),
             ],
         ]
     )
@@ -257,6 +298,21 @@ def _editing_keyboard(post_data: dict) -> InlineKeyboardMarkup:
 
 async def _refresh_editor(target: types.Message, post_data: dict):
     """Відправляє свіже превʼю і повертає редактор."""
+    if post_data.get("published_post_id"):
+        # З контент-плану: одне повідомлення без окремого превʼю
+        body = safe_truncate_html(post_data.get("text") or "", 280) or "<i>без тексту</i>"
+        media_n = len(post_data.get("media_files") or [])
+        extra = f"\n📎 медіа: {media_n}" if media_n else ""
+        await target.answer(
+            text=(
+                f"{E.tools} <b>Редагування</b>\n\n{body}{extra}\n\n"
+                "Змініть потрібне → <b>Зберегти</b>."
+            ),
+            parse_mode="HTML",
+            reply_markup=_editing_keyboard(post_data),
+            disable_web_page_preview=True,
+        )
+        return
     try:
         await send_post_preview(bot, target.chat.id, post_data)
     except Exception as exc:
@@ -465,11 +521,50 @@ async def ep_toggle_setting(callback: types.CallbackQuery, state: FSMContext):
 
 # ---- Скасування ----
 
+def _cp_context_snapshot(data: dict) -> dict:
+    keys = (
+        "selected_channel_id",
+        "selected_channel_title",
+        "selected_channel_link",
+        "content_plan_scope",
+        "content_plan_folder_id",
+        "selected_date",
+        "content_plan_date_page",
+        "content_plan_all_page",
+        "content_plan_anchor_message_id",
+        "cp_r_scope",
+        "cp_r_channel_id",
+        "cp_r_folder_id",
+        "cp_r_date",
+        "cp_r_page",
+        "cp_r_anchor",
+    )
+    return {k: data[k] for k in keys if k in data and data[k] is not None}
+
+
+async def _return_to_content_plan(callback: types.CallbackQuery, state: FSMContext) -> bool:
+    """Повертає в список/день контент-плану. True якщо вдалось."""
+    from handlers.client_handlers.content_plan_handlers import restore_content_plan_after_edit
+
+    return await restore_content_plan_after_edit(callback, state)
+
+
 @router.callback_query(F.data == "ep_cancel")
 async def ep_cancel(callback: types.CallbackQuery, state: FSMContext):
     if await _require_edit_draft(callback, state) is None:
         return
+    data = await state.get_data()
+    post_data = data.get("edit_post_data") or {}
+    snapshot = _cp_context_snapshot(data)
+    from_cp = bool(post_data.get("published_post_id")) and bool(
+        snapshot.get("selected_channel_id") or snapshot.get("cp_r_channel_id")
+    )
     await state.clear()
+    if from_cp:
+        await state.update_data(**snapshot)
+        if await _return_to_content_plan(callback, state):
+            await callback.answer("Скасовано")
+            return
     await callback.message.edit_text(
         "❌ <b>Редагування скасовано.</b>",
         parse_mode="HTML",
@@ -485,6 +580,11 @@ async def ep_next(callback: types.CallbackQuery, state: FSMContext):
         return
     data = await state.get_data()
     post_data: dict = data.get("edit_post_data", {})
+
+    # З контент-плану для опублікованого — одразу зберігаємо
+    if post_data.get("published_post_id"):
+        await ep_confirm(callback, state)
+        return
 
     is_valid, err_msg = validate_post_data(post_data)
     if not is_valid:
@@ -630,6 +730,15 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
         return
     data = await state.get_data()
     post_data: dict = data.get("edit_post_data", {})
+    cp_snapshot = _cp_context_snapshot(data)
+    from_cp = bool(post_data.get("published_post_id")) and bool(
+        cp_snapshot.get("selected_channel_id") or cp_snapshot.get("cp_r_channel_id")
+    )
+
+    is_valid, err_msg = validate_post_data(post_data)
+    if not is_valid:
+        await callback.answer(err_msg, show_alert=True)
+        return
 
     channel_id: int = post_data["channel_id"]
     message_id: int = post_data["original_message_id"]
@@ -638,6 +747,7 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
     url_buttons_raw: str = post_data.get("url_buttons_raw_text", "")
     url_buttons: list = post_data.get("url_buttons", [])
     settings: dict = post_data.get("settings", {})
+    apply_ok = False
 
     # Відновлюємо кнопки з raw_text + entities (якщо треба)
     if url_buttons_raw and not url_buttons:
@@ -723,6 +833,39 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
                 disable_web_page_preview=True,
             )
 
+        published_post_id = post_data.get("published_post_id")
+        if published_post_id:
+            try:
+                from database_functions.posts_db import update_published_post_content
+                from utils.post_utils import serialize_url_buttons
+
+                settings_update = dict(
+                    (post_data.get("settings") or {})
+                )
+                settings_update["message_ids"] = (
+                    source_ids if source_ids else [message_id]
+                )
+                ub_raw = ""
+                if url_buttons:
+                    try:
+                        ub_raw = json.dumps(
+                            serialize_url_buttons(url_buttons),
+                            ensure_ascii=False,
+                        )
+                    except Exception:
+                        ub_raw = post_data.get("url_buttons_raw_text") or ""
+                update_published_post_content(
+                    int(published_post_id),
+                    post_text=text,
+                    media_type=(media_files[0].get("type") if media_files else None),
+                    media_files=media_files or [],
+                    url_buttons=ub_raw,
+                    message_id=int(message_id),
+                    settings=settings_update,
+                )
+            except Exception as sync_exc:
+                print(f"[edit_post] sync published row failed: {sync_exc}")
+
         channel_title_esc = html.escape(post_data.get("channel_title", ""))
         channel_link = post_data.get("channel_link", "")
         link_part = (
@@ -740,6 +883,13 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
             chat_id_for_link = chat_id_str[4:] if chat_id_str.startswith("-100") else str(abs(channel_id))
             post_link = f"https://t.me/c/{chat_id_for_link}/{message_id}"
 
+        apply_ok = True
+        if from_cp:
+            await state.clear()
+            await state.update_data(**cp_snapshot)
+            if await _return_to_content_plan(callback, state):
+                await callback.answer("✅ Збережено")
+                return
         success_kb = InlineKeyboardMarkup(
             inline_keyboard=[[InlineKeyboardButton(text="Відкрити пост", url=post_link, icon_custom_emoji_id=Icon.link)]]
         )
@@ -759,6 +909,14 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
         hint = ""
         if "message is not modified" in err:
             hint = "\n\nВміст поста не змінився — оновлення не потрібне."
+            # Немає змін — теж вважаємо успіхом для повернення в план
+            if from_cp:
+                apply_ok = True
+                await state.clear()
+                await state.update_data(**cp_snapshot)
+                if await _return_to_content_plan(callback, state):
+                    await callback.answer("Без змін")
+                    return
         elif "message can't be edited" in err:
             hint = "\n\nПост занадто старий або не належить боту."
         elif "message to edit not found" in err:
@@ -778,7 +936,12 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
         )
 
     finally:
-        await state.clear()
+        if not apply_ok:
+            # лишаємо draft для повтору; якщо не з плану — чистимо як раніше
+            if not from_cp:
+                await state.clear()
+        elif not from_cp:
+            await state.clear()
 
     await callback.answer()
 

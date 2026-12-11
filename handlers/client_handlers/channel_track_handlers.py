@@ -18,7 +18,11 @@ from database_functions.folders_db import get_user_folders
 from database_functions.posts_db import add_external_channel_post
 from keyboards.client_keyboards.folder_keyboards import get_folder_move_keyboard
 from app.runtime import bot
-from utils.channel_post_utils import channel_post_media_type, channel_post_text
+from utils.channel_post_utils import (
+    channel_post_media_files,
+    channel_post_media_type,
+    channel_post_text,
+)
 from utils.client_functions import check_bot_permissions, get_chat_link
 
 router = Router()
@@ -26,7 +30,7 @@ router = Router()
 
 @router.channel_post()
 async def track_external_channel_post(message: types.Message):
-    """Записує пости, опубліковані в каналі не через бота (для контент-плану)."""
+    """Записує пости не через бота (контент-план) + опційний автопідпис на ручні пости."""
     if message.chat.type != "channel":
         return
 
@@ -43,6 +47,28 @@ async def track_external_channel_post(message: types.Message):
 
     body = channel_post_text(message)
     media_t = channel_post_media_type(message)
+    media_files = channel_post_media_files(message)
+
+    # Автопідпис на ручні пости (якщо увімкнено в налаштуваннях автопідпису)
+    try:
+        from database_functions.auto_signatures_db import get_auto_signature
+        from utils.autosign_channel_posts import (
+            append_signature_html,
+            maybe_autosign_external_channel_post,
+        )
+
+        if await maybe_autosign_external_channel_post(message.bot, message):
+            sig_row = get_auto_signature(message.chat.id)
+            if sig_row and sig_row[3]:
+                body = append_signature_html(body, sig_row[3])
+                if media_files and media_files[0].get("caption"):
+                    media_files = [
+                        {**media_files[0], "caption": body},
+                        *media_files[1:],
+                    ]
+    except Exception:
+        pass
+
     if not body.strip() and not media_t:
         return
 
@@ -59,8 +85,8 @@ async def track_external_channel_post(message: types.Message):
         post_text=body,
         media_type=media_t,
         published_date=published_date,
+        media_files=media_files or None,
     )
-
 
 @router.my_chat_member()
 async def bot_chat_member_updated(update: types.ChatMemberUpdated):

@@ -216,6 +216,20 @@ def get_content_plan_calendar_keyboard(
     keyboard.append(
         [
             InlineKeyboardButton(
+                text=ContentPlan.all_posts,
+                icon_custom_emoji_id=Icon.list,
+                callback_data=f"cp_all_posts:{channel_id}:0",
+            ),
+            InlineKeyboardButton(
+                text=ContentPlan.create_post,
+                icon_custom_emoji_id=Icon.add,
+                callback_data="cp_goto_create",
+            ),
+        ]
+    )
+    keyboard.append(
+        [
+            InlineKeyboardButton(
                 text=ContentPlan.clear_plan,
                 icon_custom_emoji_id=Icon.trash,
                 callback_data=f"cp_clear_plan_confirm:{channel_id}",
@@ -226,6 +240,85 @@ def get_content_plan_calendar_keyboard(
         [
             InlineKeyboardButton(
                 text=ContentPlan.to_channels_list, callback_data="cp_back_to_channels", icon_custom_emoji_id=Icon.back
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
+
+
+def get_content_plan_all_posts_keyboard(
+    channel_id: int,
+    posts: list,
+    *,
+    page: int = 0,
+    total_pages: int = 1,
+):
+    keyboard = []
+    for post in posts:
+        src = post.get("published_source") or "bot"
+        icon = Icon.send if src == "external" else Icon.ok
+        time_prefix = ""
+        raw = (post.get("published_date") or "").replace("T", " ")
+        parts = raw.split(" ")
+        if len(parts) >= 2 and ":" in parts[1]:
+            time_prefix = f"{parts[0][5:] if len(parts[0]) >= 10 else parts[0]} {parts[1][:5]} · "
+        preview = post.get("preview") or f"#{post['id']}"
+        label = f"{time_prefix}{preview}"
+        keyboard.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:64],
+                    callback_data=f"cp_view_post:published_log:{post['id']}",
+                    icon_custom_emoji_id=icon,
+                )
+            ]
+        )
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(
+                InlineKeyboardButton(
+                    text=Btn.back,
+                    callback_data=f"cp_all_posts:{channel_id}:{page - 1}",
+                    icon_custom_emoji_id=Icon.back,
+                )
+            )
+        nav.append(
+            InlineKeyboardButton(
+                text=f"{page + 1}/{total_pages}",
+                callback_data="ignore",
+                icon_custom_emoji_id=Icon.doc,
+            )
+        )
+        if page < total_pages - 1:
+            nav.append(
+                InlineKeyboardButton(
+                    text=Btn.next,
+                    callback_data=f"cp_all_posts:{channel_id}:{page + 1}",
+                    icon_custom_emoji_id=Icon.next,
+                )
+            )
+        keyboard.append(nav)
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                text=ContentPlan.create_post,
+                icon_custom_emoji_id=Icon.add,
+                callback_data="cp_goto_create",
+            ),
+            InlineKeyboardButton(
+                text=ContentPlan.calendar,
+                callback_data=f"cp_back_to_calendar:{channel_id}",
+                icon_custom_emoji_id=Icon.calendar,
+            ),
+        ]
+    )
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                text=ContentPlan.to_channels_list,
+                callback_data="cp_back_to_channels",
+                icon_custom_emoji_id=Icon.back,
             )
         ]
     )
@@ -372,6 +465,15 @@ def build_content_plan_day_keyboard(
             )
             nav.append(InlineKeyboardButton(text=Btn.next, callback_data=next_cb, icon_custom_emoji_id=Icon.next))
         rows.append(nav)
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=ContentPlan.create_post,
+                icon_custom_emoji_id=Icon.add,
+                callback_data="cp_goto_create",
+            )
+        ]
+    )
     if scope == "channel":
         rows.append(
             [
@@ -394,7 +496,43 @@ def build_content_plan_day_keyboard(
 
 
 
-def get_content_plan_post_actions_keyboard(post_type, post_id, language=None):
+def get_content_plan_post_actions_keyboard(
+    post_type, post_id, language=None, *, post_link: str | None = None
+):
+    if post_type == "published_log":
+        rows = [
+            [
+                InlineKeyboardButton(
+                    text=ContentPlan.edit_now,
+                    icon_custom_emoji_id=Icon.sign,
+                    callback_data=f"cp_edit_published:{post_id}",
+                ),
+                InlineKeyboardButton(
+                    text=ContentPlan.from_channel,
+                    icon_custom_emoji_id=Icon.trash,
+                    callback_data=f"cp_delete_confirm:{post_type}:{post_id}",
+                ),
+            ],
+        ]
+        nav = []
+        if post_link:
+            nav.append(
+                InlineKeyboardButton(
+                    text=ContentPlan.open_post,
+                    url=post_link,
+                    icon_custom_emoji_id=Icon.link,
+                )
+            )
+        nav.append(
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data="cp_back_to_date",
+                icon_custom_emoji_id=Icon.back,
+            )
+        )
+        rows.append(nav)
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
     keyboard = [
         [
             InlineKeyboardButton(

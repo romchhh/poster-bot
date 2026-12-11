@@ -309,6 +309,8 @@ class Settings:
     replace_emoji = "Замінити емодзі"
     add_premium_emoji = "Додати преміум емодзі"
     add_autosign = "Додати автопідпис"
+    autosign_manual_on = "На ручні пости: увімкнено"
+    autosign_manual_off = "На ручні пости: вимкнено"
     to_channel = "До каналу"
     to_folders = "До папок"
     to_settings_short = "До налаштування"
@@ -361,14 +363,18 @@ class ContentPlan:
     clear_yes = "Очистити"
     clear_exact = "Так, точно очистити"
     from_plan = "З плану"
-    open_post = "Відкрити пост"
-    edit_now = "Відредагувати"
+    from_channel = "Видалити"
+    open_post = "Відкрити"
+    edit_now = "Змінити"
+    save_now = "Зберегти"
+    all_posts = "Усі пости"
+    create_post = "Створити"
+    calendar = "Календар"
     publish_now = Post.publish_now
     yes_delete = Settings.yes_delete
     publish_yes = "Так, опублікувати"
     publish_no = Btn.no
     back_to_calendar = "Назад до календаря"
-
 
 class Admin:
     clients = "Клієнти"

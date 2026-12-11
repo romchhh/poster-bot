@@ -412,6 +412,13 @@ def get_channel_settings_keyboard(
                 callback_data=f"cpy_stg:c:{channel_id}:chs",
             )
         ],
+        [
+            InlineKeyboardButton(
+                text="Автопідпис",
+                icon_custom_emoji_id=Icon.sign,
+                callback_data=f"auto_signature_settings_{channel_id}",
+            )
+        ],
     ]
     # Тривоги — лише для каналів (не для груп апруву / звичайних груп)
     if is_channel:
@@ -608,7 +615,11 @@ def get_back_to_auto_signature_keyboard(
 
 
 def get_auto_signature_manage_keyboard(
-    signature_id: int, channel_id: int, *, from_copy_manage: bool = False
+    signature_id: int,
+    channel_id: int,
+    *,
+    from_copy_manage: bool = False,
+    manual_posting: bool = False,
 ) -> InlineKeyboardMarkup:
     hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
     sfx = "|cpy" if from_copy_manage else ""
@@ -618,22 +629,33 @@ def get_auto_signature_manage_keyboard(
                 InlineKeyboardButton(
                     text=Settings.edit_text,
                     callback_data=f"auto_signature_edit_{signature_id}_{channel_id}{sfx}",
-                icon_custom_emoji_id=Icon.sign,
-            )
+                    icon_custom_emoji_id=Icon.sign,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=(
+                        Settings.autosign_manual_on
+                        if manual_posting
+                        else Settings.autosign_manual_off
+                    ),
+                    callback_data=f"auto_signature_manual_{channel_id}{sfx}",
+                    icon_custom_emoji_id=Icon.ok if manual_posting else Icon.cancel,
+                )
             ],
             [
                 InlineKeyboardButton(
                     text=Btn.delete,
                     callback_data=f"auto_signature_delete_{signature_id}{sfx}",
-                icon_custom_emoji_id=Icon.trash,
-            )
+                    icon_custom_emoji_id=Icon.trash,
+                )
             ],
             [
                 InlineKeyboardButton(
                     text=Settings.to_channel,
                     callback_data=hub_cd,
-                icon_custom_emoji_id=Icon.back,
-            )
+                    icon_custom_emoji_id=Icon.back,
+                )
             ],
         ]
     )

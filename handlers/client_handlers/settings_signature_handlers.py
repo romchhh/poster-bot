@@ -21,8 +21,11 @@ from database_functions.auto_signatures_db import (
     delete_auto_signature,
     get_auto_signature_by_id,
     get_auto_signatures,
+    get_channel_auto_sig_settings,
+    set_channel_auto_sig_manual_posting,
     update_auto_signature,
 )
+from texts import Settings
 from states.client_states import AutoSignatureSettings
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from utils.message_html import safe_truncate_html
@@ -60,11 +63,35 @@ def _auto_signature_manage_screen_content(
     channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
     display_text = safe_truncate_html(signature_text)
     escaped_channel_title = html.escape(channel_title)
+    manual_on = bool(
+        get_channel_auto_sig_settings(channel_id).get("manual_posting")
+    )
+    manual_line = (
+        f"✅ <b>{Settings.autosign_manual_on}</b>\n"
+        "<i>Бот стежить за новими постами в каналі (з Telegram / інших клієнтів). "
+        "Якщо підпису ще немає — дописує його автоматично. "
+        "Якщо підпис уже є — нічого не чіпає. Потрібне право «редагувати повідомлення».</i>"
+        if manual_on
+        else (
+            f"☑️ <b>{Settings.autosign_manual_off}</b>\n"
+            "<i>Підпис додається лише до постів через SkyPost "
+            "(створення, копії, розклад). Увімкніть галочку, щоб дописувати "
+            "підпис і на ручні публікації в канал.</i>"
+        )
+    )
     message_text = {
-        "uk": f"""{E.sign} <b>УПРАВЛІННЯ АВТОПІДПИСОМ</b>\n\n{E.channel} Канал: <a href="{channel_link}">{escaped_channel_title}</a>\n\n💬 <b>Прев'ю автопідпису:</b>\n{display_text}"""
+        "uk": (
+            f"{E.sign} <b>УПРАВЛІННЯ АВТОПІДПИСОМ</b>\n\n"
+            f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n\n"
+            f"💬 <b>Прев'ю автопідпису:</b>\n{display_text}\n\n"
+            f"{manual_line}"
+        )
     }
     keyboard = get_auto_signature_manage_keyboard(
-        signature_id, channel_id, from_copy_manage=from_copy_manage
+        signature_id,
+        channel_id,
+        from_copy_manage=from_copy_manage,
+        manual_posting=manual_on,
     )
     return (message_text.get(user_language, message_text["uk"]), keyboard)
 
@@ -78,7 +105,14 @@ def _auto_signature_empty_screen_text(
     channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
     escaped_channel_title = html.escape(channel_info[2])
     templates = {
-        "uk": f'{E.sign} <b>АВТОПІДПИС КАНАЛУ</b>\n\n{E.channel} Канал: <a href="{channel_link}">{escaped_channel_title}</a>\n\n❌ Автопідпис не налаштований\n\nНатисніть «Додати автопідпис», щоб створити його.'
+        "uk": (
+            f'{E.sign} <b>АВТОПІДПИС КАНАЛУ</b>\n\n'
+            f'{E.channel} Канал: <a href="{channel_link}">{escaped_channel_title}</a>\n\n'
+            f'❌ Автопідпис не налаштований\n\n'
+            f'Натисніть «Додати автопідпис», щоб створити текст підпису.\n'
+            f'Після цього можна увімкнути галочку «На ручні пости» — '
+            f'бот дописуватиме підпис і до постів, опублікованих просто в Telegram.'
+        )
     }
     return templates.get(user_language, templates["uk"])
 
@@ -157,6 +191,50 @@ async def auto_signature_manage(callback: types.CallbackQuery, state: FSMContext
     message_text, keyboard = payload
     if await _edit_auto_signature_screen(callback, message_text, keyboard):
         await callback.answer()
+
+
+@router.callback_query(F.data.startswith("auto_signature_manual_"))
+async def auto_signature_toggle_manual(callback: types.CallbackQuery, state: FSMContext):
+    """Увімкнути/вимкнути автопідпис на пости, опубліковані не через бота."""
+    base, from_copy = _strip_auto_sig_cpy(callback.data)
+    raw = base.removeprefix("auto_signature_manual_")
+    if not raw.isdigit():
+        await callback.answer("❌ Некоректні дані")
+        return
+    channel_id = int(raw)
+    user_id = callback.from_user.id
+    user_language = get_user_language(user_id) or "uk"
+    await state.update_data(auto_sig_from_copy=from_copy)
+
+    channel_info = get_channel_by_id(channel_id, user_id=user_id)
+    if not channel_info:
+        await callback.answer("❌ Канал не знайдено", show_alert=True)
+        return
+
+    signatures = get_auto_signatures(channel_id)
+    if not signatures:
+        await callback.answer(
+            "Спочатку додайте текст автопідпису",
+            show_alert=True,
+        )
+        return
+
+    current = bool(get_channel_auto_sig_settings(channel_id).get("manual_posting"))
+    set_channel_auto_sig_manual_posting(channel_id, not current)
+    payload = _auto_signature_manage_screen_content(
+        signatures[0][0],
+        user_id,
+        user_language,
+        from_copy_manage=from_copy,
+    )
+    if not payload:
+        await callback.answer()
+        return
+    message_text, keyboard = payload
+    if await _edit_auto_signature_screen(callback, message_text, keyboard):
+        await callback.answer(
+            "Увімкнено для ручних постів" if not current else "Вимкнено для ручних постів"
+        )
 
 
 @router.callback_query(F.data.startswith("auto_signature_create_"))

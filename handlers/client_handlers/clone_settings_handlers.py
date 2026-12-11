@@ -96,7 +96,19 @@ def _summary_html(user_id: int, st: str, sid: str) -> str:
         role = get_user_channel_role(user_id, ch_id) or "admin"
         role_label = "Власник" if role == "owner" else "Редактор"
         auto_signature = get_auto_signature(ch_id)
-        auto_sig_status = "✅ Налаштовано" if auto_signature else "❌ Не налаштовано"
+        if auto_signature:
+            from database_functions.auto_signatures_db import get_channel_auto_sig_settings
+
+            manual_on = bool(
+                get_channel_auto_sig_settings(ch_id).get("manual_posting")
+            )
+            auto_sig_status = (
+                "✅ Налаштовано · ручні пости"
+                if manual_on
+                else "✅ Налаштовано"
+            )
+        else:
+            auto_sig_status = "❌ Не налаштовано"
         emoji_id, emoji_text = get_channel_start_emoji(ch_id)
         if emoji_id and emoji_text:
             emoji_disp = f"<tg-emoji emoji-id=\"{emoji_id}\">{emoji_text}</tg-emoji>"
