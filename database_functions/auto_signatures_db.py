@@ -1,62 +1,87 @@
 from datetime import datetime
+
 from database_functions.connection import conn, cursor
 
 
-def _migrate_auto_signatures_one_per_channel():
-    """Keep a single signature row per channel (prefer enabled, then oldest id)."""
+def _ensure_is_default_column() -> None:
+    cursor.execute("PRAGMA table_info(auto_signatures)")
+    cols = {row[1] for row in cursor.fetchall()}
+    if "is_default" not in cols:
+        cursor.execute(
+            "ALTER TABLE auto_signatures ADD COLUMN is_default INTEGER DEFAULT 0"
+        )
+        conn.commit()
+
+
+def _ensure_one_default_per_channel() -> None:
+    """Якщо в каналі є підписи, але жоден не дефолтний — позначити найстаріший."""
     cursor.execute("SELECT DISTINCT channel_id FROM auto_signatures")
     for (cid,) in cursor.fetchall():
         cursor.execute(
             """
+            SELECT COUNT(*) FROM auto_signatures
+            WHERE channel_id = ? AND COALESCE(is_default, 0) = 1
+            """,
+            (cid,),
+        )
+        if int(cursor.fetchone()[0] or 0) > 0:
+            continue
+        cursor.execute(
+            """
             SELECT id FROM auto_signatures
             WHERE channel_id = ?
-            ORDER BY is_enabled DESC, id ASC
+            ORDER BY id ASC
             LIMIT 1
             """,
             (cid,),
         )
         row = cursor.fetchone()
-        if not row:
-            continue
-        keep_id = row[0]
-        cursor.execute(
-            "DELETE FROM auto_signatures WHERE channel_id = ? AND id != ?",
-            (cid, keep_id),
-        )
+        if row:
+            cursor.execute(
+                "UPDATE auto_signatures SET is_default = 1 WHERE id = ?",
+                (row[0],),
+            )
     conn.commit()
 
 
 def create_auto_signatures_tables():
-    cursor.execute("""
+    cursor.execute(
+        """
         CREATE TABLE IF NOT EXISTS auto_signatures (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             channel_id INTEGER NOT NULL,
             signature_name TEXT NOT NULL,
             signature_text TEXT NOT NULL,
-            is_enabled INTEGER DEFAULT 0,
+            is_enabled INTEGER DEFAULT 1,
+            is_default INTEGER DEFAULT 0,
             created_date TEXT NOT NULL
         )
-        """)
-    cursor.execute("""
+        """
+    )
+    cursor.execute(
+        """
         CREATE TABLE IF NOT EXISTS channel_auto_sig_settings (
             channel_id INTEGER PRIMARY KEY,
             manual_posting INTEGER DEFAULT 0,
             forwarding INTEGER DEFAULT 0
         )
-        """)
+        """
+    )
     conn.commit()
-    _migrate_auto_signatures_one_per_channel()
+    _ensure_is_default_column()
+    _ensure_one_default_per_channel()
 
 
 def get_auto_signatures(channel_id: int):
     cursor.execute(
         """
-        SELECT id, channel_id, signature_name, signature_text, is_enabled, created_date
+        SELECT id, channel_id, signature_name, signature_text, is_enabled,
+               created_date, COALESCE(is_default, 0)
         FROM auto_signatures
         WHERE channel_id = ?
-        ORDER BY id ASC
+        ORDER BY COALESCE(is_default, 0) DESC, id ASC
         """,
-        (channel_id,),
+        (int(channel_id),),
     )
     return cursor.fetchall()
 
@@ -64,44 +89,64 @@ def get_auto_signatures(channel_id: int):
 def get_auto_signature_by_id(signature_id: int):
     cursor.execute(
         """
-        SELECT id, channel_id, signature_name, signature_text, is_enabled, created_date
+        SELECT id, channel_id, signature_name, signature_text, is_enabled,
+               created_date, COALESCE(is_default, 0)
         FROM auto_signatures
         WHERE id = ?
         """,
-        (signature_id,),
+        (int(signature_id),),
     )
     return cursor.fetchone()
 
 
-def get_auto_signature(channel_id: int):
-    """Єдиний підпис каналу (для постів); прапорець is_enabled більше не керує UI."""
+def get_auto_signature(channel_id: int, signature_id: int | None = None):
+    """Дефолтний підпис каналу, або конкретний за id."""
+    cid = int(channel_id)
+    if signature_id:
+        row = get_auto_signature_by_id(int(signature_id))
+        if row and int(row[1]) == cid:
+            return row
     cursor.execute(
         """
-        SELECT id, channel_id, signature_name, signature_text, is_enabled, created_date
+        SELECT id, channel_id, signature_name, signature_text, is_enabled,
+               created_date, COALESCE(is_default, 0)
         FROM auto_signatures
         WHERE channel_id = ?
+        ORDER BY COALESCE(is_default, 0) DESC, id ASC
         LIMIT 1
         """,
-        (channel_id,),
+        (cid,),
     )
     return cursor.fetchone()
 
 
 def add_auto_signature(
-    channel_id: int, signature_name: str, signature_text: str
-) -> bool:
-    """Replace any existing signature for this channel with one new row (enabled)."""
+    channel_id: int,
+    signature_name: str,
+    signature_text: str,
+    *,
+    make_default: bool | None = None,
+) -> int | None:
+    """Додає підпис. Перший у каналі стає дефолтним."""
+    cid = int(channel_id)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    cursor.execute("DELETE FROM auto_signatures WHERE channel_id = ?", (channel_id,))
+    existing = get_auto_signatures(cid)
+    is_default = 1 if (make_default is True or not existing) else 0
+    if is_default and existing:
+        cursor.execute(
+            "UPDATE auto_signatures SET is_default = 0 WHERE channel_id = ?",
+            (cid,),
+        )
     cursor.execute(
         """
-        INSERT INTO auto_signatures (channel_id, signature_name, signature_text, is_enabled, created_date)
-        VALUES (?, ?, ?, 1, ?)
+        INSERT INTO auto_signatures
+        (channel_id, signature_name, signature_text, is_enabled, is_default, created_date)
+        VALUES (?, ?, ?, 1, ?, ?)
         """,
-        (channel_id, signature_name, signature_text, now),
+        (cid, signature_name, signature_text, is_default, now),
     )
     conn.commit()
-    return True
+    return cursor.lastrowid
 
 
 def update_auto_signature(
@@ -113,16 +158,45 @@ def update_auto_signature(
         SET signature_name = ?, signature_text = ?, is_enabled = 1
         WHERE id = ?
         """,
-        (signature_name, signature_text, signature_id),
+        (signature_name, signature_text, int(signature_id)),
     )
     conn.commit()
     return cursor.rowcount > 0
 
 
-def delete_auto_signature(signature_id: int) -> bool:
-    cursor.execute("DELETE FROM auto_signatures WHERE id = ?", (signature_id,))
+def set_default_auto_signature(channel_id: int, signature_id: int) -> bool:
+    cid = int(channel_id)
+    row = get_auto_signature_by_id(int(signature_id))
+    if not row or int(row[1]) != cid:
+        return False
+    cursor.execute(
+        "UPDATE auto_signatures SET is_default = 0 WHERE channel_id = ?",
+        (cid,),
+    )
+    cursor.execute(
+        "UPDATE auto_signatures SET is_default = 1 WHERE id = ?",
+        (int(signature_id),),
+    )
     conn.commit()
-    return cursor.rowcount > 0
+    return True
+
+
+def delete_auto_signature(signature_id: int) -> bool:
+    row = get_auto_signature_by_id(int(signature_id))
+    if not row:
+        return False
+    channel_id = int(row[1])
+    was_default = bool(row[6]) if len(row) > 6 else False
+    cursor.execute("DELETE FROM auto_signatures WHERE id = ?", (int(signature_id),))
+    conn.commit()
+    if was_default:
+        _ensure_one_default_per_channel()
+    else:
+        # якщо лишились підписи без дефолту
+        remaining = get_auto_signatures(channel_id)
+        if remaining and not any(r[6] for r in remaining):
+            set_default_auto_signature(channel_id, remaining[0][0])
+    return True
 
 
 def get_channel_auto_sig_settings(channel_id: int) -> dict:

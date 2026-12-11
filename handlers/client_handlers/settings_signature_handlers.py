@@ -1,4 +1,4 @@
-"""Settings: auto-signatures."""
+"""Settings: auto-signatures (multiple per channel + default)."""
 
 from utils.ui_emoji import E, Icon
 from aiogram import Router, F, types
@@ -12,6 +12,7 @@ from keyboards.client_keyboards.settings_keyboards import (
     get_auto_signature_create_keyboard,
     get_auto_signature_manage_keyboard,
     get_auto_signature_save_keyboard,
+    get_auto_signatures_list_keyboard,
     get_back_to_auto_signature_keyboard,
 )
 from database_functions.client_db import get_user_language
@@ -23,6 +24,7 @@ from database_functions.auto_signatures_db import (
     get_auto_signatures,
     get_channel_auto_sig_settings,
     set_channel_auto_sig_manual_posting,
+    set_default_auto_signature,
     update_auto_signature,
 )
 from texts import Settings
@@ -37,12 +39,92 @@ from handlers.client_handlers.settings_account_handlers import (
 router = Router()
 auto_signature_data = {}
 _AUTO_SIG_CPY_SUFFIX = "|cpy"
+_CHANNEL_ID_RE = re.compile(r"^-?\d+$")
 
 
 def _strip_auto_sig_cpy(callback_data: str) -> tuple[str, bool]:
     if callback_data.endswith(_AUTO_SIG_CPY_SUFFIX):
         return (callback_data[: -len(_AUTO_SIG_CPY_SUFFIX)], True)
     return (callback_data, False)
+
+
+def _parse_channel_id(raw: str) -> int | None:
+    """Telegram channel ids are negative — не використовувати str.isdigit()."""
+    value = (raw or "").strip()
+    if not _CHANNEL_ID_RE.fullmatch(value):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _sig_is_default(row) -> bool:
+    return bool(row[6]) if row and len(row) > 6 else False
+
+
+def _list_screen_content(
+    channel_id: int,
+    user_id: int,
+    user_language: str = "uk",
+    *,
+    from_copy_manage: bool = False,
+):
+    channel_info = get_channel_by_id(channel_id, user_id=user_id)
+    if not channel_info:
+        return None
+    channel_title = channel_info[2]
+    channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
+    escaped_channel_title = html.escape(channel_title)
+    signatures = get_auto_signatures(channel_id)
+    manual_on = bool(
+        get_channel_auto_sig_settings(channel_id).get("manual_posting")
+    )
+    manual_line = (
+        f"✅ <b>{Settings.autosign_manual_on}</b>\n"
+        "<i>Бот дописує дефолтний підпис до постів, опублікованих не через SkyPost.</i>"
+        if manual_on
+        else (
+            f"☑️ <b>{Settings.autosign_manual_off}</b>\n"
+            "<i>Підпис лише для постів через бота. Увімкніть — і для ручних публікацій.</i>"
+        )
+    )
+    if not signatures:
+        text = (
+            f"{E.sign} <b>АВТОПІДПИСИ</b>\n\n"
+            f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n\n"
+            "Поки немає підписів.\n"
+            "Додайте перший — він стане дефолтним."
+        )
+        keyboard = get_auto_signature_create_keyboard(
+            channel_id,
+            from_copy_manage=from_copy_manage,
+            manual_posting=manual_on,
+            show_manual=False,
+        )
+        return text, keyboard
+
+    lines = []
+    for row in signatures:
+        name = html.escape((row[2] or "Автопідпис").strip() or "Автопідпис")
+        mark = "⭐ " if _sig_is_default(row) else "• "
+        preview = safe_truncate_html(row[3] or "", 80)
+        lines.append(f"{mark}<b>{name}</b>\n{preview}")
+    text = (
+        f"{E.sign} <b>АВТОПІДПИСИ</b>\n\n"
+        f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n\n"
+        + "\n\n".join(lines)
+        + f"\n\n{manual_line}\n\n"
+        "<i>⭐ — дефолтний (ручні пости + формат каналу). "
+        "У створенні поста можна обрати будь-який.</i>"
+    )
+    keyboard = get_auto_signatures_list_keyboard(
+        channel_id,
+        signatures,
+        from_copy_manage=from_copy_manage,
+        manual_posting=manual_on,
+    )
+    return text, keyboard
 
 
 def _auto_signature_manage_screen_content(
@@ -55,7 +137,8 @@ def _auto_signature_manage_screen_content(
     signature_info = get_auto_signature_by_id(signature_id)
     if not signature_info:
         return None
-    _sig_id, channel_id, _signature_name, signature_text, _enabled, _ = signature_info
+    _sig_id, channel_id, signature_name, signature_text, _enabled, *_rest = signature_info
+    is_default = _sig_is_default(signature_info)
     channel_info = get_channel_by_id(channel_id, user_id=user_id)
     if not channel_info:
         return None
@@ -63,64 +146,29 @@ def _auto_signature_manage_screen_content(
     channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
     display_text = safe_truncate_html(signature_text)
     escaped_channel_title = html.escape(channel_title)
-    manual_on = bool(
-        get_channel_auto_sig_settings(channel_id).get("manual_posting")
+    default_line = (
+        f"⭐ <b>{Settings.autosign_default}</b>"
+        if is_default
+        else f"<i>Не дефолтний — можна призначити.</i>"
     )
-    manual_line = (
-        f"✅ <b>{Settings.autosign_manual_on}</b>\n"
-        "<i>Бот стежить за новими постами в каналі (з Telegram / інших клієнтів). "
-        "Якщо підпису ще немає — дописує його автоматично. "
-        "Якщо підпис уже є — нічого не чіпає. Потрібне право «редагувати повідомлення».</i>"
-        if manual_on
-        else (
-            f"☑️ <b>{Settings.autosign_manual_off}</b>\n"
-            "<i>Підпис додається лише до постів через SkyPost "
-            "(створення, копії, розклад). Увімкніть галочку, щоб дописувати "
-            "підпис і на ручні публікації в канал.</i>"
-        )
+    message_text = (
+        f"{E.sign} <b>{html.escape(signature_name or 'Автопідпис')}</b>\n\n"
+        f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n"
+        f"{default_line}\n\n"
+        f"💬 <b>Прев'ю:</b>\n{display_text}"
     )
-    message_text = {
-        "uk": (
-            f"{E.sign} <b>УПРАВЛІННЯ АВТОПІДПИСОМ</b>\n\n"
-            f"{E.channel} Канал: <a href=\"{channel_link}\">{escaped_channel_title}</a>\n\n"
-            f"💬 <b>Прев'ю автопідпису:</b>\n{display_text}\n\n"
-            f"{manual_line}"
-        )
-    }
     keyboard = get_auto_signature_manage_keyboard(
         signature_id,
         channel_id,
         from_copy_manage=from_copy_manage,
-        manual_posting=manual_on,
+        is_default=is_default,
     )
-    return (message_text.get(user_language, message_text["uk"]), keyboard)
-
-
-def _auto_signature_empty_screen_text(
-    channel_id: int, user_id: int, user_language: str = "uk"
-):
-    channel_info = get_channel_by_id(channel_id, user_id=user_id)
-    if not channel_info:
-        return None
-    channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
-    escaped_channel_title = html.escape(channel_info[2])
-    templates = {
-        "uk": (
-            f'{E.sign} <b>АВТОПІДПИС КАНАЛУ</b>\n\n'
-            f'{E.channel} Канал: <a href="{channel_link}">{escaped_channel_title}</a>\n\n'
-            f'❌ Автопідпис не налаштований\n\n'
-            f'Натисніть «Додати автопідпис», щоб створити текст підпису.\n'
-            f'Після цього можна увімкнути галочку «На ручні пости» — '
-            f'бот дописуватиме підпис і до постів, опублікованих просто в Telegram.'
-        )
-    }
-    return templates.get(user_language, templates["uk"])
+    return message_text, keyboard
 
 
 async def _edit_auto_signature_screen(
     callback: types.CallbackQuery, text: str, reply_markup
 ) -> bool:
-    """Повертає True, якщо повідомлення оновлено; False якщо контент не змінився (вже відповів на callback)."""
     try:
         await callback.message.edit_text(
             text=text,
@@ -139,34 +187,20 @@ async def _edit_auto_signature_screen(
 @router.callback_query(F.data.startswith("auto_signature_settings_"))
 async def auto_signature_settings(callback: types.CallbackQuery, state: FSMContext):
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    channel_id = int(base.removeprefix("auto_signature_settings_"))
+    channel_id = _parse_channel_id(base.removeprefix("auto_signature_settings_"))
+    if channel_id is None:
+        await callback.answer("❌ Некоректні дані")
+        return
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
     await state.update_data(auto_sig_from_copy=from_copy)
-    channel_info = get_channel_by_id(channel_id, user_id=user_id)
-    if not channel_info:
+    payload = _list_screen_content(
+        channel_id, user_id, user_language, from_copy_manage=from_copy
+    )
+    if not payload:
         await callback.answer("❌ Канал не знайдено")
         return
-    signatures = get_auto_signatures(channel_id)
-    if signatures:
-        sid = signatures[0][0]
-        payload = _auto_signature_manage_screen_content(
-            sid, user_id, user_language, from_copy_manage=from_copy
-        )
-        if not payload:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        message_text, keyboard = payload
-    else:
-        message_text = _auto_signature_empty_screen_text(
-            channel_id, user_id, user_language
-        )
-        if not message_text:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        keyboard = get_auto_signature_create_keyboard(
-            channel_id, from_copy_manage=from_copy
-        )
+    message_text, keyboard = payload
     if await _edit_auto_signature_screen(callback, message_text, keyboard):
         await callback.answer()
 
@@ -174,7 +208,7 @@ async def auto_signature_settings(callback: types.CallbackQuery, state: FSMConte
 @router.callback_query(F.data.startswith("auto_signature_manage_"))
 async def auto_signature_manage(callback: types.CallbackQuery, state: FSMContext):
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    m = re.fullmatch("auto_signature_manage_(\\d+)", base)
+    m = re.fullmatch(r"auto_signature_manage_(\d+)", base)
     if not m:
         await callback.answer("❌ Некоректні дані")
         return
@@ -197,11 +231,10 @@ async def auto_signature_manage(callback: types.CallbackQuery, state: FSMContext
 async def auto_signature_toggle_manual(callback: types.CallbackQuery, state: FSMContext):
     """Увімкнути/вимкнути автопідпис на пости, опубліковані не через бота."""
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    raw = base.removeprefix("auto_signature_manual_")
-    if not raw.isdigit():
+    channel_id = _parse_channel_id(base.removeprefix("auto_signature_manual_"))
+    if channel_id is None:
         await callback.answer("❌ Некоректні дані")
         return
-    channel_id = int(raw)
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
     await state.update_data(auto_sig_from_copy=from_copy)
@@ -221,11 +254,8 @@ async def auto_signature_toggle_manual(callback: types.CallbackQuery, state: FSM
 
     current = bool(get_channel_auto_sig_settings(channel_id).get("manual_posting"))
     set_channel_auto_sig_manual_posting(channel_id, not current)
-    payload = _auto_signature_manage_screen_content(
-        signatures[0][0],
-        user_id,
-        user_language,
-        from_copy_manage=from_copy,
+    payload = _list_screen_content(
+        channel_id, user_id, user_language, from_copy_manage=from_copy
     )
     if not payload:
         await callback.answer()
@@ -237,10 +267,39 @@ async def auto_signature_toggle_manual(callback: types.CallbackQuery, state: FSM
         )
 
 
+@router.callback_query(F.data.startswith("auto_signature_default_"))
+async def auto_signature_set_default(callback: types.CallbackQuery, state: FSMContext):
+    base, from_copy = _strip_auto_sig_cpy(callback.data)
+    m = re.fullmatch(r"auto_signature_default_(\d+)_(-?\d+)", base)
+    if not m:
+        await callback.answer("❌ Некоректні дані")
+        return
+    signature_id = int(m.group(1))
+    channel_id = int(m.group(2))
+    user_id = callback.from_user.id
+    user_language = get_user_language(user_id) or "uk"
+    await state.update_data(auto_sig_from_copy=from_copy)
+    if not set_default_auto_signature(channel_id, signature_id):
+        await callback.answer("❌ Не вдалося призначити", show_alert=True)
+        return
+    payload = _auto_signature_manage_screen_content(
+        signature_id, user_id, user_language, from_copy_manage=from_copy
+    )
+    if not payload:
+        await callback.answer("❌ Автопідпис не знайдено")
+        return
+    message_text, keyboard = payload
+    if await _edit_auto_signature_screen(callback, message_text, keyboard):
+        await callback.answer("⭐ Дефолтний")
+
+
 @router.callback_query(F.data.startswith("auto_signature_create_"))
 async def auto_signature_create(callback: types.CallbackQuery, state: FSMContext):
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    channel_id = int(base.removeprefix("auto_signature_create_"))
+    channel_id = _parse_channel_id(base.removeprefix("auto_signature_create_"))
+    if channel_id is None:
+        await callback.answer("❌ Некоректні дані")
+        return
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
     await state.update_data(
@@ -248,7 +307,7 @@ async def auto_signature_create(callback: types.CallbackQuery, state: FSMContext
     )
     auto_signature_data[user_id] = {"channel_id": channel_id}
     create_text_prompts = {
-        "uk": f"{E.sign} <b>СТВОРЕННЯ АВТОПІДПИСУ</b>\n\nВведіть текст автопідпису:"
+        "uk": f"{E.sign} <b>НОВИЙ АВТОПІДПИС</b>\n\nВведіть текст автопідпису:"
     }
     await callback.message.edit_text(
         text=create_text_prompts.get(user_language, create_text_prompts["uk"]),
@@ -264,7 +323,7 @@ async def auto_signature_create(callback: types.CallbackQuery, state: FSMContext
 @router.callback_query(F.data.startswith("auto_signature_edit_"))
 async def auto_signature_edit(callback: types.CallbackQuery, state: FSMContext):
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    m = re.fullmatch("auto_signature_edit_(\\d+)_(-?\\d+)", base)
+    m = re.fullmatch(r"auto_signature_edit_(\d+)_(-?\d+)", base)
     if not m:
         await callback.answer("❌ Некоректні дані")
         return
@@ -290,7 +349,11 @@ async def auto_signature_edit(callback: types.CallbackQuery, state: FSMContext):
     }
     preview_text = safe_truncate_html(signature_text)
     edit_text_prompts = {
-        "uk": f"{E.sign} <b>РЕДАГУВАННЯ АВТОПІДПИСУ</b>\n\n💬 <b>Поточний текст:</b>\n{preview_text}\n\nВведіть новий текст автопідпису:"
+        "uk": (
+            f"{E.sign} <b>РЕДАГУВАННЯ АВТОПІДПИСУ</b>\n\n"
+            f"💬 <b>Поточний текст:</b>\n{preview_text}\n\n"
+            "Введіть новий текст автопідпису:"
+        )
     }
     await callback.message.edit_text(
         text=edit_text_prompts.get(user_language, edit_text_prompts["uk"]),
@@ -311,7 +374,7 @@ async def auto_signature_edit(callback: types.CallbackQuery, state: FSMContext):
 )
 async def auto_signature_delete(callback: types.CallbackQuery, state: FSMContext):
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    m = re.fullmatch("auto_signature_delete_(\\d+)", base)
+    m = re.fullmatch(r"auto_signature_delete_(\d+)", base)
     if not m:
         await callback.answer("❌ Некоректні дані")
         return
@@ -328,7 +391,7 @@ async def auto_signature_delete(callback: types.CallbackQuery, state: FSMContext
     confirm_texts = {
         "uk": {
             "title": "❗️ Підтвердження видалення",
-            "message": f"Ви впевнені, що хочете видалити автопідпис «{html.escape(signature_name)}»?",
+            "message": f"Видалити автопідпис «{html.escape(signature_name)}»?",
             "confirm": "Так, видалити",
             "cancel": "Ні, скасувати",
         }
@@ -344,7 +407,7 @@ async def auto_signature_delete(callback: types.CallbackQuery, state: FSMContext
             ),
             InlineKeyboardButton(
                 text=text["cancel"],
-                callback_data=f"auto_signature_settings_{channel_id}{sfx}",
+                callback_data=f"auto_signature_manage_{signature_id}{sfx}",
                 icon_custom_emoji_id=Icon.cancel,
             ),
         ]
@@ -362,7 +425,7 @@ async def auto_signature_delete_confirmed(
     callback: types.CallbackQuery, state: FSMContext
 ):
     base, from_copy = _strip_auto_sig_cpy(callback.data)
-    m = re.fullmatch("auto_signature_delete_confirmed_(\\d+)", base)
+    m = re.fullmatch(r"auto_signature_delete_confirmed_(\d+)", base)
     if not m:
         await callback.answer("❌ Некоректні дані")
         return
@@ -376,117 +439,20 @@ async def auto_signature_delete_confirmed(
         return
     channel_id = signature_info[1]
     delete_auto_signature(signature_id)
-    signatures = get_auto_signatures(channel_id)
-    channel_info = get_channel_by_id(channel_id, user_id=user_id)
-    if not channel_info:
+    payload = _list_screen_content(
+        channel_id, user_id, user_language, from_copy_manage=from_copy
+    )
+    if not payload:
         await callback.answer("❌ Канал не знайдено")
         return
-    feedback_texts = {"uk": "✅ Автопідпис видалено"}
-    if signatures:
-        sid = signatures[0][0]
-        payload = _auto_signature_manage_screen_content(
-            sid, user_id, user_language, from_copy_manage=from_copy
-        )
-        if not payload:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        message_text, keyboard = payload
-    else:
-        message_text = _auto_signature_empty_screen_text(
-            channel_id, user_id, user_language
-        )
-        if not message_text:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        keyboard = get_auto_signature_create_keyboard(
-            channel_id, from_copy_manage=from_copy
-        )
+    message_text, keyboard = payload
     await callback.message.edit_text(
         text=message_text,
         parse_mode="HTML",
         reply_markup=keyboard,
         disable_web_page_preview=True,
     )
-    await callback.answer(feedback_texts.get(user_language, feedback_texts["uk"]))
-
-
-def get_auto_signature_delete_keyboard(signature_id: int, language: str = "uk"):
-    texts = {"uk": {"yes": "Так, видалити", "no": "Скасувати"}}
-    text = texts.get(language, texts["uk"])
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                text=text["yes"],
-                callback_data=f"auto_signature_delete_confirm_{signature_id}",
-                icon_custom_emoji_id=Icon.trash,
-            ),
-            InlineKeyboardButton(
-                text=text["no"],
-                callback_data=f"auto_signature_manage_{signature_id}",
-                icon_custom_emoji_id=Icon.cancel,
-            ),
-        ]
-    ]
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-@router.callback_query(F.data.startswith("auto_signature_delete_confirm_"))
-async def auto_signature_delete_execute(
-    callback: types.CallbackQuery, state: FSMContext
-):
-    signature_id = int(callback.data.split("_")[4])
-    user_id = callback.from_user.id
-    user_language = get_user_language(user_id) or "uk"
-    fsm_data = await state.get_data()
-    from_copy = bool(fsm_data.get("auto_sig_from_copy", False))
-    texts = {
-        "deleted_success": "✅ <b>Автопідпис успішно видалено!</b>",
-        "save_cancelled": "❌ <b>Збереження автопідпису скасовано</b>",
-    }
-    signature_info = get_auto_signature_by_id(signature_id)
-    if not signature_info:
-        await callback.answer("❌ Автопідпис не знайдено")
-        return
-    channel_id = signature_info[1]
-    success = delete_auto_signature(signature_id)
-    if success:
-        await callback.message.edit_text(
-            text=texts["deleted_success"], parse_mode="HTML"
-        )
-        await asyncio.sleep(2)
-        channel_info = get_channel_by_id(channel_id, user_id=user_id)
-        if not channel_info:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        signatures = get_auto_signatures(channel_id)
-        if signatures:
-            sid = signatures[0][0]
-            payload = _auto_signature_manage_screen_content(
-                sid, user_id, user_language, from_copy_manage=from_copy
-            )
-            if not payload:
-                await callback.answer("❌ Канал не знайдено")
-                return
-            message_text, keyboard = payload
-        else:
-            message_text = _auto_signature_empty_screen_text(
-                channel_id, user_id, user_language
-            )
-            if not message_text:
-                await callback.answer("❌ Канал не знайдено")
-                return
-            keyboard = get_auto_signature_create_keyboard(
-                channel_id, from_copy_manage=from_copy
-            )
-        await callback.message.edit_text(
-            text=message_text,
-            parse_mode="HTML",
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
-        )
-        await callback.answer()
-    else:
-        await callback.answer("❌ Помилка при видаленні")
+    await callback.answer("✅ Видалено")
 
 
 @router.message(AutoSignatureSettings.waiting_for_text)
@@ -553,10 +519,6 @@ async def auto_signature_text_received(message: types.Message, state: FSMContext
 async def auto_signature_save(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
-    texts = {
-        "deleted_success": "✅ <b>Автопідпис успішно видалено!</b>",
-        "save_cancelled": "❌ <b>Збереження автопідпису скасовано</b>",
-    }
     fsm_data = await state.get_data()
     from_copy_manage = bool(fsm_data.get("auto_sig_from_copy", False))
     data = auto_signature_data.get(user_id) or fsm_data.get("auto_sig_draft")
@@ -574,48 +536,34 @@ async def auto_signature_save(callback: types.CallbackQuery, state: FSMContext):
                 signature_id, signature_name, signature_text
             )
             if not success:
-                # id міг застаріти — створюємо заново для каналу
-                success = add_auto_signature(channel_id, signature_name, signature_text)
+                success = bool(
+                    add_auto_signature(channel_id, signature_name, signature_text)
+                )
         else:
-            success = add_auto_signature(channel_id, signature_name, signature_text)
+            success = bool(
+                add_auto_signature(channel_id, signature_name, signature_text)
+            )
     except Exception as exc:
         print(f"auto_signature_save error: {exc}")
         await callback.answer("❌ Помилка при збереженні", show_alert=True)
         return
     if success:
-        if is_editing:
-            success_texts = {"uk": "✅ <b>Автопідпис успішно оновлено!</b>"}
-        else:
-            success_texts = {"uk": "✅ <b>Автопідпис успішно створено!</b>"}
-        success_text = success_texts.get(user_language, success_texts["uk"])
+        success_text = (
+            "✅ <b>Автопідпис оновлено!</b>"
+            if is_editing
+            else "✅ <b>Автопідпис створено!</b>"
+        )
         await callback.message.edit_text(text=success_text, parse_mode="HTML")
-        del auto_signature_data[user_id]
+        auto_signature_data.pop(user_id, None)
         await state.clear()
-        await asyncio.sleep(1)
-        channel_info = get_channel_by_id(channel_id, user_id=user_id)
-        if not channel_info:
+        await asyncio.sleep(0.8)
+        payload = _list_screen_content(
+            channel_id, user_id, user_language, from_copy_manage=from_copy_manage
+        )
+        if not payload:
             await callback.answer("❌ Канал не знайдено")
             return
-        signatures = get_auto_signatures(channel_id)
-        if signatures:
-            sid = signatures[0][0]
-            payload = _auto_signature_manage_screen_content(
-                sid, user_id, user_language, from_copy_manage=from_copy_manage
-            )
-            if not payload:
-                await callback.answer("❌ Канал не знайдено")
-                return
-            message_text, keyboard = payload
-        else:
-            message_text = _auto_signature_empty_screen_text(
-                channel_id, user_id, user_language
-            )
-            if not message_text:
-                await callback.answer("❌ Канал не знайдено")
-                return
-            keyboard = get_auto_signature_create_keyboard(
-                channel_id, from_copy_manage=from_copy_manage
-            )
+        message_text, keyboard = payload
         await callback.message.edit_text(
             text=message_text,
             parse_mode="HTML",
@@ -624,63 +572,34 @@ async def auto_signature_save(callback: types.CallbackQuery, state: FSMContext):
         )
         await callback.answer()
     else:
-        if is_editing:
-            error_texts = {"uk": "❌ Помилка при оновленні автопідпису"}
-        else:
-            error_texts = {"uk": "❌ Помилка при створенні автопідпису"}
-        error_text = error_texts.get(user_language, error_texts["uk"])
-        await callback.answer(error_text)
+        await callback.answer("❌ Помилка при збереженні", show_alert=True)
 
 
 @router.callback_query(F.data == "auto_signature_cancel")
 async def auto_signature_cancel(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     user_language = get_user_language(user_id) or "uk"
-    texts = {
-        "deleted_success": "✅ <b>Автопідпис успішно видалено!</b>",
-        "save_cancelled": "❌ <b>Збереження автопідпису скасовано</b>",
-    }
     fsm_data = await state.get_data()
     from_copy_manage = bool(fsm_data.get("auto_sig_from_copy", False))
     draft = auto_signature_data.get(user_id) or fsm_data.get("auto_sig_draft") or {}
     channel_id = draft.get("channel_id") or fsm_data.get("auto_sig_channel_id")
-    if user_id in auto_signature_data:
-        del auto_signature_data[user_id]
+    auto_signature_data.pop(user_id, None)
     if not channel_id:
         await state.clear()
         await callback.answer("❌ Дані втрачено", show_alert=True)
         return
     await state.clear()
-    await callback.message.edit_text(text=texts["save_cancelled"], parse_mode="HTML")
-    await asyncio.sleep(1)
-    channel_info = get_channel_by_id(channel_id, user_id=user_id)
-    if not channel_info:
+    payload = _list_screen_content(
+        channel_id, user_id, user_language, from_copy_manage=from_copy_manage
+    )
+    if not payload:
         await callback.answer("❌ Канал не знайдено")
         return
-    signatures = get_auto_signatures(channel_id)
-    if signatures:
-        sid = signatures[0][0]
-        payload = _auto_signature_manage_screen_content(
-            sid, user_id, user_language, from_copy_manage=from_copy_manage
-        )
-        if not payload:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        message_text, keyboard = payload
-    else:
-        message_text = _auto_signature_empty_screen_text(
-            channel_id, user_id, user_language
-        )
-        if not message_text:
-            await callback.answer("❌ Канал не знайдено")
-            return
-        keyboard = get_auto_signature_create_keyboard(
-            channel_id, from_copy_manage=from_copy_manage
-        )
+    message_text, keyboard = payload
     await callback.message.edit_text(
         text=message_text,
         parse_mode="HTML",
         reply_markup=keyboard,
         disable_web_page_preview=True,
     )
-    await callback.answer()
+    await callback.answer("Скасовано")

@@ -52,13 +52,21 @@ def mirror_caption_for_target(
     return strip_copy_blacklist_html(int(owner_user_id), int(channel_id), cap)
 
 
-def mirror_format_caption_html(base_caption_html: str, channel_id: int) -> str:
+def mirror_format_caption_html(
+    base_caption_html: str,
+    channel_id: int,
+    *,
+    signature_id: int | None = None,
+    apply_signature: bool = True,
+) -> str:
     """Префікс tg-emoji каналу (рандом з пулу §7.1) та автопідпис."""
     cid = int(channel_id)
     text = base_caption_html or ""
     ei, et = pick_channel_start_emoji(cid, mode="random")
-    sig_row = get_auto_signature(str(cid))
-    manual_sig = (sig_row[3] if sig_row else "") or ""
+    manual_sig = ""
+    if apply_signature:
+        sig_row = get_auto_signature(cid, signature_id=signature_id)
+        manual_sig = (sig_row[3] if sig_row else "") or ""
 
     if ei and et:
         prefix = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji> '
@@ -88,7 +96,19 @@ def post_data_with_channel_signature(post_data: dict, channel_id: int) -> dict:
         cap = media_files[0].get("caption")
         if cap:
             base = str(cap)
-    formatted = mirror_format_caption_html(base, channel_id)
+    # autosign=False → без підпису; інакше дефолт або обраний autosign_id
+    apply_sig = settings.get("autosign", True) is not False
+    sig_id = settings.get("autosign_id")
+    try:
+        sig_id_int = int(sig_id) if sig_id else None
+    except (TypeError, ValueError):
+        sig_id_int = None
+    formatted = mirror_format_caption_html(
+        base,
+        channel_id,
+        signature_id=sig_id_int,
+        apply_signature=apply_sig,
+    )
     if formatted != base:
         out["text"] = formatted
         if media_files:

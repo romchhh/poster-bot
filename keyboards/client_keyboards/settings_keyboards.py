@@ -573,28 +573,105 @@ def get_channel_start_emoji_keyboard(
 
 
 def get_auto_signature_create_keyboard(
-    channel_id: int, *, from_copy_manage: bool = False
+    channel_id: int,
+    *,
+    from_copy_manage: bool = False,
+    manual_posting: bool = False,
+    show_manual: bool = False,
 ) -> InlineKeyboardMarkup:
     hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
     sfx = "|cpy" if from_copy_manage else ""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=Settings.add_autosign,
-                    callback_data=f"auto_signature_create_{channel_id}{sfx}",
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=Settings.add_autosign,
+                callback_data=f"auto_signature_create_{channel_id}{sfx}",
                 icon_custom_emoji_id=Icon.add,
             )
-            ],
+        ]
+    ]
+    if show_manual:
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text=Settings.to_channel,
-                    callback_data=hub_cd,
+                    text=(
+                        Settings.autosign_manual_on
+                        if manual_posting
+                        else Settings.autosign_manual_off
+                    ),
+                    callback_data=f"auto_signature_manual_{channel_id}{sfx}",
+                    icon_custom_emoji_id=Icon.ok if manual_posting else Icon.cancel,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Settings.to_channel,
+                callback_data=hub_cd,
                 icon_custom_emoji_id=Icon.back,
             )
-            ],
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_auto_signatures_list_keyboard(
+    channel_id: int,
+    signatures: list,
+    *,
+    from_copy_manage: bool = False,
+    manual_posting: bool = False,
+) -> InlineKeyboardMarkup:
+    hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
+    sfx = "|cpy" if from_copy_manage else ""
+    rows = []
+    for row in signatures:
+        sid = row[0]
+        name = (row[2] or "Автопідпис").strip() or "Автопідпис"
+        is_default = bool(row[6]) if len(row) > 6 else False
+        label = f"⭐ {name}" if is_default else name
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label[:64],
+                    callback_data=f"auto_signature_manage_{sid}{sfx}",
+                    icon_custom_emoji_id=Icon.ok if is_default else Icon.sign,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Settings.add_autosign,
+                callback_data=f"auto_signature_create_{channel_id}{sfx}",
+                icon_custom_emoji_id=Icon.add,
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=(
+                    Settings.autosign_manual_on
+                    if manual_posting
+                    else Settings.autosign_manual_off
+                ),
+                callback_data=f"auto_signature_manual_{channel_id}{sfx}",
+                icon_custom_emoji_id=Icon.ok if manual_posting else Icon.cancel,
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Settings.to_channel,
+                callback_data=hub_cd,
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_back_to_auto_signature_keyboard(
@@ -607,8 +684,8 @@ def get_back_to_auto_signature_keyboard(
                 InlineKeyboardButton(
                     text=Btn.back,
                     callback_data=f"auto_signature_settings_{channel_id}{sfx}",
-                icon_custom_emoji_id=Icon.back,
-            )
+                    icon_custom_emoji_id=Icon.back,
+                )
             ]
         ]
     )
@@ -620,29 +697,30 @@ def get_auto_signature_manage_keyboard(
     *,
     from_copy_manage: bool = False,
     manual_posting: bool = False,
+    is_default: bool = False,
 ) -> InlineKeyboardMarkup:
-    hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
     sfx = "|cpy" if from_copy_manage else ""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=Settings.edit_text,
+                callback_data=f"auto_signature_edit_{signature_id}_{channel_id}{sfx}",
+                icon_custom_emoji_id=Icon.sign,
+            )
+        ]
+    ]
+    if not is_default:
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text=Settings.edit_text,
-                    callback_data=f"auto_signature_edit_{signature_id}_{channel_id}{sfx}",
-                    icon_custom_emoji_id=Icon.sign,
+                    text=Settings.autosign_make_default,
+                    callback_data=f"auto_signature_default_{signature_id}_{channel_id}{sfx}",
+                    icon_custom_emoji_id=Icon.ok,
                 )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=(
-                        Settings.autosign_manual_on
-                        if manual_posting
-                        else Settings.autosign_manual_off
-                    ),
-                    callback_data=f"auto_signature_manual_{channel_id}{sfx}",
-                    icon_custom_emoji_id=Icon.ok if manual_posting else Icon.cancel,
-                )
-            ],
+            ]
+        )
+    rows.extend(
+        [
             [
                 InlineKeyboardButton(
                     text=Btn.delete,
@@ -652,13 +730,14 @@ def get_auto_signature_manage_keyboard(
             ],
             [
                 InlineKeyboardButton(
-                    text=Settings.to_channel,
-                    callback_data=hub_cd,
+                    text=Btn.back,
+                    callback_data=f"auto_signature_settings_{channel_id}{sfx}",
                     icon_custom_emoji_id=Icon.back,
                 )
             ],
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_auto_signature_save_keyboard() -> InlineKeyboardMarkup:

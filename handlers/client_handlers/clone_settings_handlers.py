@@ -95,17 +95,19 @@ def _summary_html(user_id: int, st: str, sid: str) -> str:
         is_channel = chat_type == "channel"
         role = get_user_channel_role(user_id, ch_id) or "admin"
         role_label = "Власник" if role == "owner" else "Редактор"
-        auto_signature = get_auto_signature(ch_id)
-        if auto_signature:
-            from database_functions.auto_signatures_db import get_channel_auto_sig_settings
+        from database_functions.auto_signatures_db import (
+            get_auto_signatures,
+            get_channel_auto_sig_settings,
+        )
 
+        auto_signatures = get_auto_signatures(ch_id)
+        if auto_signatures:
             manual_on = bool(
                 get_channel_auto_sig_settings(ch_id).get("manual_posting")
             )
+            n = len(auto_signatures)
             auto_sig_status = (
-                "✅ Налаштовано · ручні пости"
-                if manual_on
-                else "✅ Налаштовано"
+                f"✅ {n} · ручні пости" if manual_on else f"✅ {n}"
             )
         else:
             auto_sig_status = "❌ Не налаштовано"

@@ -19,7 +19,11 @@ from database_functions.channels_db import (
     auto_detect_discussion_group,
 )
 from database_functions.folders_db import get_user_folders
-from database_functions.auto_signatures_db import get_auto_signature
+from database_functions.auto_signatures_db import (
+    get_auto_signature,
+    get_auto_signatures,
+)
+from texts import Btn, Settings as SettingsText
 from database_functions.channel_start_emoji_db import get_channel_start_emoji
 from keyboards.client_keyboards.post_keyboards import (
     get_ai_variants_keyboard,
@@ -873,7 +877,8 @@ def default_post_settings() -> dict:
         "notification": True,
         "pin_message": False,
         "disable_comments": False,
-        "autosign": False,
+        "autosign": True,
+        "autosign_id": None,
         "content_protection": False,
         "review": False,
         "ad_top": False,
@@ -1706,7 +1711,16 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
     before_fmt = text
 
     ei, et = get_channel_start_emoji(channel_id)
-    sig_row = get_auto_signature(channel_id)
+    settings = post_data.get("settings") or {}
+    apply_sig = settings.get("autosign") is not False
+    sig_id = settings.get("autosign_id")
+    try:
+        sig_id_int = int(sig_id) if sig_id else None
+    except (TypeError, ValueError):
+        sig_id_int = None
+    sig_row = (
+        get_auto_signature(channel_id, signature_id=sig_id_int) if apply_sig else None
+    )
     manual_sig = (sig_row[3] if sig_row else "") or ""
 
     if ei and et:
@@ -1772,10 +1786,147 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
 _EDITOR_TOGGLES = {
     "pin": ("pin_message", False),
     "notification": ("notification", True),
-    "autosign": ("autosign", False),
     "protect": ("content_protection", False),
     "review": ("review", False),
 }
+
+
+def _primary_channel_id(data: dict) -> int | None:
+    selected = data.get("selected_channels") or []
+    if selected:
+        try:
+            return int(selected[0])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+@router.callback_query(F.data == "post_pick_autosign")
+async def post_pick_autosign(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
+    data = await state.get_data()
+    channel_id = _primary_channel_id(data)
+    if not channel_id:
+        await callback.answer("Спочатку оберіть канал", show_alert=True)
+        return
+    signatures = get_auto_signatures(channel_id)
+    if not signatures:
+        await callback.answer(
+            "Немає автопідписів. Додайте в налаштуваннях каналу.",
+            show_alert=True,
+        )
+        return
+
+    post_data = data.get("post_data") or _empty_post_data()
+    settings = post_data.get("settings") or default_post_settings()
+    current_on = settings.get("autosign") is not False
+    current_id = settings.get("autosign_id")
+    try:
+        current_id = int(current_id) if current_id else None
+    except (TypeError, ValueError):
+        current_id = None
+
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=(
+                    f"✓ {SettingsText.autosign_off}"
+                    if not current_on
+                    else SettingsText.autosign_off
+                ),
+                callback_data="post_autosign_set:off",
+                icon_custom_emoji_id=Icon.cancel,
+            )
+        ]
+    ]
+    for row in signatures:
+        sid = int(row[0])
+        name = (row[2] or "Автопідпис").strip() or "Автопідпис"
+        is_default = bool(row[6]) if len(row) > 6 else False
+        selected = current_on and (
+            (current_id is None and is_default) or current_id == sid
+        )
+        mark = "✓ " if selected else ("⭐ " if is_default else "")
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{mark}{name}"[:64],
+                    callback_data=f"post_autosign_set:{sid}",
+                    icon_custom_emoji_id=Icon.ok if selected else Icon.sign,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data="post_autosign_back",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
+    await callback.message.edit_text(
+        f"{E.sign} <b>{SettingsText.autosign_pick}</b>\n\n"
+        "Оберіть підпис для цього поста (або вимкніть).",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("post_autosign_set:"))
+async def post_autosign_set(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
+    raw = callback.data.split(":", 1)[1]
+    data = await state.get_data()
+    post_data = data.get("post_data") or _empty_post_data()
+    settings = post_data.get("settings") or default_post_settings()
+    channel_id = _primary_channel_id(data)
+
+    if raw == "off":
+        settings["autosign"] = False
+        settings["autosign_id"] = None
+        settings["autosign_name"] = None
+        tip = "Автопідпис вимкнено"
+    else:
+        try:
+            sid = int(raw)
+        except ValueError:
+            await callback.answer("❌ Некоректні дані")
+            return
+        row = get_auto_signature(channel_id, signature_id=sid) if channel_id else None
+        if not row:
+            await callback.answer("Підпис не знайдено", show_alert=True)
+            return
+        settings["autosign"] = True
+        settings["autosign_id"] = sid
+        settings["autosign_name"] = (row[2] or "Автопідпис").strip()
+        tip = f"Обрано: {settings['autosign_name']}"
+
+    post_data["settings"] = settings
+    await state.update_data(post_data=post_data)
+    await callback.message.edit_text(
+        text=post_msg.EDITOR_HINT,
+        parse_mode="HTML",
+        reply_markup=get_post_editing_keyboard(post_data),
+    )
+    await callback.answer(tip)
+
+
+@router.callback_query(F.data == "post_autosign_back")
+async def post_autosign_back(callback: types.CallbackQuery, state: FSMContext):
+    if await _require_post_draft(callback, state) is None:
+        return
+    data = await state.get_data()
+    post_data = data.get("post_data") or _empty_post_data()
+    await callback.message.edit_text(
+        text=post_msg.EDITOR_HINT,
+        parse_mode="HTML",
+        reply_markup=get_post_editing_keyboard(post_data),
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "toggle_post_spoiler")

@@ -35,7 +35,6 @@ from database_functions.channels_db import (
     get_user_channel_role,
     set_channel_folder,
 )
-from database_functions.auto_signatures_db import get_auto_signature
 from database_functions.channel_start_emoji_db import (
     count_channel_start_emoji_pool,
     get_channel_start_emoji,
@@ -672,17 +671,21 @@ async def _show_channel_settings_screen(
     is_channel = chat_type == "channel"
     role = get_user_channel_role(user_id, channel_id) or "admin"
     role_label = "Власник" if role == "owner" else "Редактор"
-    auto_signature = get_auto_signature(channel_id)
-    if auto_signature:
-        from database_functions.auto_signatures_db import get_channel_auto_sig_settings
+    from database_functions.auto_signatures_db import (
+        get_auto_signatures,
+        get_channel_auto_sig_settings,
+    )
 
+    auto_signatures = get_auto_signatures(channel_id)
+    if auto_signatures:
         manual_on = bool(
             get_channel_auto_sig_settings(channel_id).get("manual_posting")
         )
+        n = len(auto_signatures)
         auto_sig_status = (
-            "✅ Налаштовано · ручні пости"
+            f"✅ {n} · ручні пости"
             if manual_on
-            else "✅ Налаштовано"
+            else f"✅ {n}"
         )
     else:
         auto_sig_status = "❌ Не налаштовано"

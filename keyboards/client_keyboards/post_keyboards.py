@@ -292,6 +292,20 @@ def _post_spoiler_on(post_data: dict) -> bool:
     )
 
 
+def _autosign_enabled(settings: dict) -> bool:
+    return settings.get("autosign") is not False
+
+
+def _autosign_button_label(settings: dict) -> str:
+    if not _autosign_enabled(settings):
+        return f"{Post.autosign}: вимк"
+    name = (settings.get("autosign_name") or "").strip()
+    if name:
+        short = name[:18] + ("…" if len(name) > 18 else "")
+        return f"{Post.autosign}: {short}"
+    return Post.autosign
+
+
 def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
     post_data = post_data or {}
     settings = post_data.get("settings") or {}
@@ -346,9 +360,9 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text=Post.autosign,
-                    callback_data="toggle_autosign",
-                    icon_custom_emoji_id=_switch(bool(settings.get("autosign"))),
+                    text=_autosign_button_label(settings),
+                    callback_data="post_pick_autosign",
+                    icon_custom_emoji_id=_switch(_autosign_enabled(settings)),
                 ),
                 InlineKeyboardButton(
                     text=Post.comments,
