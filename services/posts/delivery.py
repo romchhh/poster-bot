@@ -107,16 +107,7 @@ class PostPublisher:
             else PostDraft.from_dict(post_data)
         )
         payload = draft.to_dict()
-        blocked = _blacklist_word(user_id, channel_id, payload.get("text") or "")
-        if blocked:
-            channel = get_channel_by_id(channel_id)
-            return PublishResult(
-                ok=False,
-                channel_id=channel_id,
-                channel_title=channel[2] if channel else None,
-                skipped=True,
-                error=f"blacklist:{blocked}",
-            )
+        # Чорний список — лише для копії (strip у mirror), не блокує ручний постинг.
 
         try:
             to_send = post_data_with_channel_signature(payload, channel_id)
@@ -220,37 +211,66 @@ class PostPublisher:
         return results
 
 
-def _copy_blacklist_rows(user_id: int, channel_id: int) -> list[tuple[int, str]]:
+def _copy_blacklist_rows(
+    user_id: int,
+    channel_id: int,
+    *,
+    scope_type: str | None = None,
+    scope_id: int | str | None = None,
+) -> list[tuple[int, str]]:
     from database_functions.clone_db import get_copy_blacklist
     from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER
 
+    seen: set[int] = set()
+    words: list[tuple[int, str]] = []
+
+    def _extend(rows: list[tuple[int, str]]) -> None:
+        for wid, w in rows:
+            if wid in seen:
+                continue
+            seen.add(wid)
+            words.append((wid, w))
+
+    # Слова з налаштувань scope копії (канал/папка, де відкривали чорний список)
+    if scope_type and scope_id is not None:
+        _extend(get_copy_blacklist(user_id, str(scope_type), scope_id))
+
     channel = get_channel_by_id(channel_id)
-    if not channel:
-        return []
-    words = list(get_copy_blacklist(user_id, SCOPE_CHANNEL, channel_id))
-    folder_id = channel[11] if len(channel) > 11 else None
-    if folder_id:
-        words.extend(get_copy_blacklist(user_id, SCOPE_FOLDER, folder_id))
+    if channel:
+        _extend(get_copy_blacklist(user_id, SCOPE_CHANNEL, channel_id))
+        folder_id = channel[11] if len(channel) > 11 else None
+        if folder_id:
+            _extend(get_copy_blacklist(user_id, SCOPE_FOLDER, folder_id))
+    elif not words:
+        # Каналу немає в БД — все одно спробуємо channel-scope за id
+        _extend(get_copy_blacklist(user_id, SCOPE_CHANNEL, channel_id))
     return words
 
 
-def _blacklist_word(user_id: int, channel_id: int, text: str) -> str | None:
+def _blacklist_phrase_re(phrase: str):
+    """Одне слово — по межах слова; фраза з пробілами — точний підрядок."""
     import re
 
-    plain = re.sub(r"<[^>]+>", " ", text or "")
-    folded = plain.casefold()
-    for _word_id, word in _copy_blacklist_rows(user_id, channel_id):
-        token = (word or "").strip().casefold()
-        if token and token in folded:
-            return word
-    return None
+    esc = re.escape(phrase)
+    if any(ch.isspace() for ch in phrase):
+        return re.compile(esc, re.IGNORECASE)
+    return re.compile(rf"(?<!\w){esc}(?!\w)", re.IGNORECASE)
 
 
-def strip_copy_blacklist_html(user_id: int, channel_id: int, text: str) -> str:
+def strip_copy_blacklist_html(
+    user_id: int,
+    channel_id: int,
+    text: str,
+    *,
+    scope_type: str | None = None,
+    scope_id: int | str | None = None,
+) -> str:
     """Прибирає фрази чорного списку лише з текстових вузлів HTML (не з тегів/атрибутів)."""
     import re
 
-    rows = _copy_blacklist_rows(user_id, channel_id)
+    rows = _copy_blacklist_rows(
+        user_id, channel_id, scope_type=scope_type, scope_id=scope_id
+    )
     if not rows or not (text or "").strip():
         return text or ""
 
@@ -262,20 +282,37 @@ def strip_copy_blacklist_html(user_id: int, channel_id: int, text: str) -> str:
     if not phrases:
         return text or ""
 
+    import html as html_lib
+
+    # Unescape text nodes so «A & B» matches «A &amp; B»
+    compiled = [_blacklist_phrase_re(html_lib.unescape(p)) for p in phrases]
     parts = re.split(r"(<[^>]+>)", text)
     out: list[str] = []
     for part in parts:
         if part.startswith("<") and part.endswith(">"):
             out.append(part)
             continue
-        chunk = part
-        for phrase in phrases:
-            chunk = re.sub(re.escape(phrase), "", chunk, flags=re.IGNORECASE)
-        out.append(chunk)
+        chunk = html_lib.unescape(part)
+        for rx in compiled:
+            chunk = rx.sub("", chunk)
+        out.append(html_lib.escape(chunk, quote=False))
     result = "".join(out)
+    # Порожні inline-теги після вирізання («<i></i>», «<b></b>»…)
+    for _ in range(3):
+        cleaned = re.sub(
+            r"</?(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)(?:\s[^>]*)?>\s*"
+            r"</(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)>",
+            "",
+            result,
+            flags=re.IGNORECASE,
+        )
+        if cleaned == result:
+            break
+        result = cleaned
     result = re.sub(r"[ \t]+\n", "\n", result)
     result = re.sub(r"\n{3,}", "\n\n", result)
     result = re.sub(r" {2,}", " ", result)
+    result = re.sub(r" ?([,.;:!?])", r"\1", result)
     return result.strip()
 
 

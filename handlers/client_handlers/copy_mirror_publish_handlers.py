@@ -859,7 +859,10 @@ async def mirror_image_search_run(message: types.Message, state: FSMContext):
     results = await search_images(query, limit=5)
     if not results:
         refund_tokens(owner_uid, "image_search")
-        await wait.edit_text("Нічого не знайдено. Токени повернено.")
+        await wait.edit_text(
+            "Нічого не знайдено за цим запитом. "
+            "Спробуйте коротший або інший запит. Токени повернено."
+        )
         await state.clear()
         return
     await state.update_data(
@@ -923,11 +926,14 @@ async def mirror_image_search_cancel(callback: types.CallbackQuery, state: FSMCo
         msg = "Пошук скасовано."
     await state.clear()
     try:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.delete()
     except Exception:
-        pass
-    await callback.message.answer(msg)
-    await callback.answer()
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await mirror_restore_group_confirmation(bot, pk)
+    await callback.answer(msg)
 
 
 @router.callback_query(F.data.startswith("cpymimgsel_"))
@@ -953,29 +959,34 @@ async def mirror_image_search_select(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Недійсно.", show_alert=True)
         return
     url = results[idx]["url"]
+    await callback.answer("Завантажую…")
     img_bytes = await download_image_bytes(url)
     if not img_bytes:
-        await callback.answer("Не вдалося завантажити", show_alert=True)
+        await callback.message.answer("❌ Не вдалося завантажити зображення.")
         return
     owner_uid = int(row[1])
     news = await mirror_ai_news_context(row)
     await state.update_data(mirror_img_applied=True)
+    # photo_mid=None → нове фото; _apply відновить повний апрув під ним
     await _apply_mirror_replaced_photo(
         pk=pk,
-        chat_id=int(callback.message.chat.id),
+        chat_id=int(row[7]),
         img_bytes=img_bytes,
         owner_uid=owner_uid,
         news=news or "",
         source="image_search",
-        photo_mid=None,
+        photo_mid=_safe_int(
+            (get_copy_mirror_pending_extras(pk) or {}).get("preview_photo_message_id")
+        ),
     )
     try:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        await callback.message.delete()
     except Exception:
-        pass
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
     await state.clear()
-    await callback.message.answer("✅ Зображення з пошуку застосовано.")
-    await callback.answer()
 
 
 @router.message(MirrorApproveExtras.waiting_url_buttons, F.text)
@@ -1303,7 +1314,8 @@ async def _apply_mirror_replaced_photo(
         caption_plain=news,
         source=source,
     )
-    await mirror_refresh_ui_kb(chat_id, pk=pk, extras=None)
+    # Як у Reposter: повна клавіатура апруву під новим фото
+    await mirror_restore_group_confirmation(bot, pk)
     return new_mid
 
 
@@ -1454,8 +1466,6 @@ async def mirror_replace_upload_photo(message: types.Message, state: FSMContext)
         await message.delete()
     except TelegramBadRequest:
         pass
-    await mirror_restore_group_confirmation(bot, int(pk))
-    await message.answer("✅ Медіа замінено. Можна публікувати.")
 
 
 @router.callback_query(F.data.regexp(r"^cpyair_\d+$"))
@@ -1511,7 +1521,6 @@ async def mirror_ai_regenerate(callback: types.CallbackQuery, state: FSMContext)
         photo_mid=photo_mid,
     )
     await state.clear()
-    await mirror_restore_group_confirmation(bot, pk)
 
 
 @router.callback_query(F.data.regexp(r"^cpyaig_\d+$"))
@@ -1561,7 +1570,6 @@ async def mirror_ai_generate(callback: types.CallbackQuery, state: FSMContext):
         photo_mid=None,
     )
     await state.clear()
-    await mirror_restore_group_confirmation(bot, pk)
 
 
 # ---------------------------------------------------------------------------

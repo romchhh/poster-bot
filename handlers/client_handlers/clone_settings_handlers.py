@@ -288,6 +288,9 @@ async def open_blacklist_cb(callback: types.CallbackQuery, state: FSMContext) ->
         await callback.answer()
         return
     st, sid, back = parsed
+    if not _user_owns_scope(callback.from_user.id, st, sid):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     await _show_blacklist(callback.message, callback.from_user.id, st, sid, back)
     await callback.answer()
 
@@ -299,6 +302,9 @@ async def blacklist_add_start_cb(callback: types.CallbackQuery, state: FSMContex
         await callback.answer()
         return
     st, sid, back = parsed
+    if not _user_owns_scope(callback.from_user.id, st, sid):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     await state.set_state(CopyChannelSettings.waiting_for_blacklist_word)
     await state.update_data(cpy_stg_st=st, cpy_stg_sid=sid, cpy_stg_back=back)
     kb = get_copy_blacklist_add_keyboard(st, sid, back)
@@ -320,6 +326,9 @@ async def blacklist_add_word_msg(message: types.Message, state: FSMContext) -> N
     word = (message.text or "").strip()
     user_id = message.from_user.id
     await state.clear()
+    if not _user_owns_scope(user_id, st, sid):
+        await message.answer("❌ Немає доступу.")
+        return
     if not word:
         await message.answer("❌ Слово не може бути порожнім.")
         return
@@ -346,11 +355,17 @@ async def blacklist_remove_cb(callback: types.CallbackQuery, state: FSMContext) 
         await callback.answer()
         return
     word_id, st, sid, back = int(parts[0]), parts[1], parts[2], parts[3]
-    word = get_copy_blacklist_word_by_id(word_id)
-    remove_copy_blacklist_word(word_id)
+    user_id = callback.from_user.id
+    if not _user_owns_scope(user_id, st, sid):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+    word = get_copy_blacklist_word_by_id(word_id, user_id=user_id)
+    remove_copy_blacklist_word(word_id, user_id=user_id)
     if word:
         await callback.answer(f"✅ «{word}» видалено")
-    await _show_blacklist(callback.message, callback.from_user.id, st, sid, back)
+    else:
+        await callback.answer()
+    await _show_blacklist(callback.message, user_id, st, sid, back)
 
 
 @router.callback_query(F.data.startswith("cpy_stblclr:"))
@@ -360,9 +375,13 @@ async def blacklist_clear_cb(callback: types.CallbackQuery, state: FSMContext) -
         await callback.answer()
         return
     st, sid, back = parsed
-    clear_copy_blacklist(callback.from_user.id, _scope_type_from_st(st), sid)
+    user_id = callback.from_user.id
+    if not _user_owns_scope(user_id, st, sid):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+    clear_copy_blacklist(user_id, _scope_type_from_st(st), sid)
     await callback.answer("✅ Список очищено")
-    await _show_blacklist(callback.message, callback.from_user.id, st, sid, back)
+    await _show_blacklist(callback.message, user_id, st, sid, back)
 
 
 def _parse_copy_donor_callback(data: str) -> tuple[str, int, int] | None:

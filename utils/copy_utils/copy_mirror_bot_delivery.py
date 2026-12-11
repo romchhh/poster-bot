@@ -281,7 +281,19 @@ class MirrorBotDelivery:
         def _caption_for(m, *, is_first: bool) -> str:
             if is_first and first_caption_html is not None:
                 return (first_caption_html or "").strip()
-            return caption_html(m).strip()
+            raw = caption_html(m).strip()
+            if not raw or wm_owner_id is None or wm_channel_id is None:
+                return raw
+            from services.posts.delivery import strip_copy_blacklist_html
+
+            extras = wm_extras or {}
+            return strip_copy_blacklist_html(
+                int(wm_owner_id),
+                int(wm_channel_id),
+                raw,
+                scope_type=extras.get("_blacklist_scope_type"),
+                scope_id=extras.get("_blacklist_scope_id"),
+            )
 
         async def _wm_photo(raw: bytes) -> bytes:
             if wm_owner_id is None or wm_channel_id is None or not raw:

@@ -448,86 +448,107 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
   <title>SkyPost · Тривоги</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Archivo+Black&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
   <style>
     :root {{
-      --bg: #0b0d0c;
-      --panel: #121614;
-      --line: #2a332c;
-      --text: #e8efe6;
-      --muted: #8a9688;
+      --bg: #eef1f4;
+      --bg-soft: #e4e9ef;
+      --panel: #ffffff;
+      --panel-inner: #ffffff;
+      --line: #d8dee6;
+      --line-soft: #e8edf3;
+      --text: #1a2330;
+      --muted: #6b7788;
       --accent: #e23b2f;
-      --ok: #3dba6e;
-      --warn: #d4a017;
-      --yellow: #d4a017;
+      --ok: #1f9d55;
+      --warn: #c9920a;
+      --yellow: #e6b422;
       --red: #e23b2f;
-      --air: #e23b2f;
-      --artillery: #d47a17;
-      --urban_fights: #c44ad6;
-      --chemical: #17a0d4;
-      --nuclear: #f0e14a;
-      --info: #6b7c6e;
+      --shadow: 0 1px 2px rgba(26, 35, 48, 0.04), 0 8px 24px rgba(26, 35, 48, 0.06);
+      --radius: 14px;
     }}
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0;
       min-height: 100vh;
       background:
-        radial-gradient(1200px 600px at 10% -10%, #1a221c 0%, transparent 55%),
-        linear-gradient(180deg, #0e1210 0%, var(--bg) 40%);
+        radial-gradient(900px 420px at 12% -8%, #f7fafc 0%, transparent 55%),
+        radial-gradient(700px 380px at 88% 8%, #f3f6fa 0%, transparent 50%),
+        linear-gradient(180deg, #f5f7fa 0%, var(--bg) 45%, var(--bg-soft) 100%);
       color: var(--text);
-      font-family: "IBM Plex Mono", ui-monospace, monospace;
-      font-size: 13px;
-      line-height: 1.45;
+      font-family: Manrope, "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }}
-    .wrap {{ max-width: 1100px; margin: 0 auto; padding: 28px 18px 64px; }}
+    .wrap {{ max-width: 1100px; margin: 0 auto; padding: 32px 18px 72px; }}
     .brand {{
-      font-family: "Archivo Black", sans-serif;
-      font-size: clamp(2rem, 6vw, 3.4rem);
-      letter-spacing: -0.04em;
-      line-height: 0.92;
-      text-transform: uppercase;
-      margin: 0 0 8px;
+      font-family: Manrope, sans-serif;
+      font-weight: 800;
+      font-size: clamp(1.85rem, 5vw, 2.75rem);
+      letter-spacing: -0.045em;
+      line-height: 1.05;
+      margin: 0 0 10px;
+      color: var(--text);
     }}
     .brand span {{ color: var(--accent); }}
     .sub {{
       color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-      font-size: 11px;
-      margin-bottom: 22px;
+      letter-spacing: 0.04em;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 24px;
     }}
     .stats {{
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      margin-bottom: 22px;
+      gap: 12px;
+      margin-bottom: 18px;
     }}
     .stat {{
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-soft);
       background: var(--panel);
-      padding: 14px 12px;
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 16px 14px;
     }}
     .stat .n {{
-      font-family: "Archivo Black", sans-serif;
+      font-family: Manrope, sans-serif;
+      font-weight: 800;
       font-size: 2rem;
       line-height: 1;
-      letter-spacing: -0.03em;
+      letter-spacing: -0.04em;
     }}
     .stat .n.hot {{ color: var(--accent); }}
-    .stat .l {{ color: var(--muted); margin-top: 6px; text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; }}
-    .map-block {{
-      border: 1px solid var(--line);
-      background: var(--panel);
-      padding: 14px 12px 10px;
-      margin-bottom: 22px;
-    }}
-    .map-block h2 {{
-      font-family: "Archivo Black", sans-serif;
-      font-size: 1rem;
+    .stat .l {{
+      color: var(--muted);
+      margin-top: 8px;
       text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-size: 10px;
+      font-weight: 700;
+    }}
+    .map-block,
+    .regions-block,
+    .feed-block,
+    .quiet {{
+      border: 1px solid var(--line-soft);
+      background: var(--panel);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 16px 16px 14px;
+      margin-bottom: 16px;
+    }}
+    .map-block h2,
+    .regions-block > h2,
+    .feed-block h2,
+    .quiet h2 {{
+      font-family: Manrope, sans-serif;
+      font-weight: 800;
+      font-size: 0.95rem;
       letter-spacing: -0.02em;
-      margin: 0 0 10px;
+      margin: 0 0 12px;
+      color: var(--text);
     }}
     .map-frame {{
       width: 100%;
@@ -538,33 +559,33 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       width: 100%;
       height: auto;
       display: block;
-      background:
-        radial-gradient(ellipse at 50% 40%, #152018 0%, #0c100e 70%);
-      border-radius: 2px;
+      background: linear-gradient(180deg, #f8fafc 0%, #eef2f6 100%);
+      border-radius: 12px;
+      border: 1px solid var(--line-soft);
     }}
     .oblast {{
-      stroke: #0b0d0c;
-      stroke-width: 1.1;
-      transition: fill 0.25s ease;
+      stroke: #ffffff;
+      stroke-width: 1.15;
+      transition: fill 0.28s cubic-bezier(0.32, 0.72, 0, 1), filter 0.2s ease;
       cursor: default;
     }}
-    .oblast.quiet {{ fill: #1b3d28; }}
+    .oblast.quiet {{ fill: #b7c8b4; }}
     .oblast.alert-yellow {{
-      fill: #d4a017;
+      fill: #e6b422;
       animation: yellowPulse 1.8s ease-in-out infinite;
     }}
     .oblast.alert-red {{
       fill: #e23b2f;
       animation: redPulse 1.55s ease-in-out infinite;
     }}
-    .oblast:hover {{ filter: brightness(1.18); stroke: #e8efe6; stroke-width: 1.4; }}
+    .oblast:hover {{ filter: brightness(0.94); stroke: #1a2330; stroke-width: 1.35; }}
     @keyframes redPulse {{
       0%, 100% {{ fill: #e23b2f; }}
-      50% {{ fill: #ff6b5a; }}
+      50% {{ fill: #ff5a4a; }}
     }}
     @keyframes yellowPulse {{
-      0%, 100% {{ fill: #d4a017; }}
-      50% {{ fill: #f0c84a; }}
+      0%, 100% {{ fill: #e6b422; }}
+      50% {{ fill: #f5cc4a; }}
     }}
     .map-legend {{
       display: flex;
@@ -573,6 +594,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       margin-top: 12px;
       color: var(--muted);
       font-size: 11px;
+      font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.06em;
     }}
@@ -582,51 +604,43 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       height: 11px;
       margin-right: 6px;
       vertical-align: -1px;
+      border-radius: 3px;
       border: 1px solid var(--line);
     }}
-    .map-legend .lg-quiet {{ background: #1b3d28; }}
-    .map-legend .lg-yellow {{ background: #d4a017; }}
+    .map-legend .lg-quiet {{ background: #b7c8b4; }}
+    .map-legend .lg-yellow {{ background: #e6b422; }}
     .map-legend .lg-red {{ background: #e23b2f; }}
     .banner {{
-      border: 1px solid var(--warn);
-      color: #f3e2a8;
-      background: #2a220c;
-      padding: 10px 12px;
+      border: 1px solid #f0d48a;
+      color: #7a5a08;
+      background: #fff8e8;
+      border-radius: 12px;
+      padding: 12px 14px;
       margin-bottom: 16px;
-    }}
-    .regions-block {{
-      border: 1px solid var(--line);
-      background: var(--panel);
-      padding: 14px;
-      margin-bottom: 18px;
-    }}
-    .regions-block > h2 {{
-      font-family: "Archivo Black", sans-serif;
-      font-size: 1rem;
-      text-transform: uppercase;
-      margin: 0 0 14px;
-      letter-spacing: -0.02em;
+      font-weight: 600;
     }}
     .oblast-group {{ margin-bottom: 18px; }}
     .oblast-title {{
-      font-family: "Archivo Black", sans-serif;
-      font-size: 0.95rem;
-      text-transform: uppercase;
+      font-family: Manrope, sans-serif;
+      font-weight: 800;
+      font-size: 0.92rem;
       letter-spacing: -0.02em;
       margin: 0 0 10px;
-      padding-bottom: 6px;
-      border-bottom: 1px solid var(--line);
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line-soft);
     }}
     .region-grid {{
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-      gap: 10px;
+      gap: 12px;
     }}
     .region-card {{
       display: flex;
       gap: 10px;
-      border: 1px solid var(--line);
-      background: #0e1210;
+      border: 1px solid var(--line-soft);
+      background: var(--panel-inner);
+      border-radius: 12px;
+      box-shadow: 0 1px 2px rgba(26, 35, 48, 0.03);
       padding: 12px;
       min-height: 96px;
     }}
@@ -637,50 +651,44 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       align-self: flex-start;
       padding: 4px 8px;
       font-size: 10px;
+      font-weight: 700;
       letter-spacing: 0.08em;
       text-transform: uppercase;
+      border-radius: 999px;
       border: 1px solid var(--line);
     }}
-    .badge-red {{ border-color: var(--red); color: #ffb4ae; background: #2a1210; }}
-    .badge-yellow {{ border-color: var(--yellow); color: #ffe08a; background: #2a220c; }}
+    .badge-red {{ border-color: #f3b4ae; color: #b42318; background: #fff1f0; }}
+    .badge-yellow {{ border-color: #f0d48a; color: #8a6508; background: #fff8e8; }}
     .region-body h3 {{
       margin: 0 0 4px;
       font-size: 14px;
-      font-weight: 600;
+      font-weight: 700;
       line-height: 1.25;
     }}
-    .region-meta {{ color: var(--muted); font-size: 11px; margin-bottom: 6px; }}
+    .region-meta {{ color: var(--muted); font-size: 12px; margin-bottom: 6px; }}
     .region-level {{
       font-size: 12px;
       margin-bottom: 4px;
-      letter-spacing: 0.02em;
+      font-weight: 600;
     }}
-    .danger-red .region-level {{ color: #ffb4ae; }}
-    .danger-yellow .region-level {{ color: #ffe08a; }}
+    .danger-red .region-level {{ color: #b42318; }}
+    .danger-yellow .region-level {{ color: #8a6508; }}
     .region-extra {{ margin: 4px 0; }}
-    .region-time {{ font-size: 10px; margin-top: 6px; }}
+    .region-time {{ font-size: 11px; margin-top: 6px; }}
     .tag {{
       display: inline-block;
       border: 1px solid var(--line);
-      padding: 2px 7px;
+      background: #f7f9fb;
+      border-radius: 999px;
+      padding: 2px 8px;
       margin: 0 4px 0 0;
       font-size: 10px;
-      letter-spacing: 0.06em;
+      font-weight: 700;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
+      color: var(--muted);
     }}
-    .quiet {{
-      border: 1px solid var(--line);
-      background: var(--panel);
-      padding: 14px;
-      margin-top: 18px;
-    }}
-    .quiet h2 {{
-      font-family: "Archivo Black", sans-serif;
-      font-size: 1rem;
-      text-transform: uppercase;
-      margin: 0 0 10px;
-      letter-spacing: -0.02em;
-    }}
+    .quiet {{ margin-top: 0; }}
     .quiet ul {{
       list-style: none;
       margin: 0;
@@ -693,28 +701,24 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       display: flex;
       justify-content: space-between;
       gap: 10px;
-      border-bottom: 1px dashed #1e2620;
-      padding: 4px 0;
+      border-bottom: 1px dashed var(--line);
+      padding: 6px 0;
     }}
-    .ok {{ color: var(--ok); text-transform: uppercase; font-size: 10px; letter-spacing: 0.08em; }}
+    .ok {{ color: var(--ok); text-transform: uppercase; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; }}
     .muted {{ color: var(--muted); }}
-    .tiny {{ font-size: 10px; margin-top: 2px; }}
-    .mono {{ font-variant-numeric: tabular-nums; }}
-    .empty {{ color: var(--muted); border: 1px dashed var(--line); padding: 18px; }}
-    .n.yellow {{ color: var(--yellow); }}
-    .feed-block {{
-      border: 1px solid var(--line);
-      background: var(--panel);
-      padding: 14px;
-      margin-bottom: 18px;
+    .tiny {{ font-size: 11px; margin-top: 2px; }}
+    .mono {{
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-variant-numeric: tabular-nums;
     }}
-    .feed-block h2 {{
-      font-family: "Archivo Black", sans-serif;
-      font-size: 1rem;
-      text-transform: uppercase;
-      margin: 0 0 12px;
-      letter-spacing: -0.02em;
+    .empty {{
+      color: var(--muted);
+      border: 1px dashed var(--line);
+      background: #fafbfc;
+      border-radius: 12px;
+      padding: 18px;
     }}
+    .n.yellow {{ color: #b8860b; }}
     .feed-list {{
       display: flex;
       flex-direction: column;
@@ -726,8 +730,9 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       display: grid;
       grid-template-columns: 140px 1fr;
       gap: 10px;
-      border: 1px solid var(--line);
-      background: #0e1210;
+      border: 1px solid var(--line-soft);
+      background: var(--panel-inner);
+      border-radius: 12px;
       padding: 10px 12px;
       border-left: 3px solid var(--line);
     }}
@@ -735,7 +740,7 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
     .event.ev-level {{ border-left-color: var(--yellow); }}
     .event.ev-end {{ border-left-color: var(--ok); }}
     .event-when {{ color: var(--muted); font-size: 11px; }}
-    .event-title {{ font-weight: 600; margin-bottom: 2px; }}
+    .event-title {{ font-weight: 700; margin-bottom: 2px; }}
     .event-name {{ font-size: 13px; }}
     .live-dot {{
       display: inline-block;
@@ -745,24 +750,25 @@ def render_alerts_status_html(view: dict[str, Any]) -> str:
       background: var(--ok);
       margin-right: 6px;
       vertical-align: 1px;
-      box-shadow: 0 0 0 0 rgba(61, 186, 110, 0.55);
+      box-shadow: 0 0 0 0 rgba(31, 157, 85, 0.45);
       animation: livePulse 1.6s ease-out infinite;
     }}
     .live-dot.off {{ background: var(--warn); animation: none; }}
     @keyframes livePulse {{
-      0% {{ box-shadow: 0 0 0 0 rgba(61, 186, 110, 0.55); }}
-      70% {{ box-shadow: 0 0 0 8px rgba(61, 186, 110, 0); }}
-      100% {{ box-shadow: 0 0 0 0 rgba(61, 186, 110, 0); }}
+      0% {{ box-shadow: 0 0 0 0 rgba(31, 157, 85, 0.45); }}
+      70% {{ box-shadow: 0 0 0 8px rgba(31, 157, 85, 0); }}
+      100% {{ box-shadow: 0 0 0 0 rgba(31, 157, 85, 0); }}
     }}
     footer {{
       margin-top: 28px;
       color: var(--muted);
-      font-size: 11px;
-      letter-spacing: 0.04em;
+      font-size: 12px;
+      letter-spacing: 0.02em;
     }}
     @media (max-width: 720px) {{
       .stats {{ grid-template-columns: 1fr 1fr; }}
       .region-grid {{ grid-template-columns: 1fr; }}
+      .event {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>

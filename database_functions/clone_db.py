@@ -148,14 +148,28 @@ def add_copy_blacklist_word(
         return False
 
 
-def get_copy_blacklist_word_by_id(word_id: int) -> str | None:
-    cursor.execute("SELECT word FROM copy_scope_blacklist WHERE id=?", (word_id,))
+def get_copy_blacklist_word_by_id(
+    word_id: int, *, user_id: int | None = None
+) -> str | None:
+    if user_id is None:
+        cursor.execute("SELECT word FROM copy_scope_blacklist WHERE id=?", (word_id,))
+    else:
+        cursor.execute(
+            "SELECT word FROM copy_scope_blacklist WHERE id=? AND user_id=?",
+            (word_id, int(user_id)),
+        )
     r = cursor.fetchone()
     return str(r[0]) if r else None
 
 
-def remove_copy_blacklist_word(word_id: int) -> bool:
-    cursor.execute("DELETE FROM copy_scope_blacklist WHERE id=?", (word_id,))
+def remove_copy_blacklist_word(word_id: int, *, user_id: int | None = None) -> bool:
+    if user_id is None:
+        cursor.execute("DELETE FROM copy_scope_blacklist WHERE id=?", (word_id,))
+    else:
+        cursor.execute(
+            "DELETE FROM copy_scope_blacklist WHERE id=? AND user_id=?",
+            (word_id, int(user_id)),
+        )
     conn.commit()
     return cursor.rowcount > 0
 

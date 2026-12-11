@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from utils.ui_emoji import E, Icon
+import asyncio
 import html as html_lib
 import json
 import logging
@@ -192,7 +193,52 @@ async def mirror_delete_group_preview_messages(bot: Bot, chat_id: int, extras: d
             pass
 
 
+def _mirror_pending_media_flags(
+    extras: dict,
+    *,
+    tl_msgs_hint: Iterable | None = None,
+) -> tuple[bool, bool, bool, int | None]:
+    """has_any, has_photo_single, is_media_group, preview_photo_message_id."""
+    pm = extras.get("preview_photo_message_id")
+    try:
+        pm_i = int(pm) if pm is not None else None
+    except (TypeError, ValueError):
+        pm_i = None
+
+    strip = bool(extras.get("strip_media"))
+    generated = (
+        not strip
+        and bool(extras.get("replaced_photo_file_id") or pm_i)
+    )
+
+    if extras_is_news_api(extras):
+        has_media = generated
+        return has_media, has_media, False, pm_i
+
+    is_grp = bool(extras.get("is_media_group_preview"))
+    has_any = False
+    has_photo_single = False
+    if tl_msgs_hint is not None:
+        tl_list = sorted(list(tl_msgs_hint), key=lambda x: getattr(x, "id", 0))
+        is_grp = len(tl_list) > 1
+        for m in tl_list:
+            if getattr(m, "photo", None) or getattr(m, "video", None):
+                has_any = True
+            if getattr(m, "document", None) or getattr(m, "animation", None):
+                has_any = True
+        has_photo_single = len(tl_list) == 1 and bool(
+            getattr(tl_list[0], "photo", None)
+        )
+
+    if generated:
+        has_any = True
+        if not is_grp:
+            has_photo_single = True
+    return has_any, has_photo_single, is_grp, pm_i
+
+
 async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
+    """Повертає повну клавіатуру апруву (як у Reposter: нове повідомлення під фото)."""
     row = get_copy_mirror_pending_publish(pk)
     if not row or str(row[8]) != "pending":
         return
@@ -203,12 +249,22 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
     tl_list = None
     if not is_news:
         mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
-        tg_msgs = await load_tl_messages(int(row[4]), mids)
-        if not tg_msgs:
+        try:
+            tg_msgs = await load_tl_messages(int(row[4]), mids)
+        except Exception:
+            logger.exception("restore: load_tl_messages pk=%s", pk)
+            tg_msgs = None
+        if tg_msgs:
+            tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
+            msg0 = tl_list[0]
+            posted_at = getattr(msg0, "date", None) or datetime.now(timezone.utc)
+        elif not (
+            extras.get("replaced_photo_file_id")
+            or extras.get("preview_photo_message_id")
+            or extras.get("confirmation_message_id")
+        ):
             return
-        tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
-        msg0 = tl_list[0]
-        posted_at = getattr(msg0, "date", None) or datetime.now(timezone.utc)
+
     text = mirror_confirmation_html(
         owner_uid=int(row[1]),
         donor_title=row[5],
@@ -218,10 +274,51 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         scope_id=int(row[3]),
         is_from_news_api=is_news,
     )
+    has_any, has_photo_single, is_grp, pm = _mirror_pending_media_flags(
+        extras, tl_msgs_hint=tl_list
+    )
+    me = await bot.get_me()
+    bot_uname = (me.username or "").strip().lstrip("@") or None
+    kb = get_mirror_pending_ui_keyboard(
+        pk,
+        has_any_media=has_any,
+        has_photo_single=has_photo_single,
+        photo_message_id=pm,
+        is_media_group=is_grp,
+        bot_username=bot_uname,
+        has_spoiler=bool(extras.get("has_spoiler")),
+    )
+
+    old_cmid = extras.get("confirmation_message_id")
+    # Як у Reposter: після генерації/заміни медіа — нове підтвердження reply до фото
+    if pm:
+        try:
+            if old_cmid:
+                try:
+                    await bot.delete_message(
+                        chat_id=dest_gid, message_id=int(old_cmid)
+                    )
+                except TelegramBadRequest:
+                    pass
+            ui = await bot.send_message(
+                chat_id=dest_gid,
+                text=text,
+                parse_mode="HTML",
+                reply_markup=kb,
+                reply_to_message_id=int(pm),
+                disable_web_page_preview=True,
+            )
+            merge_copy_mirror_pending_extras(
+                pk, {"confirmation_message_id": int(ui.message_id)}
+            )
+            return
+        except Exception:
+            logger.exception("restore: resend under photo pk=%s", pk)
+
     await mirror_refresh_ui_kb(
         dest_gid,
         pk=pk,
-        extras=extras,
+        extras=get_copy_mirror_pending_extras(pk),
         tl_msgs_hint=tl_list,
         text_override=text,
     )
@@ -295,44 +392,26 @@ async def mirror_refresh_ui_kb(
     if not cmid:
         return
 
-    pm = extras.get("preview_photo_message_id")
-    if pm:
-        try:
-            pm = int(pm)
-        except (TypeError, ValueError):
-            pm = None
-
-    is_news = extras_is_news_api(extras)
-    if is_news:
-        has_media = bool(pm) and not bool(extras.get("strip_media"))
-        is_grp = False
-        has_photo_single = has_media
-        has_any = has_media
-    else:
-        tg_msgs = tl_msgs_hint
-        if tg_msgs is None:
-            row = get_copy_mirror_pending_publish(pk)
-            if not row:
-                return
-            mids = json.loads(row[6] or "[]")
-            mids = [int(x) for x in mids]
-            tg_msgs = await load_tl_messages(int(row[4]), mids)
-            if not tg_msgs:
+    tl_list = tl_msgs_hint
+    if tl_list is None and not extras_is_news_api(extras):
+        row = get_copy_mirror_pending_publish(pk)
+        if row:
+            mids = [int(x) for x in json.loads(row[6] or "[]")]
+            try:
+                loaded = await load_tl_messages(int(row[4]), mids)
+            except Exception:
+                loaded = None
+            if loaded:
+                tl_list = loaded
+            elif not (
+                extras.get("replaced_photo_file_id")
+                or extras.get("preview_photo_message_id")
+            ):
                 return
 
-        tl_list = sorted(list(tg_msgs), key=lambda x: getattr(x, "id", 0))
-        is_grp = len(tl_list) > 1
-
-        def _has_any(media_list: list) -> bool:
-            for m in media_list:
-                if getattr(m, "photo", None) or getattr(m, "video", None):
-                    return True
-                if getattr(m, "document", None) or getattr(m, "animation", None):
-                    return True
-            return False
-
-        has_any = _has_any(tl_list)
-        has_photo_single = len(tl_list) == 1 and bool(getattr(tl_list[0], "photo", None))
+    has_any, has_photo_single, is_grp, pm = _mirror_pending_media_flags(
+        extras, tl_msgs_hint=tl_list
+    )
 
     me = await bot.get_me()
     bot_uname = (me.username or "").strip().lstrip("@") or None
@@ -359,7 +438,23 @@ async def mirror_refresh_ui_kb(
                 chat_id=int(dest_gid), message_id=int(cmid), reply_markup=kb
             )
     except TelegramBadRequest:
-        pass
+        # Старе confirmation могло зникнути — пересоздамо під фото (як Reposter)
+        if pm:
+            try:
+                ui = await bot.send_message(
+                    chat_id=int(dest_gid),
+                    text=text_override
+                    or "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.",
+                    parse_mode="HTML",
+                    reply_markup=kb,
+                    reply_to_message_id=int(pm),
+                    disable_web_page_preview=True,
+                )
+                merge_copy_mirror_pending_extras(
+                    pk, {"confirmation_message_id": int(ui.message_id)}
+                )
+            except Exception:
+                logger.exception("refresh: resend under photo pk=%s", pk)
 
 
 async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
@@ -388,16 +483,97 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         await callback.answer("Вже публікується або оброблено.", show_alert=True)
         return
 
+    # Відразу знімаємо «годинник» у Telegram — важка робота далі
+    try:
+        await callback.answer("Публікую…")
+    except Exception:
+        pass
+
     scope_type = str(row[2])
     scope_id = int(row[3])
     donor_chat_id = int(row[4])
+    cmid_early = extras.get("confirmation_message_id")
+
+    try:
+        await _mirror_do_publish_body(
+            callback=callback,
+            pk=pk,
+            row=row,
+            extras=extras,
+            owner_uid=owner_uid,
+            dest_group_id=dest_group_id,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            donor_chat_id=donor_chat_id,
+            cmid_early=cmid_early,
+        )
+    except Exception:
+        logger.exception("mirror_do_publish failed pk=%s", pk)
+        set_copy_mirror_pending_publish_status(pk, "pending")
+        try:
+            await mirror_restore_group_confirmation(bot, pk)
+        except Exception:
+            logger.exception("restore after publish fail pk=%s", pk)
+            if cmid_early:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=dest_group_id,
+                        message_id=int(cmid_early),
+                        text="⚠️ Помилка публікації. Спробуйте ще раз.",
+                        parse_mode="HTML",
+                    )
+                except TelegramBadRequest:
+                    pass
+    finally:
+        # Не залишати «publishing» назавжди після крешу / timeout
+        row_after = get_copy_mirror_pending_publish(pk)
+        if row_after and str(row_after[8]) == "publishing":
+            set_copy_mirror_pending_publish_status(pk, "pending")
+            logger.error(
+                "mirror_do_publish left pk=%s in publishing; reset to pending", pk
+            )
+
+
+async def _mirror_do_publish_body(
+    *,
+    callback: types.CallbackQuery,
+    pk: int,
+    row,
+    extras: dict,
+    owner_uid: int,
+    dest_group_id: int,
+    scope_type: str,
+    scope_id: int,
+    donor_chat_id: int,
+    cmid_early,
+) -> None:
+    if cmid_early:
+        try:
+            await bot.edit_message_text(
+                chat_id=dest_group_id,
+                message_id=int(cmid_early),
+                text="⏳ <b>Публікую…</b>",
+                parse_mode="HTML",
+                reply_markup=None,
+            )
+        except TelegramBadRequest:
+            pass
 
     mids = json.loads(row[6] or "[]")
     mids = sorted(int(x) for x in mids)
     targets = merge_mirror_targets(owner_uid, scope_type, scope_id, extras)
     if not targets:
         set_copy_mirror_pending_publish_status(pk, "pending")
-        await callback.answer("Немає цільових каналів.", show_alert=True)
+        if cmid_early:
+            try:
+                await bot.edit_message_text(
+                    chat_id=dest_group_id,
+                    message_id=int(cmid_early),
+                    text="⚠️ Немає цільових каналів.",
+                    parse_mode="HTML",
+                )
+            except TelegramBadRequest:
+                pass
         return
 
     strip_media = bool(extras.get("strip_media"))
@@ -409,6 +585,7 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
     replaced_text_html = extras.get("replaced_text_html")
     if replaced_text_html is not None:
         replaced_text_html = str(replaced_text_html)
+    cached_tl_msgs = None
     try:
         from database_functions.clone_db import get_copy_scope_settings
 
@@ -431,17 +608,17 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
                 source_html = str(extras.get("news_text") or "")
                 source_plain = mirror_plain_text_from_caption_html(source_html)
             else:
-                preview_msgs = await load_tl_messages(donor_chat_id, mids)
-                if preview_msgs:
+                cached_tl_msgs = await load_tl_messages(donor_chat_id, mids)
+                if cached_tl_msgs:
                     parts_html = [
                         caption_html(m)
-                        for m in preview_msgs
+                        for m in cached_tl_msgs
                         if mirror_plain_text_from_caption_html(caption_html(m))
                     ]
                     source_html = "\n\n".join(parts_html)
                     source_plain = "\n\n".join(
                         mirror_plain_text_from_caption_html(caption_html(m))
-                        for m in preview_msgs
+                        for m in cached_tl_msgs
                         if mirror_plain_text_from_caption_html(caption_html(m))
                     )
             if source_plain.strip():
@@ -498,15 +675,22 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
 
     publish_extras = dict(extras)
     publish_extras["_pending_pk"] = int(pk)
+    publish_extras["_blacklist_scope_type"] = scope_type
+    publish_extras["_blacklist_scope_id"] = scope_id
 
-    # Per-channel photo/reply maps — один prefetch + паралельна розсилка (як Reposter)
-    photo_by_channel: dict[int, str | None] = {}
-    reply_by_channel: dict[int, int | None] = {}
-    for cid in targets:
-        photo_by_channel[int(cid)] = await _photo_for_channel(int(cid))
-        reply_by_channel[int(cid)] = resolve_reply_to_message_id(
-            None, target_chat_id=int(cid), extras=extras
-        ) or reply_mid_global
+    # Per-channel photo/reply maps — паралельний prefetch
+    target_ids = [int(c) for c in targets]
+    photo_list = await asyncio.gather(*[_photo_for_channel(cid) for cid in target_ids])
+    photo_by_channel: dict[int, str | None] = {
+        cid: fid for cid, fid in zip(target_ids, photo_list)
+    }
+    reply_by_channel: dict[int, int | None] = {
+        cid: (
+            resolve_reply_to_message_id(None, target_chat_id=cid, extras=extras)
+            or reply_mid_global
+        )
+        for cid in target_ids
+    }
 
     failed: list[int] = []
     published: list[dict] = []
@@ -525,7 +709,7 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         failed, published = await publish_news_api_to_targets(
             bot,
             owner_user_id=owner_uid,
-            target_channel_ids=[int(c) for c in targets],
+            target_channel_ids=target_ids,
             news_text_html=news_html,
             strip_media=strip_media,
             photo_file_id=photo_fid,
@@ -537,16 +721,34 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
             extras=publish_extras,
         )
     else:
-        msgs = await load_tl_messages(donor_chat_id, mids)
+        msgs = cached_tl_msgs or await load_tl_messages(donor_chat_id, mids)
         if not msgs:
             set_copy_mirror_pending_publish_status(pk, "pending")
-            await callback.answer("Не вдалося прочитати джерело.", show_alert=True)
+            if cmid_early:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=dest_group_id,
+                        message_id=int(cmid_early),
+                        text="⚠️ Не вдалося прочитати джерело.",
+                        parse_mode="HTML",
+                    )
+                except TelegramBadRequest:
+                    pass
             return
 
         tl_client = await get_telethon_client()
         if not tl_client:
             set_copy_mirror_pending_publish_status(pk, "pending")
-            await callback.answer("Сервіс публікації недоступний (Telethon).", show_alert=True)
+            if cmid_early:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=dest_group_id,
+                        message_id=int(cmid_early),
+                        text="⚠️ Сервіс публікації недоступний (Telethon).",
+                        parse_mode="HTML",
+                    )
+                except TelegramBadRequest:
+                    pass
             return
 
         failed, published = await publish_mirror_messages_to_targets(
@@ -554,7 +756,7 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
             tl_client,
             owner_user_id=owner_uid,
             msgs=msgs,
-            target_channel_ids=[int(c) for c in targets],
+            target_channel_ids=target_ids,
             strip_media=strip_media,
             upload_chat_id=owner_uid,
             replaced_photo_file_id=replaced_photo_file_id,
@@ -619,13 +821,6 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         except TelegramBadRequest:
             pass
 
-    if failed:
-        await callback.answer(
-            f"Не вдалося опублікувати в {len(failed)} канал(ів).", show_alert=True
-        )
-    else:
-        await callback.answer("Опубліковано.")
-
 
 async def mirror_build_schedule_payload(
     tl,
@@ -656,7 +851,9 @@ async def mirror_build_schedule_payload(
         base_cap = str(replaced_text_html).strip()
     else:
         base_cap = caption_html(msgs[0]) if msgs else ""
-    cap0 = mirror_caption_for_target(base_cap, channel_id, owner_uid)
+    cap0 = mirror_caption_for_target(
+        base_cap, channel_id, owner_uid, extras=extras
+    )
     if strip_media or not msgs:
         return {
             "text": cap0,

@@ -40,16 +40,46 @@ def mirror_plain_text_from_caption_html(caption_html: str) -> str:
     return " ".join(t.split()).strip()
 
 
+def _blacklist_scope_from_extras(
+    extras: dict | None,
+) -> tuple[str | None, int | str | None]:
+    if not extras:
+        return None, None
+    st = extras.get("_blacklist_scope_type") or extras.get("scope_type")
+    sid = extras.get("_blacklist_scope_id")
+    if sid is None:
+        sid = extras.get("scope_id")
+    if st is None or sid is None:
+        return None, None
+    return str(st), sid
+
+
 def mirror_caption_for_target(
     base_caption_html: str,
     channel_id: int,
     owner_user_id: int,
+    *,
+    scope_type: str | None = None,
+    scope_id: int | str | None = None,
+    extras: dict | None = None,
 ) -> str:
-    """Емодзі/автопідпис + фрази чорного списку для цільового каналу."""
+    """Чорний список на текст донора, потім емодзі/автопідпис цільового каналу."""
     from services.posts.delivery import strip_copy_blacklist_html
 
-    cap = mirror_format_caption_html(base_caption_html, channel_id)
-    return strip_copy_blacklist_html(int(owner_user_id), int(channel_id), cap)
+    if scope_type is None or scope_id is None:
+        st2, sid2 = _blacklist_scope_from_extras(extras)
+        scope_type = scope_type or st2
+        scope_id = scope_id if scope_id is not None else sid2
+
+    # Спочатку strip — щоб не різати слова з автопідпису / преміум-емодзі
+    cleaned = strip_copy_blacklist_html(
+        int(owner_user_id),
+        int(channel_id),
+        base_caption_html or "",
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
+    return mirror_format_caption_html(cleaned, channel_id)
 
 
 def mirror_format_caption_html(
@@ -465,16 +495,14 @@ async def publish_mirror_messages_to_targets(
 
     if replaced_text_html is not None and str(replaced_text_html).strip():
         base_first_caption_html = str(replaced_text_html).strip()
-        donor_extra = ""
-        donor_extra_plain = ""
+        donor_extra_htmls: list[str] = []
     else:
         base_first_caption_html = caption_html(tl_msgs[0]) if tl_msgs else ""
-        donor_extra = "".join(
+        donor_extra_htmls = [
             caption_html(x)
             for x in tl_msgs[1:]
             if (getattr(x, "message", "") or getattr(x, "raw_text", ""))
-        )
-        donor_extra_plain = mirror_plain_text_from_caption_html(donor_extra)
+        ]
 
     all_photo = (
         tl_msgs and len(tl_msgs) > 1 and all(getattr(x, "photo", None) for x in tl_msgs)
@@ -512,11 +540,15 @@ async def publish_mirror_messages_to_targets(
         elif all_photo or all_video:
             prefetch = True
         if prefetch:
-            for m in tl_msgs:
+            async def _prefetch_one(m):
                 mid = getattr(m, "id", None)
-                if mid is None or mid in tl_raw_by_mid:
-                    continue
-                tl_raw_by_mid[int(mid)] = await download_bytes(tl, m)
+                if mid is None:
+                    return None
+                return int(mid), await download_bytes(tl, m)
+
+            for item in await asyncio.gather(*[_prefetch_one(m) for m in tl_msgs]):
+                if item:
+                    tl_raw_by_mid[item[0]] = item[1]
 
     wm_cache: dict = {}
     wm_lock = asyncio.Lock()
@@ -549,12 +581,25 @@ async def publish_mirror_messages_to_targets(
                 )
 
                 cap0 = mirror_caption_for_target(
-                    base_first_caption_html, channel_id, owner_user_id
+                    base_first_caption_html,
+                    channel_id,
+                    owner_user_id,
+                    extras=extras,
                 )
                 if strip_media:
                     body = cap0
-                    if donor_extra_plain:
-                        body = body + "\n\n" + html_lib.escape(donor_extra_plain)
+                    bl_st, bl_sid = _blacklist_scope_from_extras(extras)
+                    for extra_html in donor_extra_htmls:
+                        cleaned = strip_copy_blacklist_html(
+                            int(owner_user_id),
+                            int(channel_id),
+                            extra_html,
+                            scope_type=bl_st,
+                            scope_id=bl_sid,
+                        )
+                        plain = mirror_plain_text_from_caption_html(cleaned)
+                        if plain:
+                            body = body + "\n\n" + html_lib.escape(plain)
                     body_fit = (
                         fit_telegram_html(body.strip(), TELEGRAM_MESSAGE_HTML_MAX)
                         if body and body.strip()
@@ -721,8 +766,13 @@ async def publish_mirror_messages_to_targets(
                         ):
                             from services.posts.delivery import strip_copy_blacklist_html
 
+                            bl_st, bl_sid = _blacklist_scope_from_extras(extras)
                             extra_html = strip_copy_blacklist_html(
-                                owner_user_id, channel_id, caption_html(m)
+                                owner_user_id,
+                                channel_id,
+                                caption_html(m),
+                                scope_type=bl_st,
+                                scope_id=bl_sid,
                             )
                             plain = mirror_plain_text_from_caption_html(extra_html)
                             if plain:
@@ -908,7 +958,9 @@ async def publish_news_api_to_targets(
     async def _publish_one(channel_id: int) -> int | None:
         async with publish_sem:
             try:
-                cap0 = mirror_caption_for_target(base_html, channel_id, owner_user_id)
+                cap0 = mirror_caption_for_target(
+                    base_html, channel_id, owner_user_id, extras=extras
+                )
                 ch_photo = photo_file_id
                 if photo_by_channel is not None and int(channel_id) in photo_by_channel:
                     ch_photo = photo_by_channel[int(channel_id)]
@@ -1083,7 +1135,9 @@ def build_news_schedule_payload(
 
     base = news_text_html or ""
     if owner_user_id is not None:
-        cap0 = mirror_caption_for_target(base, channel_id, int(owner_user_id))
+        cap0 = mirror_caption_for_target(
+            base, channel_id, int(owner_user_id), extras=extras
+        )
     else:
         cap0 = mirror_format_caption_html(base, channel_id)
     if strip_media or not photo_file_id:
