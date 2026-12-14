@@ -9,13 +9,34 @@ from database_functions.links_db import get_all_links
 def admin_keyboard() -> ReplyKeyboardMarkup:
     keyboard = [
         [KeyboardButton(text=Admin.clients, icon_custom_emoji_id=Icon.user)],
-        [KeyboardButton(text=Admin.mailing, icon_custom_emoji_id=Icon.send) ,KeyboardButton(text=Admin.stats, icon_custom_emoji_id=Icon.stats)], 
-        [KeyboardButton(text=Admin.admins, icon_custom_emoji_id=Icon.brand), KeyboardButton(text=Admin.links, icon_custom_emoji_id=Icon.link)],
-        [KeyboardButton(text=Admin.main_menu, icon_custom_emoji_id=Icon.back)] 
+        [
+            KeyboardButton(text=Admin.mailing, icon_custom_emoji_id=Icon.send),
+            KeyboardButton(text=Admin.stats, icon_custom_emoji_id=Icon.stats),
+        ],
+        [KeyboardButton(text=Admin.system_status, icon_custom_emoji_id=Icon.info)],
+        [
+            KeyboardButton(text=Admin.admins, icon_custom_emoji_id=Icon.brand),
+            KeyboardButton(text=Admin.links, icon_custom_emoji_id=Icon.link),
+        ],
+        [KeyboardButton(text=Admin.main_menu, icon_custom_emoji_id=Icon.back)],
     ]
 
     keyboard = ReplyKeyboardMarkup(keyboard=keyboard, resize_keyboard=True)
     return keyboard
+
+
+def system_status_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Admin.refresh,
+                    callback_data="admin_system_status_refresh",
+                    icon_custom_emoji_id=Icon.refresh,
+                )
+            ]
+        ]
+    )
 
 
 def client_card_keyboard(user_id: int, blocked: bool) -> InlineKeyboardMarkup:

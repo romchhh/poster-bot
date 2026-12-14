@@ -408,6 +408,46 @@ def update_channel_alerts_status(user_id: int, channel_id: str | int, status: st
         return False
 
 
+def pause_channel_alerts_by_chat_id(chat_id: int | str, *, reason: str = "") -> list[dict]:
+    """Вимкнути всі активні підписки alerts для цього chat_id. Повертає змінені рядки."""
+    cid = str(chat_id)
+    try:
+        cursor.execute(
+            """
+            SELECT user_id, channel_id, channel_title
+            FROM channel_alerts
+            WHERE channel_id = ? AND status = 'active'
+            """,
+            (cid,),
+        )
+        rows = cursor.fetchall() or []
+        if not rows:
+            return []
+        cursor.execute(
+            """
+            UPDATE channel_alerts
+            SET status = 'inactive', updated_at = ?
+            WHERE channel_id = ? AND status = 'active'
+            """,
+            (_now(), cid),
+        )
+        conn.commit()
+        out = []
+        for r in rows:
+            out.append(
+                {
+                    "user_id": int(r[0]),
+                    "channel_id": str(r[1]),
+                    "channel_title": r[2],
+                    "reason": reason or "",
+                }
+            )
+        return out
+    except Exception as e:
+        print(f"pause_channel_alerts_by_chat_id: {e}")
+        return []
+
+
 def update_channel_alerts_parse_all(user_id: int, channel_id: str | int, parse_all: bool) -> bool:
     try:
         cursor.execute(

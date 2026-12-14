@@ -1,0 +1,278 @@
+"""Shared approve-chat delivery for GEO / RSS / Threads news items."""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+from typing import Any
+
+import httpx
+from aiogram import Bot
+from aiogram.types import BufferedInputFile
+
+from database_functions.copy_mirror_db import (
+    insert_copy_mirror_pending_publish,
+    merge_copy_mirror_pending_extras,
+)
+from keyboards.client_keyboards.copy_mirror_keyboards import get_mirror_pending_ui_keyboard
+from utils.copy_utils.mirror_flow import mirror_confirmation_html
+
+logger = logging.getLogger(__name__)
+
+_CAPTION_LIMIT = 1024
+_MESSAGE_LIMIT = 4096
+_MIN_IMAGE_BYTES = 2_000
+_UA = (
+    "Mozilla/5.0 (compatible; SkyPostBot/1.0; +https://t.me/) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+async def download_image_bytes(url: str) -> bytes | None:
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            resp = await client.get(url, headers={"User-Agent": _UA})
+            if resp.status_code != 200 or not resp.content:
+                return None
+            raw = resp.content
+            if len(raw) < _MIN_IMAGE_BYTES:
+                return None
+            ctype = (resp.headers.get("content-type") or "").lower()
+            if ctype and not any(
+                x in ctype for x in ("image/", "octet-stream", "binary")
+            ):
+                return None
+            return raw
+    except Exception:
+        logger.exception("external news image download failed url=%s", (url or "")[:120])
+    return None
+
+
+def _normalize_body(title: str, body: str) -> str:
+    body = (body or "").strip()
+    title = (title or "").strip()
+    if not body:
+        return ""
+    # collapse whitespace / drop title duplicate as first line
+    body = re.sub(r"[ \t]+\n", "\n", body)
+    body = re.sub(r"\n{3,}", "\n\n", body)
+    body = re.sub(r"[ \t]{2,}", " ", body)
+    if title:
+        low_t, low_b = title.lower(), body.lower()
+        if low_b.startswith(low_t):
+            body = body[len(title) :].lstrip(" \n\r\t.-–—:")
+        elif low_b.split("\n", 1)[0].strip().lower() == low_t:
+            body = body.split("\n", 1)[1].lstrip() if "\n" in body else ""
+    return body.strip()
+
+
+def truncate_html_plain(text: str, limit: int) -> str:
+    """Truncate HTML built from escaped plain fragments without breaking tags."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    cut = text[: max(0, limit - 1)]
+    # don't end inside an entity
+    amp = cut.rfind("&")
+    if amp != -1 and ";" not in cut[amp:]:
+        cut = cut[:amp]
+    # close a dangling open tag start
+    lt = cut.rfind("<")
+    gt = cut.rfind(">")
+    if lt > gt:
+        cut = cut[:lt]
+    return cut.rstrip() + "…"
+
+
+def format_external_news_html(
+    *,
+    title: str,
+    body: str,
+    source_name: str,
+    url: str | None = None,
+    is_partial: bool = False,
+    kind: str = "rss",
+) -> str:
+    title = (title or "").strip()
+    body = _normalize_body(title, body)
+    source_name = (source_name or "Джерело").strip()
+    parts: list[str] = []
+    if title:
+        parts.append(f"<b>{html.escape(title)}</b>")
+    if body:
+        # Keep readable length for Telegram messages
+        parts.append(html.escape(body[:3500]))
+    icon = "🧵" if kind == "threads" else "📰"
+    footer = f"{icon} {html.escape(source_name)}"
+    if url:
+        label = "пост" if kind == "threads" else "джерело"
+        footer += f' · <a href="{html.escape(url, quote=True)}">{label}</a>'
+    if is_partial:
+        footer += " · <i>лише заголовок/анонс</i>"
+    parts.append(footer)
+    return "\n\n".join(parts)
+
+
+def _caption_for_photo(full_html: str, title: str, source_name: str, url: str | None, kind: str) -> str:
+    """Prefer full text in caption when it fits; otherwise title + source footer."""
+    if len(full_html) <= _CAPTION_LIMIT:
+        return full_html
+    title = (title or "").strip()
+    source_name = (source_name or "Джерело").strip()
+    icon = "🧵" if kind == "threads" else "📰"
+    parts: list[str] = []
+    if title:
+        parts.append(f"<b>{html.escape(title)}</b>")
+    footer = f"{icon} {html.escape(source_name)}"
+    if url:
+        label = "пост" if kind == "threads" else "джерело"
+        footer += f' · <a href="{html.escape(url, quote=True)}">{label}</a>'
+    parts.append(footer)
+    short = "\n\n".join(parts)
+    return truncate_html_plain(short, _CAPTION_LIMIT)
+
+
+async def deliver_external_news_to_approve(
+    bot: Bot,
+    *,
+    owner_uid: int,
+    scope_type: str,
+    scope_id: int,
+    news_chat_id: int,
+    donor_chat_id: int,
+    donor_title: str,
+    text_html: str,
+    image_url: str | None = None,
+    image_bytes: bytes | None = None,
+    extras: dict[str, Any] | None = None,
+    fingerprint_mid: int = 0,
+    title: str | None = None,
+    source_name: str | None = None,
+    article_url: str | None = None,
+) -> bool:
+    """Send preview + approve keyboard into news_chat_id (like GEO news)."""
+    text = (text_html or "").strip() or "Новина"
+    if len(text) > _MESSAGE_LIMIT:
+        text = truncate_html_plain(text, _MESSAGE_LIMIT)
+
+    kind = "rss"
+    if extras and extras.get("news_source_kind") == "threads":
+        kind = "threads"
+    elif (donor_title or "").lower().startswith("threads"):
+        kind = "threads"
+
+    pk = insert_copy_mirror_pending_publish(
+        owner_user_id=owner_uid,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        donor_channel_id=int(donor_chat_id),
+        donor_title=donor_title,
+        message_ids=[int(fingerprint_mid) or abs(hash(text)) % 10_000_000],
+        destination_group_id=int(news_chat_id),
+    )
+
+    preview_ids: list[int] = []
+    photo_mid = None
+    news_photo_file_id = None
+    raw = image_bytes
+    if raw is None and image_url and str(image_url).startswith("http"):
+        raw = await download_image_bytes(str(image_url))
+    if raw is not None and len(raw) < _MIN_IMAGE_BYTES:
+        raw = None
+
+    caption = _caption_for_photo(
+        text,
+        title=title or "",
+        source_name=source_name or donor_title or "Джерело",
+        url=article_url,
+        kind=kind,
+    )
+    need_full_text_msg = bool(raw) and caption != text
+
+    try:
+        if raw:
+            try:
+                sent = await bot.send_photo(
+                    chat_id=int(news_chat_id),
+                    photo=BufferedInputFile(raw, filename="news.jpg"),
+                    caption=caption,
+                    parse_mode="HTML",
+                )
+                preview_ids.append(int(sent.message_id))
+                photo_mid = int(sent.message_id)
+                if getattr(sent, "photo", None):
+                    news_photo_file_id = sent.photo[-1].file_id
+            except Exception:
+                logger.warning(
+                    "photo deliver failed pending_id=%s — fallback to text",
+                    pk,
+                    exc_info=True,
+                )
+                raw = None
+                need_full_text_msg = False
+
+        if not raw:
+            sent = await bot.send_message(
+                chat_id=int(news_chat_id),
+                text=text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            preview_ids.append(int(sent.message_id))
+        elif need_full_text_msg:
+            # Full body under photo when caption was shortened
+            body_msg = await bot.send_message(
+                chat_id=int(news_chat_id),
+                text=text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            preview_ids.append(int(body_msg.message_id))
+    except Exception:
+        logger.exception("deliver external news body failed pending_id=%s", pk)
+        return False
+
+    me = await bot.get_me()
+    bot_uname = (me.username or "").strip().lstrip("@") or None
+    kb = get_mirror_pending_ui_keyboard(
+        pk,
+        has_any_media=bool(photo_mid),
+        has_photo_single=bool(photo_mid),
+        photo_message_id=photo_mid,
+        is_media_group=False,
+        bot_username=bot_uname,
+        has_spoiler=False,
+    )
+    try:
+        ui = await bot.send_message(
+            chat_id=int(news_chat_id),
+            text=mirror_confirmation_html(
+                owner_uid=owner_uid,
+                donor_title=donor_title,
+                donor_chat_id=int(donor_chat_id),
+                posted_at=None,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                is_from_news_api=True,
+            ),
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+        payload = {
+            "confirmation_message_id": int(ui.message_id),
+            "preview_photo_message_id": photo_mid,
+            "is_media_group_preview": False,
+            "preview_message_ids": preview_ids,
+            "is_from_news_api": True,
+            "news_text": text,
+            "news_image_url": image_url if isinstance(image_url, str) else None,
+            "news_photo_file_id": news_photo_file_id,
+        }
+        if extras:
+            payload.update(extras)
+        merge_copy_mirror_pending_extras(pk, payload)
+    except Exception:
+        logger.exception("deliver external news UI failed pending_id=%s", pk)
+        return False
+    return True

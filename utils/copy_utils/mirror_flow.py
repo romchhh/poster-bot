@@ -154,8 +154,18 @@ def mirror_confirmation_html(
     if len(targets) > max_lines:
         targets_block += f"\n• <i>… ще {len(targets) - max_lines}</i>"
 
-    source_label = "База новин GEO" if is_from_news_api else "Канал-донор"
-    time_label = "Отримано" if is_from_news_api else "Опубліковано у джерелі"
+    if is_from_news_api:
+        low = (donor_label or "").lower()
+        if low.startswith("rss"):
+            source_label = "Новини RSS"
+        elif low.startswith("threads"):
+            source_label = "Threads"
+        else:
+            source_label = "База новин GEO"
+        time_label = "Отримано"
+    else:
+        source_label = "Канал-донор"
+        time_label = "Опубліковано у джерелі"
     return (
         "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.\n\n"
         f"📢 <b>{source_label}:</b> {donor_html}\n"
@@ -166,6 +176,82 @@ def mirror_confirmation_html(
 
 def extras_is_news_api(extras: dict | None) -> bool:
     return bool(extras and extras.get("is_from_news_api"))
+
+
+async def mirror_maybe_auto_ai_rewrite(
+    *,
+    pk: int,
+    owner_uid: int,
+    scope_type: str,
+    scope_id: int,
+    donor_chat_id: int,
+    mids: list[int],
+    extras: dict,
+    replaced_text_html: str | None,
+    cached_tl_msgs=None,
+) -> tuple[str | None, object]:
+    """Якщо у scope увімкнено ai_rewrite і тексту ще немає — one-shot improve.
+
+    Повертає (replaced_text_html, cached_tl_msgs).
+    """
+    try:
+        from database_functions.clone_db import get_copy_scope_settings
+
+        scope_ai = get_copy_scope_settings(scope_type, scope_id).get("ai_rewrite")
+    except Exception:
+        scope_ai = False
+    if not scope_ai or (replaced_text_html and str(replaced_text_html).strip()):
+        return replaced_text_html, cached_tl_msgs
+
+    try:
+        from utils.chatgpt_service import (
+            mirror_improve_result_to_html,
+            one_shot_improve,
+        )
+        from utils.copy_utils.mirror_publish_delivery import (
+            mirror_plain_text_from_caption_html,
+        )
+
+        source_html = ""
+        source_plain = ""
+        if extras_is_news_api(extras):
+            source_html = str(extras.get("news_text") or "")
+            source_plain = mirror_plain_text_from_caption_html(source_html)
+        else:
+            if cached_tl_msgs is None:
+                cached_tl_msgs = await load_tl_messages(donor_chat_id, mids)
+            if cached_tl_msgs:
+                parts_html = [
+                    caption_html(m)
+                    for m in cached_tl_msgs
+                    if mirror_plain_text_from_caption_html(caption_html(m))
+                ]
+                source_html = "\n\n".join(parts_html)
+                source_plain = "\n\n".join(
+                    mirror_plain_text_from_caption_html(caption_html(m))
+                    for m in cached_tl_msgs
+                    if mirror_plain_text_from_caption_html(caption_html(m))
+                )
+        if source_plain.strip():
+            improved, _err = await one_shot_improve(
+                owner_uid,
+                source_plain,
+                source_html=source_html or None,
+            )
+            if improved:
+                replaced_text_html = mirror_improve_result_to_html(
+                    source_html, improved
+                )
+                merge_copy_mirror_pending_extras(
+                    pk, {"replaced_text_html": replaced_text_html}
+                )
+                if extras_is_news_api(extras):
+                    merge_copy_mirror_pending_extras(
+                        pk, {"news_text": replaced_text_html}
+                    )
+    except Exception:
+        logger.exception("auto ai_rewrite failed pk=%s", pk)
+    return replaced_text_html, cached_tl_msgs
 
 
 async def mirror_delete_group_preview_messages(bot: Bot, chat_id: int, extras: dict) -> None:
@@ -581,65 +667,21 @@ async def _mirror_do_publish_body(
     if replaced_photo_file_id is not None:
         replaced_photo_file_id = str(replaced_photo_file_id)
 
-    # §7: auto-rewrite when scope toggle is on and user hasn't already replaced text
     replaced_text_html = extras.get("replaced_text_html")
     if replaced_text_html is not None:
         replaced_text_html = str(replaced_text_html)
     cached_tl_msgs = None
-    try:
-        from database_functions.clone_db import get_copy_scope_settings
-
-        scope_ai = get_copy_scope_settings(scope_type, scope_id).get("ai_rewrite")
-    except Exception:
-        scope_ai = False
-    if scope_ai and not (replaced_text_html and str(replaced_text_html).strip()):
-        try:
-            from utils.chatgpt_service import (
-                mirror_improve_result_to_html,
-                one_shot_improve,
-            )
-            from utils.copy_utils.mirror_publish_delivery import (
-                mirror_plain_text_from_caption_html,
-            )
-
-            source_html = ""
-            source_plain = ""
-            if extras_is_news_api(extras):
-                source_html = str(extras.get("news_text") or "")
-                source_plain = mirror_plain_text_from_caption_html(source_html)
-            else:
-                cached_tl_msgs = await load_tl_messages(donor_chat_id, mids)
-                if cached_tl_msgs:
-                    parts_html = [
-                        caption_html(m)
-                        for m in cached_tl_msgs
-                        if mirror_plain_text_from_caption_html(caption_html(m))
-                    ]
-                    source_html = "\n\n".join(parts_html)
-                    source_plain = "\n\n".join(
-                        mirror_plain_text_from_caption_html(caption_html(m))
-                        for m in cached_tl_msgs
-                        if mirror_plain_text_from_caption_html(caption_html(m))
-                    )
-            if source_plain.strip():
-                improved, _err = await one_shot_improve(
-                    owner_uid,
-                    source_plain,
-                    source_html=source_html or None,
-                )
-                if improved:
-                    replaced_text_html = mirror_improve_result_to_html(
-                        source_html, improved
-                    )
-                    merge_copy_mirror_pending_extras(
-                        pk, {"replaced_text_html": replaced_text_html}
-                    )
-                    if extras_is_news_api(extras):
-                        merge_copy_mirror_pending_extras(
-                            pk, {"news_text": replaced_text_html}
-                        )
-        except Exception:
-            logger.exception("auto ai_rewrite failed pk=%s", pk)
+    replaced_text_html, cached_tl_msgs = await mirror_maybe_auto_ai_rewrite(
+        pk=pk,
+        owner_uid=owner_uid,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        donor_chat_id=donor_chat_id,
+        mids=mids,
+        extras=extras,
+        replaced_text_html=replaced_text_html,
+        cached_tl_msgs=cached_tl_msgs,
+    )
 
     url_markup = None
     raw_url = extras.get("url_buttons")
@@ -832,7 +874,9 @@ async def mirror_build_schedule_payload(
     replaced_photo_file_id: str | None = None,
     replaced_text_html: str | None = None,
     extras: dict | None = None,
+    format_channel: bool = True,
 ) -> dict:
+    from utils.copy_utils.mirror_publish_delivery import mirror_strip_merge_captions
     from utils.post_utils import url_buttons_to_storage
     from utils.reply_utils import reply_settings_from_extras
 
@@ -847,14 +891,39 @@ async def mirror_build_schedule_payload(
         settings["reply_to"] = reply_cfg
     url_buttons = url_buttons_to_storage(extras.get("url_buttons"))
 
+    tl_sorted = sorted(msgs or [], key=lambda z: getattr(z, "id", 0))
     if replaced_text_html is not None and str(replaced_text_html).strip():
         base_cap = str(replaced_text_html).strip()
+        album_extras: list[str] = []
     else:
-        base_cap = caption_html(msgs[0]) if msgs else ""
-    cap0 = mirror_caption_for_target(
-        base_cap, channel_id, owner_uid, extras=extras
-    )
-    if strip_media or not msgs:
+        base_cap = caption_html(tl_sorted[0]) if tl_sorted else ""
+        album_extras = [
+            caption_html(m)
+            for m in tl_sorted[1:]
+            if (getattr(m, "message", "") or getattr(m, "raw_text", ""))
+        ]
+
+    if format_channel:
+        # Форматуємо зараз (watermark нижче вже per-channel) —
+        # scheduler не повинен форматувати вдруге
+        cap0 = mirror_caption_for_target(
+            base_cap,
+            channel_id,
+            owner_uid,
+            extra_htmls=album_extras,
+            extras=extras,
+        )
+        settings["skip_channel_format"] = True
+    else:
+        # Лише strip — емодзі/підпис на publish per-channel (редактор create-post)
+        cap0 = mirror_strip_merge_captions(
+            base_cap,
+            channel_id,
+            owner_uid,
+            extra_htmls=album_extras,
+            extras=extras,
+        )
+    if strip_media or not tl_sorted:
         return {
             "text": cap0,
             "media_files": [],
@@ -877,7 +946,7 @@ async def mirror_build_schedule_payload(
         }
 
     media_files = []
-    for i, m in enumerate(sorted(msgs, key=lambda z: getattr(z, "id", 0))):
+    for i, m in enumerate(tl_sorted):
         if getattr(m, "photo", None):
             raw, _ = await download_bytes(tl, m)
             wb = await mirror_try_watermark_photo_bytes(
@@ -1279,6 +1348,27 @@ async def mirror_finalize_schedule_save(
     if replaced_text_html is not None:
         replaced_text_html = str(replaced_text_html)
 
+    # Auto AI rewrite — як на апруві (якщо toggle увімкнено)
+    mids_for_ai = sorted(int(x) for x in json.loads(row[6] or "[]"))
+    replaced_text_html, msgs = await mirror_maybe_auto_ai_rewrite(
+        pk=int(pk),
+        owner_uid=int(row[1]),
+        scope_type=str(row[2]),
+        scope_id=int(row[3]),
+        donor_chat_id=int(row[4]),
+        mids=mids_for_ai,
+        extras=extras,
+        replaced_text_html=replaced_text_html,
+        cached_tl_msgs=msgs,
+    )
+    if replaced_text_html:
+        extras = get_copy_mirror_pending_extras(int(pk))
+
+    # Scope чорного списку з pending (як при publish)
+    schedule_extras = dict(extras)
+    schedule_extras["_blacklist_scope_type"] = str(row[2])
+    schedule_extras["_blacklist_scope_id"] = int(row[3])
+
     scheduled_count = 0
     for channel_id in targets:
         if is_news:
@@ -1290,7 +1380,7 @@ async def mirror_finalize_schedule_save(
                 strip_media=strip_media,
                 photo_file_id=news_photo_fid,
                 owner_user_id=int(row[1]),
-                extras=extras,
+                extras=schedule_extras,
             )
         else:
             pdata = await mirror_build_schedule_payload(
@@ -1301,7 +1391,7 @@ async def mirror_finalize_schedule_save(
                 channel_id=int(channel_id),
                 replaced_photo_file_id=replaced_photo_file_id,
                 replaced_text_html=replaced_text_html,
-                extras=extras,
+                extras=schedule_extras,
             )
         try:
             add_scheduled_post(
@@ -1417,6 +1507,11 @@ async def mirror_open_editor_from_pending_start(
     if replaced_text_html is not None:
         replaced_text_html = str(replaced_text_html)
 
+    # Strip-only: емодзі/підпис на publish per-channel (не пекти first_ch)
+    editor_extras = dict(extras)
+    editor_extras["_blacklist_scope_type"] = str(row[2])
+    editor_extras["_blacklist_scope_id"] = int(row[3])
+
     if extras_is_news_api(extras):
         photo_bytes, news_fid = await resolve_news_photo_bytes(bot, extras)
         if replaced_photo_file_id:
@@ -1431,7 +1526,8 @@ async def mirror_open_editor_from_pending_start(
             strip_media=strip_media,
             photo_file_id=news_fid,
             owner_user_id=int(row[1]),
-            extras=extras,
+            extras=editor_extras,
+            format_channel=False,
         )
     else:
         tl = await get_telethon_client()
@@ -1453,7 +1549,8 @@ async def mirror_open_editor_from_pending_start(
             channel_id=first_ch,
             replaced_photo_file_id=replaced_photo_file_id,
             replaced_text_html=replaced_text_html,
-            extras=extras,
+            extras=editor_extras,
+            format_channel=False,
         )
 
     ub_raw = pdata.get("url_buttons") or extras.get("url_buttons") or ""

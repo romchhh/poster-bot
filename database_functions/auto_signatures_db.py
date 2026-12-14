@@ -100,18 +100,19 @@ def get_auto_signature_by_id(signature_id: int):
 
 
 def get_auto_signature(channel_id: int, signature_id: int | None = None):
-    """Дефолтний підпис каналу, або конкретний за id."""
+    """Дефолтний увімкнений підпис каналу, або конкретний за id (лише якщо enabled)."""
     cid = int(channel_id)
     if signature_id:
         row = get_auto_signature_by_id(int(signature_id))
-        if row and int(row[1]) == cid:
+        if row and int(row[1]) == cid and int(row[4] or 0):
             return row
+        return None
     cursor.execute(
         """
         SELECT id, channel_id, signature_name, signature_text, is_enabled,
                created_date, COALESCE(is_default, 0)
         FROM auto_signatures
-        WHERE channel_id = ?
+        WHERE channel_id = ? AND COALESCE(is_enabled, 1) = 1
         ORDER BY COALESCE(is_default, 0) DESC, id ASC
         LIMIT 1
         """,

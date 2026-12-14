@@ -13,9 +13,23 @@ class TelegramErrorHandler(logging.Handler):
     _SKIP_PREFIXES = (
         "utils.admin_notifications",
         "aiogram.client",
+        "aiogram.dispatcher",
+        "aiogram.event",
         "aiohttp",
         "httpx",
         "asyncio",
+        "apscheduler",
+    )
+
+    # Transient / expected noise that should not page admins
+    _SKIP_SUBSTRINGS = (
+        "connection reset by peer",
+        "telegramnetworkerror",
+        "clientoserror",
+        "server disconnected",
+        "failed to fetch updates",
+        "send alert to",
+        "alert send",
     )
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -29,9 +43,12 @@ class TelegramErrorHandler(logging.Handler):
 
             if sys.meta_path is None:
                 return
+            msg = self.format(record)
+            low = (msg or "").lower()
+            if any(s in low for s in self._SKIP_SUBSTRINGS):
+                return
             from utils.admin_notifications import notify_log_error, schedule_admin_notify
 
-            msg = self.format(record)
             schedule_admin_notify(
                 notify_log_error(record.name, record.levelname, msg)
             )

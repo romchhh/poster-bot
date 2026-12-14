@@ -85,9 +85,17 @@ class CopySetup(StatesGroup):
     selecting_scope = State()
     waiting_for_destination_group = State()
     waiting_for_news_chat = State()
+    waiting_for_rss_chat = State()
+    waiting_for_threads_chat = State()
+    waiting_for_threads_keywords = State()
+    waiting_for_threads_topics = State()
+    waiting_for_threads_profiles = State()
+    waiting_for_threads_stopwords = State()
     waiting_for_donor_link = State()
     managing = State()
     news_geos = State()
+    rss_sources = State()
+    threads_config = State()
 
 
 class CopyMirrorCrosspost(StatesGroup):

@@ -986,6 +986,130 @@ def _apply_placeholders(text: str, alert_info: dict) -> str:
     return text
 
 
+_MSG_LIMIT = 4096
+_CAPTION_LIMIT = 1024
+# Permanent delivery failures → pause alerts for this chat (stop ERROR spam).
+_PERMANENT_SEND_MARKERS = (
+    "CHAT NOT FOUND",
+    "CHAT_NOT_FOUND",
+    "CHANNEL INVALID",
+    "CHANNEL_INVALID",
+    "BOT WAS KICKED",
+    "BOT_WAS_KICKED",
+    "BOT IS NOT A MEMBER",
+    "BOT_IS_NOT_A_MEMBER",
+    "NEED ADMINISTRATOR",
+    "NOT ENOUGH RIGHTS",
+    "HAVE NO RIGHTS",
+    "CHAT WRITE FORBIDDEN",
+    "CHAT_WRITE_FORBIDDEN",
+    "USER IS DEACTIVATED",
+    "PEER ID INVALID",
+    "GROUP CHAT WAS UPGRADED",
+    "CHAT ID IS EMPTY",
+    "BOT WAS BLOCKED",
+    "GROUP CHAT WAS DELETED",
+    "BOT CAN'T INITIATE",
+    "BOT CANT INITIATE",
+)
+_PARSE_ENTITY_MARKERS = (
+    "CAN'T PARSE ENTITIES",
+    "CANT PARSE ENTITIES",
+    "CANNOT PARSE ENTITIES",
+    "UNSUPPORTED START TAG",
+    "UNCLOSED START TAG",
+)
+_TRANSIENT_MARKERS = (
+    "TIMED OUT",
+    "TIMEOUT",
+    "CONNECTION RESET",
+    "SERVER DISCONNECTED",
+    "TEMPORARY FAILURE",
+    "NETWORK",
+    "BAD GATEWAY",
+    "RETRY AFTER",
+    "FLOOD",
+    "TOO MANY REQUESTS",
+)
+_send_fail_streak: dict[int, int] = {}
+_PAUSE_AFTER_FAILS = int(os.getenv("ALERTS_PAUSE_AFTER_FAILS", "3") or "3")
+
+
+def _clip_html(text: str, limit: int) -> str:
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    cut = text[: max(0, limit - 1)]
+    amp = cut.rfind("&")
+    if amp != -1 and ";" not in cut[amp:]:
+        cut = cut[:amp]
+    lt, gt = cut.rfind("<"), cut.rfind(">")
+    if lt > gt:
+        cut = cut[:lt]
+    return cut.rstrip() + "…"
+
+
+def _classify_send_error(exc: BaseException) -> str:
+    """permanent | parse | transient | other"""
+    err = str(exc or "").upper().replace("_", " ")
+    name = type(exc).__name__
+    if name in ("TelegramForbiddenError", "TelegramNotFound"):
+        return "permanent"
+    if name in ("TelegramNetworkError", "TelegramRetryAfter"):
+        return "transient"
+    if any(m.replace("_", " ") in err for m in _PERMANENT_SEND_MARKERS) or "FORBIDDEN" in err:
+        return "permanent"
+    if any(m.replace("_", " ") in err for m in _PARSE_ENTITY_MARKERS):
+        return "parse"
+    if any(m.replace("_", " ") in err for m in _TRANSIENT_MARKERS):
+        return "transient"
+    return "other"
+
+
+def _html_to_plain(text_html: str) -> str:
+    from html import unescape
+
+    plain = re.sub(r"<[^>]+>", "", text_html or "")
+    return unescape(plain).strip()
+
+
+async def _pause_alerts_chat(chat_id: int, reason: str) -> None:
+    try:
+        from database_functions.alerts_db import pause_channel_alerts_by_chat_id
+
+        paused = pause_channel_alerts_by_chat_id(chat_id, reason=reason)
+    except Exception:
+        logger.exception("pause alerts chat failed chat_id=%s", chat_id)
+        return
+    if not paused:
+        return
+    titles = ", ".join(
+        (p.get("channel_title") or p.get("channel_id") or "?") for p in paused[:5]
+    )
+    logger.warning(
+        "alerts auto-paused chat_id=%s (%s row(s)): %s | %s",
+        chat_id,
+        len(paused),
+        titles,
+        reason[:200],
+    )
+    try:
+        from utils.admin_notifications import notify_admins
+
+        await notify_admins(
+            "⏸ <b>Тривоги вимкнено автоматично</b>\n"
+            f"Канал/чат: <code>{chat_id}</code>\n"
+            f"{titles}\n\n"
+            f"<code>{reason[:400]}</code>\n\n"
+            "<i>Бот не може писати сюди (вигнаний / немає прав / чат видалено). "
+            "Увімкніть знову в налаштуваннях після виправлення.</i>",
+            alert_key=f"alerts_auto_pause_{chat_id}",
+            cooldown_seconds=86400,
+        )
+    except Exception:
+        pass
+
+
 async def _send_html(
     chat_id: int,
     text_html: str,
@@ -999,50 +1123,82 @@ async def _send_html(
     if bot is None:
         logger.error("bot is not initialized")
         return False
-    caption = text_html or ""
+    caption = _clip_html(text_html or "", _MSG_LIMIT)
+
+    async def _send_media(parse_mode: str | None, body: str) -> None:
+        use_caption = body if body and len(body) <= _CAPTION_LIMIT else None
+        mt = (media_type or "photo").lower()
+        kwargs = {
+            "caption": use_caption or None,
+            "parse_mode": parse_mode if use_caption else None,
+        }
+        if mt == "video":
+            await bot.send_video(chat_id, media_file_id, **kwargs)
+        elif mt == "animation":
+            await bot.send_animation(chat_id, media_file_id, **kwargs)
+        else:
+            await bot.send_photo(chat_id, media_file_id, **kwargs)
+        if body and use_caption is None:
+            await bot.send_message(
+                chat_id,
+                _clip_html(body, _MSG_LIMIT),
+                parse_mode=parse_mode,
+                disable_web_page_preview=True,
+            )
+
+    async def _send_text(parse_mode: str | None, body: str) -> None:
+        await bot.send_message(
+            chat_id,
+            _clip_html(body, _MSG_LIMIT),
+            parse_mode=parse_mode,
+            disable_web_page_preview=True,
+        )
+
     try:
         if media_file_id:
-            # Caption limit 1024; if longer — media first, then text message
-            use_caption = caption if len(caption) <= 1024 else None
-            mt = (media_type or "photo").lower()
-            if mt == "video":
-                await bot.send_video(
-                    chat_id,
-                    media_file_id,
-                    caption=use_caption or None,
-                    parse_mode="HTML" if use_caption else None,
-                )
-            elif mt == "animation":
-                await bot.send_animation(
-                    chat_id,
-                    media_file_id,
-                    caption=use_caption or None,
-                    parse_mode="HTML" if use_caption else None,
-                )
-            else:
-                await bot.send_photo(
-                    chat_id,
-                    media_file_id,
-                    caption=use_caption or None,
-                    parse_mode="HTML" if use_caption else None,
-                )
-            if caption and use_caption is None:
-                await bot.send_message(
-                    chat_id, caption, parse_mode="HTML", disable_web_page_preview=True
-                )
-            return True
-        if not caption.strip():
-            return False
-        await bot.send_message(
-            chat_id, caption, parse_mode="HTML", disable_web_page_preview=True
-        )
+            try:
+                await _send_media("HTML", caption)
+            except Exception as media_exc:
+                kind = _classify_send_error(media_exc)
+                if kind == "parse":
+                    # Broken HTML / bad caption → plain text + media without caption parse
+                    plain = _html_to_plain(caption) or caption
+                    await _send_media(None, plain)
+                else:
+                    raise
+        else:
+            if not caption.strip():
+                return False
+            try:
+                await _send_text("HTML", caption)
+            except Exception as text_exc:
+                if _classify_send_error(text_exc) == "parse":
+                    await _send_text(None, _html_to_plain(caption) or caption)
+                else:
+                    raise
+        _send_fail_streak.pop(int(chat_id), None)
         return True
     except Exception as e:
-        err = str(e).upper()
-        if "CHAT_NOT_FOUND" in err or "CHANNEL_INVALID" in err:
-            logger.warning("skip channel %s: %s", chat_id, e)
+        kind = _classify_send_error(e)
+        cid = int(chat_id)
+        if kind == "permanent":
+            streak = _send_fail_streak.get(cid, 0) + 1
+            _send_fail_streak[cid] = streak
+            logger.warning(
+                "alert send permanent fail chat=%s streak=%s: %s",
+                cid,
+                streak,
+                e,
+            )
+            if streak >= max(1, _PAUSE_AFTER_FAILS):
+                _send_fail_streak.pop(cid, None)
+                await _pause_alerts_chat(cid, str(e))
+        elif kind == "transient":
+            logger.warning("alert send transient fail chat=%s: %s", cid, e)
         else:
-            logger.exception("send alert to %s failed", chat_id)
+            # Unexpected — log once as warning with message (not exception traceback
+            # → avoids TelegramErrorHandler spam to ADMIN_ERROR_CHAT).
+            logger.warning("alert send failed chat=%s: %s", cid, e, exc_info=True)
         return False
 
 

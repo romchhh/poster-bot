@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as html_lib
 import logging
+import re
 from html.parser import HTMLParser
 from io import BytesIO
 
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_CAPTION_HTML_MAX = 1024
 TELEGRAM_MESSAGE_HTML_MAX = 3900
+TAG_RE = re.compile(r"<[^>]+>")
 
 
 class _TelegramOpenTagStack(HTMLParser):
@@ -328,27 +330,45 @@ class MirrorBotDelivery:
                 )
                 sent.append(bar)
 
+        def _album_first_caption() -> str:
+            """Перший caption + підписи з інших кадрів (plain), без дубля в медіагрупі."""
+            import html as html_lib
+
+            first = _caption_for(msgs[0], is_first=True)
+            extras_plain: list[str] = []
+            for m in msgs[1:]:
+                if not (getattr(m, "message", "") or getattr(m, "raw_text", "")):
+                    continue
+                extra = _caption_for(m, is_first=False)
+                if not extra:
+                    continue
+                # plain, щоб не ламати HTML першого caption
+                plain = TAG_RE.sub(" ", extra)
+                plain = html_lib.unescape(plain)
+                plain = " ".join(plain.split()).strip()
+                if plain:
+                    extras_plain.append(plain)
+            if not extras_plain:
+                return first
+            joined = "\n\n".join(html_lib.escape(p) for p in extras_plain)
+            if first.strip():
+                return f"{first}\n\n{joined}"
+            return joined
+
         if len(msgs) > 1 and all_photo:
             imgs: list[InputMediaPhoto] = []
+            album_cap = _album_first_caption()
             for i, m in enumerate(msgs):
                 raw, _ = await download_bytes(self.client, m)
                 raw = await _wm_photo(raw)
                 fn = f"photo{i}.jpg"
-                if i == 0:
-                    cap = _caption_for(m, is_first=True)
-                else:
-                    cap = (
-                        caption_html(m)
-                        if getattr(m, "message", "") or getattr(m, "raw_text", "")
-                        else ""
-                    )
                 inp = BufferedInputFile(raw, filename=fn)
                 skw = _spoiler_for(m, "photo")
-                if i == 0 and cap:
+                if i == 0 and album_cap:
                     imgs.append(
                         InputMediaPhoto(
                             media=inp,
-                            caption=fit_telegram_html(cap, TELEGRAM_CAPTION_HTML_MAX),
+                            caption=fit_telegram_html(album_cap, TELEGRAM_CAPTION_HTML_MAX),
                             parse_mode="HTML",
                             **skw,
                         )
@@ -362,26 +382,19 @@ class MirrorBotDelivery:
 
         if len(msgs) > 1 and all_video:
             imgs: list[InputMediaVideo] = []
+            album_cap = _album_first_caption()
             for i, m in enumerate(msgs):
                 raw, fn = await download_bytes(self.client, m)
                 raw = await _wm_video(raw)
                 if not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                     fn = "clip.mp4"
-                if i == 0:
-                    cap = _caption_for(m, is_first=True)
-                else:
-                    cap = (
-                        caption_html(m)
-                        if getattr(m, "message", "") or getattr(m, "raw_text", "")
-                        else ""
-                    )
                 inp = BufferedInputFile(raw, filename=fn)
                 skw = _spoiler_for(m, "video")
-                if i == 0 and cap:
+                if i == 0 and album_cap:
                     imgs.append(
                         InputMediaVideo(
                             media=inp,
-                            caption=fit_telegram_html(cap, TELEGRAM_CAPTION_HTML_MAX),
+                            caption=fit_telegram_html(album_cap, TELEGRAM_CAPTION_HTML_MAX),
                             parse_mode="HTML",
                             **skw,
                         )

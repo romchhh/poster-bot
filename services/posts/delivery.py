@@ -257,6 +257,52 @@ def _blacklist_phrase_re(phrase: str):
     return re.compile(rf"(?<!\w){esc}(?!\w)", re.IGNORECASE)
 
 
+def _strip_phrase_across_text_nodes(parts: list[str], phrase: str) -> list[str]:
+    """Вирізає фразу, навіть якщо вона розбита тегами між текстовими вузлами."""
+    import html as html_lib
+    import re
+
+    plain_phrase = html_lib.unescape((phrase or "").strip())
+    if not plain_phrase:
+        return parts
+
+    # parts: [text, tag, text, tag, ...]
+    text_idxs = [i for i in range(0, len(parts), 2)]
+    if not text_idxs:
+        return parts
+
+    unescaped = [html_lib.unescape(parts[i]) for i in text_idxs]
+    joined = "".join(unescaped)
+    rx = _blacklist_phrase_re(plain_phrase)
+    matches = list(rx.finditer(joined))
+    if not matches:
+        return parts
+
+    # Map plain offset → (text_part_index, offset_in_part)
+    mapping: list[tuple[int, int]] = []
+    for ti, chunk in enumerate(unescaped):
+        for off, _ch in enumerate(chunk):
+            mapping.append((ti, off))
+
+    # Remove from end so offsets stay valid within each part
+    for m in reversed(matches):
+        start, end = m.start(), m.end()
+        if start >= len(mapping) or end > len(mapping):
+            continue
+        # Clear chars in affected text nodes
+        for plain_i in range(start, end):
+            ti, off = mapping[plain_i]
+            chunk = unescaped[ti]
+            unescaped[ti] = chunk[:off] + "\0" + chunk[off + 1 :]
+        for ti in range(len(unescaped)):
+            unescaped[ti] = unescaped[ti].replace("\0", "")
+
+    out = list(parts)
+    for ti, idx in enumerate(text_idxs):
+        out[idx] = html_lib.escape(unescaped[ti], quote=False)
+    return out
+
+
 def strip_copy_blacklist_html(
     user_id: int,
     channel_id: int,
@@ -265,7 +311,7 @@ def strip_copy_blacklist_html(
     scope_type: str | None = None,
     scope_id: int | str | None = None,
 ) -> str:
-    """Прибирає фрази чорного списку лише з текстових вузлів HTML (не з тегів/атрибутів)."""
+    """Прибирає фрази чорного списку з HTML (текст + фрази, розбиті тегами)."""
     import re
 
     rows = _copy_blacklist_rows(
@@ -284,23 +330,26 @@ def strip_copy_blacklist_html(
 
     import html as html_lib
 
-    # Unescape text nodes so «A & B» matches «A &amp; B»
-    compiled = [_blacklist_phrase_re(html_lib.unescape(p)) for p in phrases]
     parts = re.split(r"(<[^>]+>)", text)
-    out: list[str] = []
-    for part in parts:
-        if part.startswith("<") and part.endswith(">"):
-            out.append(part)
+    # 1) Усередині кожного текстового вузла
+    compiled = [_blacklist_phrase_re(html_lib.unescape(p)) for p in phrases]
+    for i, part in enumerate(parts):
+        if i % 2 == 1:
             continue
         chunk = html_lib.unescape(part)
         for rx in compiled:
             chunk = rx.sub("", chunk)
-        out.append(html_lib.escape(chunk, quote=False))
-    result = "".join(out)
-    # Порожні inline-теги після вирізання («<i></i>», «<b></b>»…)
-    for _ in range(3):
+        parts[i] = html_lib.escape(chunk, quote=False)
+
+    # 2) Фрази, розбиті розміткою («<b>рек</b>лама») — лише по текстових вузлах
+    for phrase in phrases:
+        parts = _strip_phrase_across_text_nodes(parts, phrase)
+
+    result = "".join(parts)
+    # Порожні inline-теги після вирізання
+    for _ in range(4):
         cleaned = re.sub(
-            r"</?(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)(?:\s[^>]*)?>\s*"
+            r"<(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)(?:\s[^>]*)?>\s*"
             r"</(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)>",
             "",
             result,

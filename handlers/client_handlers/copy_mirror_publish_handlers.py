@@ -272,8 +272,9 @@ async def mirror_improve_quick(callback: types.CallbackQuery):
 
     await callback.answer("Генерую…")
     status = await callback.message.answer(f"{E.spark} Покращую текст…")
+    # Білимо з балансу власника копії (як auto ai_rewrite на апруві)
     improved, err = await one_shot_improve(
-        callback.from_user.id,
+        int(row[1]),
         source or source_html,
         source_html=source_html or None,
     )

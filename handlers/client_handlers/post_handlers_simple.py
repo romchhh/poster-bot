@@ -1710,6 +1710,8 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
 
     before_fmt = text
 
+    from utils.autosign_channel_posts import append_signature_html
+
     ei, et = get_channel_start_emoji(channel_id)
     settings = post_data.get("settings") or {}
     apply_sig = settings.get("autosign") is not False
@@ -1728,8 +1730,7 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
         if not (text.startswith("<tg-emoji") and f'emoji-id="{ei}"' in text[:120]):
             text = prefix + (text or "").lstrip()
     if manual_sig.strip():
-        sep = "\n\n" if text else ""
-        text = (text or "") + sep + manual_sig
+        text = append_signature_html(text or "", manual_sig)
 
     text_changed = text != before_fmt
     if text_changed:

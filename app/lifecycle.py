@@ -48,6 +48,33 @@ async def register_jobs(bot_instance: Bot) -> None:
         id="poll_news_api_geo",
         replace_existing=True,
     )
+
+    from utils.copy_utils.copy_news_pool_poll import poll_copy_news_rss_and_deliver
+    from utils.copy_utils.copy_threads_poll import poll_copy_threads_and_deliver
+    import os
+
+    rss_minutes = max(5.0, float(os.getenv("COPY_RSS_POLL_INTERVAL_MINUTES", "15") or "15"))
+    scheduler.add_job(
+        poll_copy_news_rss_and_deliver,
+        "interval",
+        minutes=rss_minutes,
+        args=[bot_instance],
+        id="poll_copy_news_rss",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    thr_minutes = max(10.0, float(os.getenv("COPY_THREADS_POLL_INTERVAL_MINUTES", "20") or "20"))
+    scheduler.add_job(
+        poll_copy_threads_and_deliver,
+        "interval",
+        minutes=thr_minutes,
+        args=[bot_instance],
+        id="poll_copy_threads",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     # Webhook може мовчати днями — підтягуємо знімок GET /alerts (~1 req/хв ліміт API).
     scheduler.add_job(
         process_alert_changes,
@@ -95,6 +122,21 @@ async def register_jobs(bot_instance: Bot) -> None:
         "interval",
         hours=12,
         id="purge_geo_news_seen_7d",
+        replace_existing=True,
+    )
+
+    def _purge_feed_seen() -> None:
+        from database_functions.copy_mirror_feeds_db import purge_old_feed_seen
+
+        deleted = purge_old_feed_seen(days=14)
+        if deleted:
+            logger.info("RSS/Threads feed seen purged: %s rows", deleted)
+
+    scheduler.add_job(
+        _purge_feed_seen,
+        "interval",
+        hours=12,
+        id="purge_feed_seen_14d",
         replace_existing=True,
     )
 

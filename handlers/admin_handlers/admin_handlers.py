@@ -10,7 +10,9 @@ from keyboards.admin_keyboards.admin_keyboards import (
     client_card_keyboard,
     clients_list_keyboard,
     get_export_database_keyboard,
+    system_status_keyboard,
 )
+from utils.system_status import build_system_status_html
 from database_functions.billing_db import (
     PLANS,
     adjust_tokens,
@@ -60,8 +62,28 @@ async def my_parcel(message: types.Message, state: FSMContext):
 async def statistic_handler(message: types.Message):
     response_message = format_statistics_message()
     await message.answer(response_message, parse_mode="HTML", reply_markup=get_export_database_keyboard())
-  
-        
+
+
+@router.message(IsAdmin(), F.text == Admin.system_status)
+async def system_status_handler(message: types.Message):
+    text = await build_system_status_html(bot)
+    await message.answer(text, parse_mode="HTML", reply_markup=system_status_keyboard())
+
+
+@router.callback_query(IsAdmin(), F.data == "admin_system_status_refresh")
+async def system_status_refresh(callback: types.CallbackQuery):
+    text = await build_system_status_html(bot)
+    try:
+        await callback.message.edit_text(
+            text, parse_mode="HTML", reply_markup=system_status_keyboard()
+        )
+    except Exception:
+        await callback.message.answer(
+            text, parse_mode="HTML", reply_markup=system_status_keyboard()
+        )
+    await callback.answer("Оновлено")
+
+
 @router.callback_query(IsAdmin(), F.data == "export_database")
 async def export_database(callback: types.CallbackQuery):
     response_message = (
@@ -127,6 +149,7 @@ _MENU_TEXTS = {
     Admin.clients,
     Admin.mailing,
     Admin.stats,
+    Admin.system_status,
     Admin.admins,
     Admin.links,
     Admin.main_menu,

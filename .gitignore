@@ -16,7 +16,7 @@ venv/
 .env.*
 !.env.example
 
-# Runtime data
+# Runtime data (SQLite, Telethon)
 database/*.db
 database/*.db-*
 database/*.db-journal
@@ -26,11 +26,26 @@ sessions/
 *.session-journal
 logs/
 
+# Threads / news_pool local runtime (cookies, media, DBs)
+data/sessions/
+data/media/
+data/*.db
+data/*.db-*
+data/*.db-journal
+data/ukraine_alarm_snapshot.json
+data/threads/
+
+# Playwright browsers / cache
+.playwright/
+playwright-browsers/
+ms-playwright/
+
+# Integration archives / local drafts
+*.zip
+*.pdf
+*.docx
+
 # OS / IDE
 .DS_Store
 .idea/
 .vscode/
-
-# Large local drafts (keep TZ markdown in repo)
-*.pdf
-*.docx

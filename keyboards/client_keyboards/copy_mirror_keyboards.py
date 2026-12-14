@@ -14,6 +14,8 @@ from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER, list_
 # Окремо від «Додати канал» (1) та «Додати групу» (2)
 COPY_DESTINATION_GROUP_REQUEST_ID = 10
 COPY_NEWS_CHAT_REQUEST_ID = 11
+COPY_RSS_CHAT_REQUEST_ID = 12
+COPY_THREADS_CHAT_REQUEST_ID = 13
 
 
 def get_copy_mirror_scope_keyboard(
@@ -101,6 +103,30 @@ def get_copy_manage_keyboard(
 ) -> InlineKeyboardMarkup:
     st = "f" if scope_type == SCOPE_FOLDER else "c"
     sid = str(scope_id)
+
+    geo_label = Copy.news_base
+    rss_label = Copy.rss_base
+    thr_label = Copy.threads_base
+    if user_id is not None:
+        try:
+            from database_functions.copy_mirror_news_db import get_scope_news_api
+            from database_functions.copy_mirror_feeds_db import (
+                get_scope_rss,
+                get_scope_threads,
+            )
+
+            geo = get_scope_news_api(int(user_id), scope_type, int(scope_id))
+            rss = get_scope_rss(int(user_id), scope_type, int(scope_id))
+            thr = get_scope_threads(int(user_id), scope_type, int(scope_id))
+            if geo and geo.get("active"):
+                geo_label = f"{Copy.news_base} ✅"
+            if rss and rss.get("active"):
+                rss_label = f"{Copy.rss_base} ✅"
+            if thr and thr.get("active"):
+                thr_label = f"{Copy.threads_base} ✅"
+        except Exception:
+            pass
+
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton(
@@ -118,10 +144,22 @@ def get_copy_manage_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text=Copy.news_base,
+                text=geo_label,
                 callback_data=f"cpy_news_{st}_{sid}",
                 icon_custom_emoji_id=Icon.news,
             )
+        ],
+        [
+            InlineKeyboardButton(
+                text=rss_label,
+                callback_data=f"cpy_rss_{st}_{sid}",
+                icon_custom_emoji_id=Icon.doc,
+            ),
+            InlineKeyboardButton(
+                text=thr_label,
+                callback_data=f"cpy_thr_{st}_{sid}",
+                icon_custom_emoji_id=Icon.users,
+            ),
         ],
     ]
     if user_id is not None:
@@ -339,6 +377,347 @@ def get_news_api_geos_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def get_copy_rss_chat_reply_keyboard() -> ReplyKeyboardMarkup:
+    rights = _approve_chat_admin_rights()
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text=Copy.pick_rss_chat,
+                    icon_custom_emoji_id=Icon.news,
+                    request_chat=KeyboardButtonRequestChat(
+                        request_id=COPY_RSS_CHAT_REQUEST_ID,
+                        chat_is_channel=False,
+                        bot_is_member=True,
+                        user_administrator_rights=rights,
+                        bot_administrator_rights=rights,
+                    ),
+                ),
+            ],
+            [
+                KeyboardButton(
+                    text=Settings.to_main,
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+    )
+
+
+def get_copy_threads_chat_reply_keyboard() -> ReplyKeyboardMarkup:
+    rights = _approve_chat_admin_rights()
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(
+                    text=Copy.pick_threads_chat,
+                    icon_custom_emoji_id=Icon.users,
+                    request_chat=KeyboardButtonRequestChat(
+                        request_id=COPY_THREADS_CHAT_REQUEST_ID,
+                        chat_is_channel=False,
+                        bot_is_member=True,
+                        user_administrator_rights=rights,
+                        bot_administrator_rights=rights,
+                    ),
+                ),
+            ],
+            [
+                KeyboardButton(
+                    text=Settings.to_main,
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+    )
+
+
+def get_rss_sources_keyboard(
+    scope_type: str,
+    scope_id: int,
+    selected_sources: list[str] | None = None,
+    *,
+    catalog: list[dict] | None = None,
+    rss_active: bool = False,
+    settings: dict | None = None,
+) -> InlineKeyboardMarkup:
+    from database_functions.copy_mirror_feeds_db import RSS_DEFAULT_SETTINGS
+
+    selected = set(selected_sources or [])
+    conf = {**RSS_DEFAULT_SETTINGS, **(settings or {})}
+    st = "f" if scope_type == SCOPE_FOLDER else "c"
+    sid = str(scope_id)
+    rows: list[list[InlineKeyboardButton]] = []
+    ua_row: list[InlineKeyboardButton] = []
+    world_started = False
+    for src in catalog or []:
+        sid_src = str(src.get("id") or "")
+        if not sid_src:
+            continue
+        if src.get("group") != "world" and not rows and not ua_row:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="—— Україна ——",
+                        callback_data=f"cpy_rss_noop_{st}_{sid}",
+                    )
+                ]
+            )
+        if src.get("group") == "world" and not world_started:
+            if ua_row:
+                rows.append(ua_row)
+                ua_row = []
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="—— Світ ——",
+                        callback_data=f"cpy_rss_noop_{st}_{sid}",
+                    )
+                ]
+            )
+            world_started = True
+        mark = "✅" if sid_src in selected else "☐"
+        name = (src.get("name") or sid_src)[:26]
+        btn = InlineKeyboardButton(
+            text=f"{mark} {name}",
+            callback_data=f"cpy_rss_src_{st}_{sid}_{sid_src}",
+        )
+        if world_started:
+            rows.append([btn])
+        else:
+            ua_row.append(btn)
+            if len(ua_row) == 2:
+                rows.append(ua_row)
+                ua_row = []
+    if ua_row:
+        rows.append(ua_row)
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🇺🇦 Усі UA",
+                callback_data=f"cpy_rss_grp_ua_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text="🌍 Усі світ",
+                callback_data=f"cpy_rss_grp_world_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text="🧹 Очистити",
+                callback_data=f"cpy_rss_grp_clear_{st}_{sid}",
+            ),
+        ]
+    )
+
+    ua_only = "✅" if conf.get("ukraine_only_world") else "☐"
+    partial = "✅" if conf.get("include_partial") else "☐"
+    req_img = "✅" if conf.get("require_image") else "☐"
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=f"Світ→UA {ua_only}",
+                callback_data=f"cpy_rss_opt_ukraine_only_world_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"Анонси {partial}",
+                callback_data=f"cpy_rss_opt_include_partial_{st}_{sid}",
+            ),
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=f"Лише з фото {req_img}",
+                callback_data=f"cpy_rss_opt_require_image_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"За раз: {conf.get('max_per_poll', 5)}",
+                callback_data=f"cpy_rss_opt_max_per_poll_{st}_{sid}",
+            ),
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=f"Старт: {conf.get('seed_on_enable', 3)}",
+                callback_data=f"cpy_rss_opt_seed_on_enable_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"Мін.текст: {conf.get('min_body_chars', 0)}",
+                callback_data=f"cpy_rss_opt_min_body_chars_{st}_{sid}",
+            ),
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.rss_set_chat,
+                callback_data=f"cpy_rss_chat_{st}_{sid}",
+                icon_custom_emoji_id=Icon.chat,
+            ),
+            InlineKeyboardButton(
+                text="▶️ Зараз",
+                callback_data=f"cpy_rss_now_{st}_{sid}",
+                icon_custom_emoji_id=Icon.refresh,
+            ),
+        ]
+    )
+    if rss_active:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.rss_disable,
+                    callback_data=f"cpy_rss_off_{st}_{sid}",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        )
+    else:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.rss_enable,
+                    callback_data=f"cpy_rss_on_{st}_{sid}",
+                    icon_custom_emoji_id=Icon.ok,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data=f"cpy_rss_back_{st}_{sid}",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_threads_settings_keyboard(
+    scope_type: str,
+    scope_id: int,
+    *,
+    threads_active: bool = False,
+    settings: dict | None = None,
+) -> InlineKeyboardMarkup:
+    from database_functions.copy_mirror_feeds_db import THREADS_DEFAULT_SETTINGS
+
+    conf = {**THREADS_DEFAULT_SETTINGS, **(settings or {})}
+    st = "f" if scope_type == SCOPE_FOLDER else "c"
+    sid = str(scope_id)
+    age = conf.get("max_age_hours", 48)
+    age_label = "∞" if not age else f"{age}г"
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=Copy.threads_keywords,
+                callback_data=f"cpy_thr_kw_{st}_{sid}",
+                icon_custom_emoji_id=Icon.search,
+            ),
+            InlineKeyboardButton(
+                text=Copy.threads_topics,
+                callback_data=f"cpy_thr_tp_{st}_{sid}",
+                icon_custom_emoji_id=Icon.pin,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.threads_profiles,
+                callback_data=f"cpy_thr_pr_{st}_{sid}",
+                icon_custom_emoji_id=Icon.user,
+            ),
+            InlineKeyboardButton(
+                text="🚫 Стоп-слова",
+                callback_data=f"cpy_thr_sw_{st}_{sid}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"Вік: {age_label}",
+                callback_data=f"cpy_thr_opt_max_age_hours_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"Мін.симв: {conf.get('min_length', 40)}",
+                callback_data=f"cpy_thr_opt_min_length_{st}_{sid}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"За раз: {conf.get('max_per_poll', 5)}",
+                callback_data=f"cpy_thr_opt_max_per_poll_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"Збір: {conf.get('collect_limit', 15)}",
+                callback_data=f"cpy_thr_opt_collect_limit_{st}_{sid}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"Без reply {'✅' if conf.get('skip_replies') else '☐'}",
+                callback_data=f"cpy_thr_opt_skip_replies_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"Медіа {'✅' if conf.get('require_media') else '☐'}",
+                callback_data=f"cpy_thr_opt_require_media_{st}_{sid}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=f"Verified {'✅' if conf.get('verified_only') else '☐'}",
+                callback_data=f"cpy_thr_opt_verified_only_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
+                text=f"DL фото {'✅' if conf.get('download_media') else '☐'}",
+                callback_data=f"cpy_thr_opt_download_media_{st}_{sid}",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.threads_set_chat,
+                callback_data=f"cpy_thr_chat_{st}_{sid}",
+                icon_custom_emoji_id=Icon.chat,
+            ),
+            InlineKeyboardButton(
+                text="▶️ Зараз",
+                callback_data=f"cpy_thr_now_{st}_{sid}",
+                icon_custom_emoji_id=Icon.refresh,
+            ),
+        ],
+    ]
+    if threads_active:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.threads_disable,
+                    callback_data=f"cpy_thr_off_{st}_{sid}",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        )
+    else:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.threads_enable,
+                    callback_data=f"cpy_thr_on_{st}_{sid}",
+                    icon_custom_emoji_id=Icon.ok,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Btn.back,
+                callback_data=f"cpy_thr_back_{st}_{sid}",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def get_mirror_pending_ui_keyboard(

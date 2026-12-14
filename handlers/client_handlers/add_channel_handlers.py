@@ -71,6 +71,18 @@ async def process_chat_shared(message: types.Message, state: FSMContext):
         await news_chat_shared(message, state)
         return
 
+    if await state.get_state() == CopySetup.waiting_for_rss_chat.state:
+        from handlers.client_handlers.copy_feeds_handlers import rss_chat_shared
+
+        await rss_chat_shared(message, state)
+        return
+
+    if await state.get_state() == CopySetup.waiting_for_threads_chat.state:
+        from handlers.client_handlers.copy_feeds_handlers import threads_chat_shared
+
+        await threads_chat_shared(message, state)
+        return
+
     chat_id = message.chat_shared.chat_id
     user_id = message.from_user.id
     update_user_activity(user_id)

@@ -31,6 +31,7 @@ def register_routers(dp: Dispatcher) -> None:
     )
     from handlers.client_handlers.copy_handlers import router as copy_handlers_router
     from handlers.client_handlers.copy_news_handlers import router as copy_news_router
+    from handlers.client_handlers.copy_feeds_handlers import router as copy_feeds_router
     from handlers.client_handlers.copy_mirror_publish_handlers import (
         router as copy_mirror_publish_router,
     )
@@ -65,6 +66,7 @@ def register_routers(dp: Dispatcher) -> None:
     dp.include_router(templates_router)
     dp.include_router(copy_handlers_router)
     dp.include_router(copy_news_router)
+    dp.include_router(copy_feeds_router)
     dp.include_router(clone_settings_router)
     dp.include_router(copy_mirror_publish_router)
     dp.include_router(add_channel_router)

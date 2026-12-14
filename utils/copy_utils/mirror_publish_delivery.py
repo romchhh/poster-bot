@@ -54,16 +54,17 @@ def _blacklist_scope_from_extras(
     return str(st), sid
 
 
-def mirror_caption_for_target(
+def mirror_strip_merge_captions(
     base_caption_html: str,
     channel_id: int,
     owner_user_id: int,
     *,
+    extra_htmls: list[str] | None = None,
     scope_type: str | None = None,
     scope_id: int | str | None = None,
     extras: dict | None = None,
 ) -> str:
-    """Чорний список на текст донора, потім емодзі/автопідпис цільового каналу."""
+    """Чорний список на базу + підписи альбому, злити в один HTML. Без емодзі/автопідпису."""
     from services.posts.delivery import strip_copy_blacklist_html
 
     if scope_type is None or scope_id is None:
@@ -71,13 +72,49 @@ def mirror_caption_for_target(
         scope_type = scope_type or st2
         scope_id = scope_id if scope_id is not None else sid2
 
-    # Спочатку strip — щоб не різати слова з автопідпису / преміум-емодзі
-    cleaned = strip_copy_blacklist_html(
-        int(owner_user_id),
-        int(channel_id),
+    uid = int(owner_user_id)
+    cid = int(channel_id)
+    body = strip_copy_blacklist_html(
+        uid,
+        cid,
         base_caption_html or "",
         scope_type=scope_type,
         scope_id=scope_id,
+    )
+    for extra_html in extra_htmls or []:
+        cleaned = strip_copy_blacklist_html(
+            uid,
+            cid,
+            extra_html or "",
+            scope_type=scope_type,
+            scope_id=scope_id,
+        )
+        plain = mirror_plain_text_from_caption_html(cleaned)
+        if plain:
+            esc = html_lib.escape(plain)
+            body = f"{body}\n\n{esc}" if (body or "").strip() else esc
+    return (body or "").strip()
+
+
+def mirror_caption_for_target(
+    base_caption_html: str,
+    channel_id: int,
+    owner_user_id: int,
+    *,
+    extra_htmls: list[str] | None = None,
+    scope_type: str | None = None,
+    scope_id: int | str | None = None,
+    extras: dict | None = None,
+) -> str:
+    """Strip (+album extras) → емодзі/автопідпис цільового каналу."""
+    cleaned = mirror_strip_merge_captions(
+        base_caption_html,
+        channel_id,
+        owner_user_id,
+        extra_htmls=extra_htmls,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        extras=extras,
     )
     return mirror_format_caption_html(cleaned, channel_id)
 
@@ -90,6 +127,8 @@ def mirror_format_caption_html(
     apply_signature: bool = True,
 ) -> str:
     """Префікс tg-emoji каналу (рандом з пулу §7.1) та автопідпис."""
+    from utils.autosign_channel_posts import append_signature_html
+
     cid = int(channel_id)
     text = base_caption_html or ""
     ei, et = pick_channel_start_emoji(cid, mode="random")
@@ -103,10 +142,7 @@ def mirror_format_caption_html(
         if not (text.startswith("<tg-emoji") and f'emoji-id="{ei}"' in text[:120]):
             text = prefix + (text or "").lstrip()
     if manual_sig.strip():
-        sig_html = manual_sig.strip()
-        if sig_html not in text:
-            sep = "\n\n" if text else ""
-            text = (text or "") + sep + manual_sig
+        text = append_signature_html(text, manual_sig)
     from modules.autolink.apply import apply_autolinks
 
     return apply_autolinks(text, cid)
@@ -422,7 +458,6 @@ async def publish_mirror_messages_to_targets(
     Повертає (failed_channel_ids, published_destinations).
     """
     from database_functions.billing_db import denial
-    from services.posts.delivery import strip_copy_blacklist_html
 
     if denial(int(owner_user_id), "posting"):
         return list(target_channel_ids), []
@@ -580,31 +615,23 @@ async def publish_mirror_messages_to_targets(
                     else {}
                 )
 
+                # Підпис ПІСЛЯ злиття extras — інакше автопідпис опиняється посередині
                 cap0 = mirror_caption_for_target(
                     base_first_caption_html,
                     channel_id,
                     owner_user_id,
+                    extra_htmls=donor_extra_htmls if strip_media else None,
                     extras=extras,
                 )
                 if strip_media:
-                    body = cap0
-                    bl_st, bl_sid = _blacklist_scope_from_extras(extras)
-                    for extra_html in donor_extra_htmls:
-                        cleaned = strip_copy_blacklist_html(
-                            int(owner_user_id),
-                            int(channel_id),
-                            extra_html,
-                            scope_type=bl_st,
-                            scope_id=bl_sid,
-                        )
-                        plain = mirror_plain_text_from_caption_html(cleaned)
-                        if plain:
-                            body = body + "\n\n" + html_lib.escape(plain)
                     body_fit = (
-                        fit_telegram_html(body.strip(), TELEGRAM_MESSAGE_HTML_MAX)
-                        if body and body.strip()
+                        fit_telegram_html(cap0, TELEGRAM_MESSAGE_HTML_MAX)
+                        if cap0 and cap0.strip()
                         else ""
                     )
+                    if not body_fit.strip():
+                        # Усе вирізано чорним списком — не шлемо порожнє
+                        return int(channel_id), None
                     msg_out = await bot.send_message(
                         int(channel_id),
                         body_fit,
@@ -723,9 +750,21 @@ async def publish_mirror_messages_to_targets(
                         )
                         return None, None
                 if all_photo or all_video:
+                    album_extras = [
+                        caption_html(m)
+                        for m in tl_msgs[1:]
+                        if (getattr(m, "message", "") or getattr(m, "raw_text", ""))
+                    ]
+                    # Злити captions ДО автопідпису
+                    album_cap = mirror_caption_for_target(
+                        base_first_caption_html,
+                        channel_id,
+                        owner_user_id,
+                        extra_htmls=album_extras,
+                        extras=extras,
+                    )
                     media_items = []
                     cap_first_log = ""
-                    extra_plain_parts: list[str] = []
                     for i, m in enumerate(tl_msgs):
                         raw, fn = await _tl_raw(m)
                         mkey = _telethon_media_key(m)
@@ -737,7 +776,7 @@ async def publish_mirror_messages_to_targets(
                                 owner_user_id=owner_user_id,
                                 extras=extras,
                                 wm_cache=wm_cache,
-                        wm_lock=wm_lock,
+                                wm_lock=wm_lock,
                             )
                             inp = BufferedInputFile(out_bytes, filename=f"p{i}.jpg")
                             media_kw = dict(spoiler_photo)
@@ -754,47 +793,21 @@ async def publish_mirror_messages_to_targets(
                                 owner_user_id=owner_user_id,
                                 extras=extras,
                                 wm_cache=wm_cache,
-                        wm_lock=wm_lock,
+                                wm_lock=wm_lock,
                             )
                             inp = BufferedInputFile(
                                 out_bytes, filename=(fn[-64:] if fn else f"v{i}.mp4")
                             )
                             media_kw = dict(spoiler_video)
                             ctor = InputMediaVideo
-                        if i != 0 and (
-                            getattr(m, "message", "") or getattr(m, "raw_text", "")
-                        ):
-                            from services.posts.delivery import strip_copy_blacklist_html
-
-                            bl_st, bl_sid = _blacklist_scope_from_extras(extras)
-                            extra_html = strip_copy_blacklist_html(
-                                owner_user_id,
-                                channel_id,
-                                caption_html(m),
-                                scope_type=bl_st,
-                                scope_id=bl_sid,
-                            )
-                            plain = mirror_plain_text_from_caption_html(extra_html)
-                            if plain:
-                                extra_plain_parts.append(plain)
                         if i == 0:
-                            body = cap0 or ""
-                            if extra_plain_parts:
-                                # extras filled after loop — merge below
-                                pass
-                            media_items.append((ctor, inp, media_kw, True, body))
+                            media_items.append(
+                                (ctor, inp, media_kw, True, album_cap or "")
+                            )
                         else:
                             media_items.append((ctor, inp, media_kw, False, ""))
 
-                    # Rebuild first caption with later-frame plain text
                     first_body = media_items[0][4] if media_items else ""
-                    if extra_plain_parts:
-                        joined = "\n\n".join(extra_plain_parts)
-                        first_body = (
-                            (first_body + "\n\n" + html_lib.escape(joined)).strip()
-                            if first_body
-                            else html_lib.escape(joined)
-                        )
                     imgs = []
                     for i, (ctor, inp, media_kw, is_first, _body) in enumerate(media_items):
                         if is_first and first_body:
@@ -1118,6 +1131,7 @@ def build_news_schedule_payload(
     photo_file_id: str | None,
     owner_user_id: int | None = None,
     extras: dict | None = None,
+    format_channel: bool = True,
 ) -> dict:
     from utils.post_utils import url_buttons_to_storage
     from utils.reply_utils import reply_settings_from_extras
@@ -1135,11 +1149,19 @@ def build_news_schedule_payload(
 
     base = news_text_html or ""
     if owner_user_id is not None:
-        cap0 = mirror_caption_for_target(
-            base, channel_id, int(owner_user_id), extras=extras
-        )
+        if format_channel:
+            cap0 = mirror_caption_for_target(
+                base, channel_id, int(owner_user_id), extras=extras
+            )
+            settings["skip_channel_format"] = True
+        else:
+            cap0 = mirror_strip_merge_captions(
+                base, channel_id, int(owner_user_id), extras=extras
+            )
     else:
-        cap0 = mirror_format_caption_html(base, channel_id)
+        cap0 = mirror_format_caption_html(base, channel_id) if format_channel else (base or "")
+        if format_channel:
+            settings["skip_channel_format"] = True
     if strip_media or not photo_file_id:
         return {
             "text": cap0,

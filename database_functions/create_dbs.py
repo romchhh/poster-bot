@@ -14,6 +14,7 @@ from database_functions.channel_start_emoji_db import create_channel_start_emoji
 from database_functions.watermark_db import create_watermark_table
 from database_functions.copy_mirror_db import create_copy_mirror_tables
 from database_functions.copy_mirror_news_db import create_copy_mirror_news_tables
+from database_functions.copy_mirror_feeds_db import create_copy_mirror_feeds_tables
 from database_functions.clone_db import create_clone_tables
 from database_functions.billing_db import create_billing_tables
 from database_functions.chatgpt_db import create_chatgpt_tables
@@ -40,6 +41,7 @@ def create_dbs():
     create_watermark_table()
     create_copy_mirror_tables()
     create_copy_mirror_news_tables()
+    create_copy_mirror_feeds_tables()
     create_clone_tables()  # copy_scope_settings, copy_scope_blacklist, copy_scope_auto_subscribe
     create_autolink_tables()
     create_billing_tables()
