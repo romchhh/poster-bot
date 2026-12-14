@@ -49,13 +49,22 @@ router = Router()
 _SPLIT_RE = re.compile(r"[,;\n]+")
 
 
+def _is_scope_id(raw: str) -> bool:
+    """Telegram channel scope ids are negative; folders are positive."""
+    if not raw:
+        return False
+    if raw[0] == "-":
+        return raw[1:].isdigit()
+    return raw.isdigit()
+
+
 def _parse_st_sid(data: str, prefix: str) -> tuple[str, int] | None:
     raw = data.removeprefix(prefix)
     parts = raw.split("_", 1)
     if len(parts) != 2:
         return None
     st, sid = parts[0], parts[1]
-    if st not in ("f", "c") or not sid.isdigit():
+    if st not in ("f", "c") or not _is_scope_id(sid):
         return None
     return (SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL), int(sid)
 
@@ -99,13 +108,13 @@ def _rss_screen_text(user_id: int, scope_type: str, scope_id: int, selected: lis
     if info and info.get("news_chat_id"):
         title = html.escape(info.get("news_chat_title") or str(info["news_chat_id"]))
         chat_line = (
-            f"\n{E.chat} <b>Чат для RSS:</b> {title}\n"
+            f"\n{E.chat} <b>Чат для новин:</b> {title}\n"
             f"<code>{info['news_chat_id']}</code>"
         )
     else:
         chat_line = (
-            f"\n{E.chat} <b>Чат для RSS:</b> не заданий — новини не надсилаються "
-            f"(окремо від GEO і донорів)"
+            f"\n{E.chat} <b>Чат для новин:</b> не заданий — новини не надсилаються "
+            f"(окремо від донорів і Threads)"
         )
 
     status = "увімкнено" if info and info.get("active") else "вимкнено"
@@ -119,7 +128,7 @@ def _rss_screen_text(user_id: int, scope_type: str, scope_id: int, selected: lis
         f"лише фото: {'так' if conf.get('require_image') else 'ні'}"
     )
     return (
-        f"{E.news} <b>Новини RSS</b>\n\n"
+        f"{E.news} <b>База новин</b>\n\n"
         f"Статус: <b>{status}</b>{src_line}{chat_line}{opts}\n\n"
         "Оберіть сайти, налаштуйте фільтри, окремий чат апруву і увімкніть.\n"
         "<i>«▶️ Зараз» — одразу підтягнути свіжі новини.</i>"
@@ -266,7 +275,7 @@ async def _back_to_manage(
 # ── RSS open / toggle ─────────────────────────────────────────────────────────
 
 
-@router.callback_query(F.data.regexp(r"^cpy_rss_[fc]_\d+$"))
+@router.callback_query(F.data.regexp(r"^cpy_rss_[fc]_-?\d+$"))
 async def open_rss_settings(callback: types.CallbackQuery, state: FSMContext):
     parsed = _parse_st_sid(callback.data, "cpy_rss_")
     if not parsed:
@@ -287,7 +296,7 @@ async def rss_toggle_source(callback: types.CallbackQuery, state: FSMContext):
     # cpy_rss_src_{f|c}_{sid}_{source_id}
     raw = callback.data.removeprefix("cpy_rss_src_")
     parts = raw.split("_", 2)
-    if len(parts) != 3 or parts[0] not in ("f", "c") or not parts[1].isdigit():
+    if len(parts) != 3 or parts[0] not in ("f", "c") or not _is_scope_id(parts[1]):
         await callback.answer()
         return
     scope_type = SCOPE_FOLDER if parts[0] == "f" else SCOPE_CHANNEL
@@ -492,7 +501,7 @@ async def rss_group_select(callback: types.CallbackQuery, state: FSMContext):
     # cpy_rss_grp_{ua|world|clear}_{f|c}_{sid}
     raw = callback.data.removeprefix("cpy_rss_grp_")
     parts = raw.split("_", 2)
-    if len(parts) != 3 or parts[1] not in ("f", "c") or not parts[2].isdigit():
+    if len(parts) != 3 or parts[1] not in ("f", "c") or not _is_scope_id(parts[2]):
         await callback.answer()
         return
     mode, st, sid = parts[0], parts[1], parts[2]
@@ -525,7 +534,7 @@ async def rss_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     # cpy_rss_opt_{key}_{f|c}_{sid}
     raw = callback.data.removeprefix("cpy_rss_opt_")
     parts = raw.rsplit("_", 2)
-    if len(parts) != 3 or parts[1] not in ("f", "c") or not parts[2].isdigit():
+    if len(parts) != 3 or parts[1] not in ("f", "c") or not _is_scope_id(parts[2]):
         await callback.answer()
         return
     key, st, sid = parts[0], parts[1], parts[2]
@@ -574,7 +583,7 @@ async def rss_fetch_now(callback: types.CallbackQuery, state: FSMContext):
 # ── Threads ───────────────────────────────────────────────────────────────────
 
 
-@router.callback_query(F.data.regexp(r"^cpy_thr_[fc]_\d+$"))
+@router.callback_query(F.data.regexp(r"^cpy_thr_[fc]_-?\d+$"))
 async def open_threads_settings(callback: types.CallbackQuery, state: FSMContext):
     parsed = _parse_st_sid(callback.data, "cpy_thr_")
     if not parsed:
@@ -811,7 +820,7 @@ async def threads_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     # cpy_thr_opt_{key}_{f|c}_{sid}
     raw = callback.data.removeprefix("cpy_thr_opt_")
     parts = raw.rsplit("_", 2)
-    if len(parts) != 3 or parts[1] not in ("f", "c") or not parts[2].isdigit():
+    if len(parts) != 3 or parts[1] not in ("f", "c") or not _is_scope_id(parts[2]):
         await callback.answer()
         return
     key, st, sid = parts[0], parts[1], parts[2]

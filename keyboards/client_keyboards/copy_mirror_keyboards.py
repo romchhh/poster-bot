@@ -104,22 +104,17 @@ def get_copy_manage_keyboard(
     st = "f" if scope_type == SCOPE_FOLDER else "c"
     sid = str(scope_id)
 
-    geo_label = Copy.news_base
     rss_label = Copy.rss_base
     thr_label = Copy.threads_base
     if user_id is not None:
         try:
-            from database_functions.copy_mirror_news_db import get_scope_news_api
             from database_functions.copy_mirror_feeds_db import (
                 get_scope_rss,
                 get_scope_threads,
             )
 
-            geo = get_scope_news_api(int(user_id), scope_type, int(scope_id))
             rss = get_scope_rss(int(user_id), scope_type, int(scope_id))
             thr = get_scope_threads(int(user_id), scope_type, int(scope_id))
-            if geo and geo.get("active"):
-                geo_label = f"{Copy.news_base} ✅"
             if rss and rss.get("active"):
                 rss_label = f"{Copy.rss_base} ✅"
             if thr and thr.get("active"):
@@ -144,16 +139,9 @@ def get_copy_manage_keyboard(
         ],
         [
             InlineKeyboardButton(
-                text=geo_label,
-                callback_data=f"cpy_news_{st}_{sid}",
-                icon_custom_emoji_id=Icon.news,
-            )
-        ],
-        [
-            InlineKeyboardButton(
                 text=rss_label,
                 callback_data=f"cpy_rss_{st}_{sid}",
-                icon_custom_emoji_id=Icon.doc,
+                icon_custom_emoji_id=Icon.news,
             ),
             InlineKeyboardButton(
                 text=thr_label,

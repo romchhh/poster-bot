@@ -94,7 +94,7 @@ async def _telethon_section() -> list[str]:
 
 
 def _rss_section() -> list[str]:
-    lines = ["", "<b>📰 RSS / news_pool</b>"]
+    lines = ["", "<b>📰 База новин (RSS / news_pool)</b>"]
     try:
         from database_functions.copy_mirror_feeds_db import list_active_rss_scopes
         from utils.copy_utils.copy_news_pool_poll import get_news_pool, _pool_lock_err
@@ -160,21 +160,6 @@ def _threads_section() -> list[str]:
     return lines
 
 
-async def _geo_news_section() -> list[str]:
-    lines = ["", "<b>🗺 База новин GEO (ODB)</b>"]
-    try:
-        from database_functions.copy_mirror_news_db import list_active_news_api_scopes
-        from utils.news_api import ODB_NEWS_API_KEY, ODB_NEWS_API_BASE_URL
-
-        scopes = list_active_news_api_scopes()
-        key_ok = bool(ODB_NEWS_API_KEY)
-        lines.append(f"{_ok(key_ok)} API key · {_esc(ODB_NEWS_API_BASE_URL)}")
-        lines.append(f"{_ok(True)} активних підписок: <b>{len(scopes)}</b>")
-    except Exception as e:
-        lines.append(f"{_ok(False)} <code>{_esc(str(e)[:140])}</code>")
-    return lines
-
-
 def _alerts_section() -> list[str]:
     lines = ["", "<b>🚨 Ukraine Alarm</b>"]
     try:
@@ -211,8 +196,7 @@ def _scheduler_section() -> list[str]:
         lines.append(f"{_ok(running)} APScheduler")
         jobs = scheduler.get_jobs() if running else []
         interesting = {
-            "poll_news_api_geo": "GEO новини",
-            "poll_copy_news_rss": "RSS",
+            "poll_copy_news_rss": "База новин",
             "poll_copy_threads": "Threads",
             "poll_copy_mirror_donor_joins": "донори",
             "check_scheduled_posts": "контент-план",
@@ -278,7 +262,6 @@ async def build_system_status_html(bot) -> str:
     parts.extend(await _telethon_section())
     parts.extend(_rss_section())
     parts.extend(_threads_section())
-    parts.extend(await _geo_news_section())
     parts.extend(_alerts_section())
     parts.extend(_scheduler_section())
     parts.extend(_runtime_section())

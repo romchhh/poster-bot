@@ -13,8 +13,6 @@ logger = logging.getLogger(__name__)
 
 async def register_jobs(bot_instance: Bot) -> None:
     from utils.copy_utils.copy_donor_pending_poll import poll_pending_copy_mirror_donors
-    from utils.copy_utils.news_api_poll import poll_news_api_and_deliver
-    from utils.news_api import ODB_NEWS_POLL_INTERVAL_MINUTES
     from utils.scheduler import check_and_publish_scheduled_posts
     from utils.alerts_service import process_alert_changes, process_collection_posts
     from utils.alerts_webhook import register_ukraine_alarm_webhook
@@ -37,15 +35,6 @@ async def register_jobs(bot_instance: Bot) -> None:
         seconds=120,
         args=[bot_instance],
         id="poll_copy_mirror_donor_joins",
-        replace_existing=True,
-    )
-    poll_minutes = max(1.0, float(ODB_NEWS_POLL_INTERVAL_MINUTES or 2))
-    scheduler.add_job(
-        poll_news_api_and_deliver,
-        "interval",
-        minutes=poll_minutes,
-        args=[bot_instance],
-        id="poll_news_api_geo",
         replace_existing=True,
     )
 
@@ -185,22 +174,10 @@ async def on_startup(*_args) -> None:
     except Exception:
         logger.exception("Alerts direction monitor failed to start")
 
-    from utils.news_api import probe_odb_news_api_on_startup
     from utils.referral_share import ensure_referral_photo_file_id
 
     me = await bot.get_me()
     await ensure_referral_photo_file_id(bot)
-    try:
-        ok = await probe_odb_news_api_on_startup()
-        logger.info("ODB News API probe: %s", "ok" if ok else "skipped/failed")
-    except Exception as e:
-        logger.exception("ODB News API startup probe failed")
-        try:
-            from utils.admin_notifications import notify_critical_error
-
-            await notify_critical_error("ODB News API (startup)", e)
-        except Exception:
-            pass
 
     try:
         await start_alerts_http_server()

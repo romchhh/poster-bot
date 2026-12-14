@@ -11,9 +11,7 @@ from database_functions.copy_mirror_db import (
     get_copy_destination,
     list_copy_donors,
 )
-from database_functions.copy_mirror_news_db import get_scope_news_api
 from database_functions.copy_mirror_feeds_db import get_scope_rss, get_scope_threads
-from utils.news_api import get_geo_name
 from database_functions.folders_db import get_user_folders
 
 
@@ -65,25 +63,6 @@ def format_manage_html(
     else:
         parts.append(f"\n{E.warn} <b>Чат апруву ще не обрано.</b>")
 
-    news = get_scope_news_api(user_id, scope_type, scope_id)
-    if news and news.get("active"):
-        geos = ", ".join(get_geo_name(g) for g in news.get("selected_geos") or []) or "—"
-        nchat = news.get("news_chat_id")
-        ntitle = html.escape(news.get("news_chat_title") or str(nchat or "—"))
-        parts.append(
-            f"\n{E.news} <b>База новин GEO:</b> увімкнено\n"
-            f"Регіони: {html.escape(geos)}\n"
-            f"Чат новин: {ntitle}"
-            + (f"\n<code>{nchat}</code>" if nchat else "")
-        )
-    elif news and news.get("news_chat_id"):
-        parts.append(
-            f"\n{E.news} <b>База новин GEO:</b> вимкнено\n"
-            f"Чат новин: <code>{news['news_chat_id']}</code>"
-        )
-    else:
-        parts.append(f"\n{E.news} <b>База новин GEO:</b> не налаштована")
-
     rss = get_scope_rss(user_id, scope_type, scope_id)
     if rss and rss.get("active"):
         src_ids = rss.get("selected_sources") or []
@@ -102,18 +81,18 @@ def format_manage_html(
         nchat = rss.get("news_chat_id")
         ntitle = html.escape(rss.get("news_chat_title") or str(nchat or "—"))
         parts.append(
-            f"\n{E.list} <b>Новини RSS:</b> увімкнено ({n})\n"
+            f"\n{E.news} <b>База новин:</b> увімкнено ({n})\n"
             f"Джерела: {html.escape(src_line)}\n"
-            f"Чат RSS: {ntitle}"
+            f"Чат новин: {ntitle}"
             + (f"\n<code>{nchat}</code>" if nchat else "")
         )
     elif rss and rss.get("news_chat_id"):
         parts.append(
-            f"\n{E.list} <b>Новини RSS:</b> вимкнено\n"
-            f"Чат RSS: <code>{rss['news_chat_id']}</code>"
+            f"\n{E.news} <b>База новин:</b> вимкнено\n"
+            f"Чат новин: <code>{rss['news_chat_id']}</code>"
         )
     else:
-        parts.append(f"\n{E.list} <b>Новини RSS:</b> не налаштовані")
+        parts.append(f"\n{E.news} <b>База новин:</b> не налаштована")
 
     thr = get_scope_threads(user_id, scope_type, scope_id)
     if thr and thr.get("active"):
