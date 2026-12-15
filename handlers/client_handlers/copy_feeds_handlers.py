@@ -35,7 +35,9 @@ from keyboards.client_keyboards.copy_mirror_keyboards import (
     get_copy_manage_keyboard,
     get_copy_rss_chat_reply_keyboard,
     get_copy_threads_chat_reply_keyboard,
+    get_rss_filters_keyboard,
     get_rss_sources_keyboard,
+    get_threads_filters_keyboard,
     get_threads_settings_keyboard,
 )
 from states.client_states import CopySetup
@@ -43,6 +45,7 @@ from texts import Settings
 from utils.copy_utils.copy_mirror_format import format_manage_html
 from utils.copy_utils.copy_news_pool_poll import ensure_rss_subscriber
 from utils.copy_utils.copy_threads_poll import threads_runtime_status, threads_session_ready
+from utils.safe_telegram import safe_edit_text
 from utils.ui_emoji import E
 
 logger = logging.getLogger(__name__)
@@ -99,41 +102,40 @@ def _thr_conf(info: dict | None) -> dict:
 
 def _rss_screen_text(user_id: int, scope_type: str, scope_id: int, selected: list[str]) -> str:
     info = get_scope_rss(user_id, scope_type, scope_id)
-    conf = _rss_conf(info)
     catalog = {s["id"]: s for s in _catalog_sources()}
     if selected:
-        names = [catalog.get(sid, {}).get("name") or sid for sid in selected]
-        src_line = f"\n\n✅ <b>Джерела ({len(selected)}):</b> {html.escape(', '.join(names))}"
+        names = [catalog.get(sid, {}).get("name") or sid for sid in selected[:8]]
+        more = f" +{len(selected) - 8}" if len(selected) > 8 else ""
+        src_line = f"\n✅ <b>Джерела ({len(selected)}):</b> {html.escape(', '.join(names))}{more}"
     else:
-        src_line = "\n\n❌ <b>Джерела не обрані</b>"
+        src_line = "\n❌ <b>Джерела не обрані</b>"
 
     if info and info.get("news_chat_id"):
-        title = html.escape(info.get("news_chat_title") or str(info["news_chat_id"]))
-        chat_line = (
-            f"\n{E.chat} <b>Чат для новин:</b> {title}\n"
-            f"<code>{info['news_chat_id']}</code>"
-        )
+        title = html.escape(info.get("news_chat_title") or "чат")
+        chat_line = f"\n{E.chat} <b>Чат:</b> {title}"
     else:
-        chat_line = (
-            f"\n{E.chat} <b>Чат для новин:</b> не заданий — новини не надсилаються "
-            f"(окремо від донорів і Threads)"
-        )
+        chat_line = f"\n{E.warn} <b>Чат для новин не заданий</b>"
 
-    status = "увімкнено" if info and info.get("active") else "вимкнено"
-    opts = (
-        f"\n\n⚙️ <b>Фільтри:</b> "
-        f"за раз {conf.get('max_per_poll', 5)}, "
-        f"старт {conf.get('seed_on_enable', 3)}, "
-        f"мін.текст {conf.get('min_body_chars', 0)}\n"
-        f"Світ→лише UA: {'так' if conf.get('ukraine_only_world') else 'ні'} · "
-        f"анонси: {'так' if conf.get('include_partial') else 'ні'} · "
-        f"лише фото: {'так' if conf.get('require_image') else 'ні'}"
-    )
+    status = "✅ увімкнено" if info and info.get("active") else "вимкнено"
     return (
-        f"{E.news} <b>База новин</b>\n\n"
-        f"Статус: <b>{status}</b>{src_line}{chat_line}{opts}\n\n"
-        "Оберіть сайти, налаштуйте фільтри, окремий чат апруву і увімкніть.\n"
-        "<i>«▶️ Зараз» — одразу підтягнути свіжі новини.</i>"
+        f"{E.news} <b>База новин</b> · {status}"
+        f"{src_line}{chat_line}\n\n"
+        "Оберіть джерела → чат → увімкніть. Фільтри — у «⚙️».\n"
+        "<i>«▶️ Зараз» підтягне свіжі одразу.</i>"
+    )
+
+
+def _rss_filters_text(user_id: int, scope_type: str, scope_id: int) -> str:
+    conf = _rss_conf(get_scope_rss(user_id, scope_type, scope_id))
+    return (
+        f"{E.settings} <b>Фільтри бази новин</b>\n\n"
+        f"За раз: <b>{conf.get('max_per_poll', 5)}</b> · "
+        f"старт: <b>{conf.get('seed_on_enable', 3)}</b> · "
+        f"мін.текст: <b>{conf.get('min_body_chars', 0)}</b>\n"
+        f"Світ→UA: <b>{'так' if conf.get('ukraine_only_world') else 'ні'}</b> · "
+        f"анонси: <b>{'так' if conf.get('include_partial') else 'ні'}</b> · "
+        f"лише фото: <b>{'так' if conf.get('require_image') else 'ні'}</b>\n\n"
+        "<i>Натискайте, щоб перемикати значення.</i>"
     )
 
 
@@ -147,47 +149,45 @@ def _threads_screen_text(user_id: int, scope_type: str, scope_id: int) -> str:
 
     def _line(label: str, items: list[str]) -> str:
         if not items:
-            return f"\n❌ <b>{label}:</b> порожньо"
-        shown = ", ".join(items[:12])
-        more = f" (+{len(items) - 12})" if len(items) > 12 else ""
+            return f"\n❌ <b>{label}:</b> —"
+        shown = ", ".join(items[:8])
+        more = f" +{len(items) - 8}" if len(items) > 8 else ""
         return f"\n✅ <b>{label} ({len(items)}):</b> {html.escape(shown)}{more}"
 
     if info and info.get("news_chat_id"):
-        title = html.escape(info.get("news_chat_title") or str(info["news_chat_id"]))
-        chat_line = (
-            f"\n{E.chat} <b>Чат для Threads:</b> {title}\n"
-            f"<code>{info['news_chat_id']}</code>"
-        )
+        title = html.escape(info.get("news_chat_title") or "чат")
+        chat_line = f"\n{E.chat} <b>Чат:</b> {title}"
     else:
-        chat_line = (
-            f"\n{E.chat} <b>Чат для Threads:</b> не заданий — пости не надсилаються "
-            f"(окремо від бази новин і донорів)"
-        )
+        chat_line = f"\n{E.warn} <b>Чат для Threads не заданий</b>"
 
-    status = "увімкнено" if info and info.get("active") else "вимкнено"
+    status = "✅ увімкнено" if info and info.get("active") else "вимкнено"
     runtime = threads_runtime_status()
     runtime_mark = "✅" if runtime == "готово" else "⚠️"
-    age = conf.get("max_age_hours", 48)
-    age_s = "без ліміту" if not age else f"{age} год"
-    opts = (
-        f"\n\n⚙️ <b>Фільтри:</b> вік {age_s}, мін.{conf.get('min_length', 40)} симв, "
-        f"лайки ≥{conf.get('min_likes', 0)}, "
-        f"за раз {conf.get('max_per_poll', 5)}, збір {conf.get('collect_limit', 15)}\n"
-        f"без reply: {'так' if conf.get('skip_replies') else 'ні'} · "
-        f"медіа: {'так' if conf.get('require_media') else 'ні'} · "
-        f"verified: {'так' if conf.get('verified_only') else 'ні'}"
-    )
-    stop_line = _line("Стоп-слова", [str(x) for x in stops])
     return (
-        f"🧵 <b>Threads</b>\n\n"
-        f"Статус: <b>{status}</b> · {runtime_mark} {html.escape(runtime)}"
-        f"{_line('Ключові слова', kws)}"
+        f"🧵 <b>Threads</b> · {status} · {runtime_mark} {html.escape(runtime)}"
+        f"{_line('Ключі', kws)}"
         f"{_line('Теми', topics)}"
         f"{_line('Профілі', profiles)}"
-        f"{stop_line}"
-        f"{chat_line}{opts}\n\n"
-        "Додайте джерела, налаштуйте фільтри, окремий чат і увімкніть.\n"
-        "<i>«▶️ Зараз» — зібрати пости одразу.</i>"
+        f"{_line('Стоп-слова', [str(x) for x in stops])}"
+        f"{chat_line}\n\n"
+        "Джерела → чат → увімкніть. Фільтри — у «⚙️».\n"
+        "<i>«▶️ Зараз» збере пости одразу.</i>"
+    )
+
+
+def _threads_filters_text(user_id: int, scope_type: str, scope_id: int) -> str:
+    conf = _thr_conf(get_scope_threads(user_id, scope_type, scope_id))
+    age = conf.get("max_age_hours", 48)
+    age_s = "∞" if not age else f"{age}г"
+    return (
+        f"{E.settings} <b>Фільтри Threads</b>\n\n"
+        f"Вік: <b>{age_s}</b> · мін.симв: <b>{conf.get('min_length', 40)}</b> · "
+        f"лайки: <b>≥{conf.get('min_likes', 0)}</b>\n"
+        f"За раз: <b>{conf.get('max_per_poll', 5)}</b> · збір: <b>{conf.get('collect_limit', 15)}</b>\n"
+        f"без reply: <b>{'так' if conf.get('skip_replies') else 'ні'}</b> · "
+        f"медіа: <b>{'так' if conf.get('require_media') else 'ні'}</b> · "
+        f"verified: <b>{'так' if conf.get('verified_only') else 'ні'}</b>\n\n"
+        "<i>Натискайте, щоб перемикати значення.</i>"
     )
 
 
@@ -209,9 +209,11 @@ async def _show_rss_screen(
         rss_scope_type=scope_type,
         rss_scope_id=scope_id,
         selected_rss_sources=sources,
+        rss_ui="main",
     )
-    await callback.message.edit_text(
-        _rss_screen_text(callback.from_user.id, scope_type, scope_id, sources),
+    await safe_edit_text(
+        callback.message,
+        text=_rss_screen_text(callback.from_user.id, scope_type, scope_id, sources),
         parse_mode="HTML",
         reply_markup=get_rss_sources_keyboard(
             scope_type,
@@ -220,6 +222,28 @@ async def _show_rss_screen(
             catalog=_catalog_sources(),
             rss_active=bool(info and info.get("active")),
             settings=_rss_conf(info),
+        ),
+    )
+
+
+async def _show_rss_filters(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    scope_type: str,
+    scope_id: int,
+) -> None:
+    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    await state.update_data(
+        rss_scope_type=scope_type,
+        rss_scope_id=scope_id,
+        rss_ui="filters",
+    )
+    await safe_edit_text(
+        callback.message,
+        text=_rss_filters_text(callback.from_user.id, scope_type, scope_id),
+        parse_mode="HTML",
+        reply_markup=get_rss_filters_keyboard(
+            scope_type, scope_id, settings=_rss_conf(info)
         ),
     )
 
@@ -235,15 +259,39 @@ async def _show_threads_screen(
     await state.update_data(
         threads_scope_type=scope_type,
         threads_scope_id=scope_id,
+        threads_ui="main",
     )
-    await callback.message.edit_text(
-        _threads_screen_text(callback.from_user.id, scope_type, scope_id),
+    await safe_edit_text(
+        callback.message,
+        text=_threads_screen_text(callback.from_user.id, scope_type, scope_id),
         parse_mode="HTML",
         reply_markup=get_threads_settings_keyboard(
             scope_type,
             scope_id,
             threads_active=bool(info and info.get("active")),
             settings=_thr_conf(info),
+        ),
+    )
+
+
+async def _show_threads_filters(
+    callback: types.CallbackQuery,
+    state: FSMContext,
+    scope_type: str,
+    scope_id: int,
+) -> None:
+    info = get_scope_threads(callback.from_user.id, scope_type, scope_id)
+    await state.update_data(
+        threads_scope_type=scope_type,
+        threads_scope_id=scope_id,
+        threads_ui="filters",
+    )
+    await safe_edit_text(
+        callback.message,
+        text=_threads_filters_text(callback.from_user.id, scope_type, scope_id),
+        parse_mode="HTML",
+        reply_markup=get_threads_filters_keyboard(
+            scope_type, scope_id, settings=_thr_conf(info)
         ),
     )
 
@@ -538,6 +586,16 @@ async def rss_group_select(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer(f"Обрано: {len(sources)}")
 
 
+@router.callback_query(F.data.startswith("cpy_rss_filt_"))
+async def rss_open_filters(callback: types.CallbackQuery, state: FSMContext):
+    parsed = _parse_st_sid(callback.data, "cpy_rss_filt_")
+    if not parsed:
+        await callback.answer()
+        return
+    await _show_rss_filters(callback, state, parsed[0], parsed[1])
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("cpy_rss_opt_"))
 async def rss_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     # cpy_rss_opt_{key}_{f|c}_{sid}
@@ -551,8 +609,11 @@ async def rss_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     scope_id = int(sid)
     cycle_rss_setting(callback.from_user.id, scope_type, scope_id, key)
     data = await state.get_data()
-    sources = list(data.get("selected_rss_sources") or [])
-    await _show_rss_screen(callback, state, scope_type, scope_id, sources)
+    if data.get("rss_ui") == "filters":
+        await _show_rss_filters(callback, state, scope_type, scope_id)
+    else:
+        sources = list(data.get("selected_rss_sources") or [])
+        await _show_rss_screen(callback, state, scope_type, scope_id, sources)
     await callback.answer("Оновлено")
 
 
@@ -571,7 +632,7 @@ async def rss_fetch_now(callback: types.CallbackQuery, state: FSMContext):
     if not sources:
         await callback.answer("Оберіть хоча б одне джерело", show_alert=True)
         return
-    await callback.answer("Збираю новини…")
+    await callback.answer("Збираю…")
     try:
         from utils.copy_utils.copy_news_pool_poll import seed_rss_scope_recent
 
@@ -584,9 +645,14 @@ async def rss_fetch_now(callback: types.CallbackQuery, state: FSMContext):
             selected_sources=sources,
             limit=int(_rss_conf(info).get("max_per_poll", 5)),
         )
-        await callback.message.answer(f"{E.news} RSS: надіслано <b>{n}</b> новин(и) на апрув.", parse_mode="HTML")
+        if n:
+            await callback.message.answer(
+                f"{E.news} На апрув: <b>{n}</b>",
+                parse_mode="HTML",
+            )
     except Exception:
-        await callback.message.answer("❌ Не вдалося зібрати RSS зараз. Спробуйте пізніше.")
+        logger.exception("RSS fetch now failed")
+        await callback.message.answer("❌ Не вдалося зібрати RSS зараз.")
 
 
 # ── Threads ───────────────────────────────────────────────────────────────────
@@ -824,6 +890,16 @@ async def threads_back(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("cpy_thr_filt_"))
+async def threads_open_filters(callback: types.CallbackQuery, state: FSMContext):
+    parsed = _parse_st_sid(callback.data, "cpy_thr_filt_")
+    if not parsed:
+        await callback.answer()
+        return
+    await _show_threads_filters(callback, state, parsed[0], parsed[1])
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("cpy_thr_opt_"))
 async def threads_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     # cpy_thr_opt_{key}_{f|c}_{sid}
@@ -836,7 +912,11 @@ async def threads_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     scope_id = int(sid)
     cycle_threads_setting(callback.from_user.id, scope_type, scope_id, key)
-    await _show_threads_screen(callback, state, scope_type, scope_id)
+    data = await state.get_data()
+    if data.get("threads_ui") == "filters":
+        await _show_threads_filters(callback, state, scope_type, scope_id)
+    else:
+        await _show_threads_screen(callback, state, scope_type, scope_id)
     await callback.answer("Оновлено")
 
 
@@ -902,7 +982,7 @@ async def threads_fetch_now(callback: types.CallbackQuery, state: FSMContext):
     if not (info.get("keywords") or info.get("topics") or info.get("profiles")):
         await callback.answer("Додайте ключові слова / теми / профілі", show_alert=True)
         return
-    await callback.answer("Збираю Threads…")
+    await callback.answer("Збираю…")
     try:
         from utils.copy_utils.copy_threads_poll import fetch_threads_scope_now
 
@@ -912,11 +992,13 @@ async def threads_fetch_now(callback: types.CallbackQuery, state: FSMContext):
             scope_type=scope_type,
             scope_id=scope_id,
         )
-        await callback.message.answer(
-            f"🧵 Threads: надіслано <b>{n}</b> пост(ів) на апрув.",
-            parse_mode="HTML",
-        )
+        if n:
+            await callback.message.answer(
+                f"🧵 На апрув: <b>{n}</b>",
+                parse_mode="HTML",
+            )
     except Exception:
+        logger.exception("Threads fetch now failed")
         await callback.message.answer("❌ Не вдалося зібрати Threads зараз.")
 
 

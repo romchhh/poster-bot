@@ -48,20 +48,17 @@ def format_manage_html(
         parts.append(success_dest_html)
     parts.append(
         f"{E.list} <b>Копіювання</b>\n"
-        f"{scope_human}: <b>{scope_name}</b>\n"
-        f"<code>id {scope_id}</code>"
+        f"{scope_human}: <b>{scope_name}</b>"
     )
 
     if dest_row:
         gid, gtitle = dest_row[0], dest_row[1]
         parts.append(
-            f"\n{E.folder} <b>Чат апруву (донори):</b>\n"
-            f"• {html.escape(gtitle or str(gid))}\n"
-            f"<code>{gid}</code>\n\n"
-            "<i>Сюди падають пости з каналів-донорів на підтвердження.</i>"
+            f"\n{E.folder} <b>Чат апруву:</b> {html.escape(gtitle or str(gid))}\n"
+            "<i>Сюди падають пости донорів на підтвердження.</i>"
         )
     else:
-        parts.append(f"\n{E.warn} <b>Чат апруву ще не обрано.</b>")
+        parts.append(f"\n{E.warn} <b>Чат апруву ще не обрано</b> — спочатку оберіть групу.")
 
     rss = get_scope_rss(user_id, scope_type, scope_id)
     if rss and rss.get("active"):
@@ -71,33 +68,26 @@ def format_manage_html(
         try:
             from news_pool.sources import SOURCES_BY_ID
 
-            for sid in src_ids[:6]:
+            for sid in src_ids[:4]:
                 src = SOURCES_BY_ID.get(sid)
                 names.append(src.name if src else sid)
         except Exception:
-            names = list(src_ids[:6])
-        more = f" +{n - 6}" if n > 6 else ""
+            names = list(src_ids[:4])
+        more = f" +{n - 4}" if n > 4 else ""
         src_line = ", ".join(names) + more if names else "—"
-        nchat = rss.get("news_chat_id")
-        ntitle = html.escape(rss.get("news_chat_title") or str(nchat or "—"))
+        ntitle = html.escape(rss.get("news_chat_title") or "чат")
         parts.append(
-            f"\n{E.news} <b>База новин:</b> увімкнено ({n})\n"
-            f"Джерела: {html.escape(src_line)}\n"
-            f"Чат новин: {ntitle}"
-            + (f"\n<code>{nchat}</code>" if nchat else "")
+            f"\n{E.news} <b>База новин:</b> ✅ · {n} джерел · {ntitle}\n"
+            f"<i>{html.escape(src_line)}</i>"
         )
     elif rss and rss.get("news_chat_id"):
-        parts.append(
-            f"\n{E.news} <b>База новин:</b> вимкнено\n"
-            f"Чат новин: <code>{rss['news_chat_id']}</code>"
-        )
+        parts.append(f"\n{E.news} <b>База новин:</b> вимкнено")
     else:
         parts.append(f"\n{E.news} <b>База новин:</b> не налаштована")
 
     thr = get_scope_threads(user_id, scope_type, scope_id)
     if thr and thr.get("active"):
-        nchat = thr.get("news_chat_id")
-        ntitle = html.escape(thr.get("news_chat_title") or str(nchat or "—"))
+        ntitle = html.escape(thr.get("news_chat_title") or "чат")
         bits = []
         if thr.get("keywords"):
             bits.append(f"ключі {len(thr['keywords'])}")
@@ -107,15 +97,10 @@ def format_manage_html(
             bits.append(f"профілі {len(thr['profiles'])}")
         bits_line = ", ".join(bits) if bits else "—"
         parts.append(
-            f"\n{E.editors} <b>Threads:</b> увімкнено ({html.escape(bits_line)})\n"
-            f"Чат Threads: {ntitle}"
-            + (f"\n<code>{nchat}</code>" if nchat else "")
+            f"\n{E.editors} <b>Threads:</b> ✅ · {html.escape(bits_line)} · {ntitle}"
         )
     elif thr and thr.get("news_chat_id"):
-        parts.append(
-            f"\n{E.editors} <b>Threads:</b> вимкнено\n"
-            f"Чат Threads: <code>{thr['news_chat_id']}</code>"
-        )
+        parts.append(f"\n{E.editors} <b>Threads:</b> вимкнено")
     else:
         parts.append(f"\n{E.editors} <b>Threads:</b> не налаштовано")
 

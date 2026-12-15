@@ -327,37 +327,35 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text=Post.generate_image,
-                    callback_data="post_generate_image",
-                    icon_custom_emoji_id=Icon.spark,
-                )
-            ],
-            [
-                InlineKeyboardButton(
                     text=Post.ai,
                     callback_data="post_ai_menu",
                     icon_custom_emoji_id=Icon.notes,
-                )
+                ),
+                InlineKeyboardButton(
+                    text=Post.generate_image,
+                    callback_data="post_generate_image",
+                    icon_custom_emoji_id=Icon.spark,
+                ),
             ],
     ]
+    link_row: list = []
     if not album:
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=Post.add_buttons,
-                    callback_data="edit_url_buttons",
-                    icon_custom_emoji_id=Plus.plus,
-                )
-            ]
+        link_row.append(
+            InlineKeyboardButton(
+                text=Post.add_buttons,
+                callback_data="edit_url_buttons",
+                icon_custom_emoji_id=Plus.plus,
+            )
         )
+    link_row.append(
+        InlineKeyboardButton(
+            text=Post.replace_links,
+            callback_data="post_replace_links",
+            icon_custom_emoji_id=Plus.refresh,
+        )
+    )
+    rows.append(link_row)
     rows.extend([
-            [
-                InlineKeyboardButton(
-                    text=Post.replace_links,
-                    callback_data="post_replace_links",
-                    icon_custom_emoji_id=Plus.refresh,
-                )
-            ],
             [
                 InlineKeyboardButton(
                     text=_autosign_button_label(settings),
@@ -404,24 +402,23 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
                 )
             ],
     ])
+    media_opts: list = []
     if _post_has_spoilerable_media(post_data):
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=Copy.spoiler_off if _post_spoiler_on(post_data) else Copy.spoiler_on,
-                    callback_data="toggle_post_spoiler",
-                )
-            ]
+        media_opts.append(
+            InlineKeyboardButton(
+                text=Copy.spoiler_off if _post_spoiler_on(post_data) else Copy.spoiler_on,
+                callback_data="toggle_post_spoiler",
+            )
         )
     if _post_has_watermarkable_media(post_data):
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    text=Copy.post_watermark,
-                    callback_data="post_wm_open",
-                )
-            ]
+        media_opts.append(
+            InlineKeyboardButton(
+                text=Copy.post_watermark,
+                callback_data="post_wm_open",
+            )
         )
+    if media_opts:
+        rows.append(media_opts)
     rows.append(
         [
             InlineKeyboardButton(

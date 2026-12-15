@@ -41,62 +41,54 @@ def get_settings_main_keyboard(user_id: int | None = None) -> InlineKeyboardMark
                 text=Settings.channels_groups,
                 icon_custom_emoji_id=Icon.channel,
                 callback_data="settings_channels",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Settings.autolinks,
-                icon_custom_emoji_id=Icon.link,
-                callback_data="settings_autolinks",
-            )
-        ],
-        [
+            ),
             InlineKeyboardButton(
                 text=Settings.my_folders,
                 icon_custom_emoji_id=Icon.folder,
                 callback_data="settings_folders_manage",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Settings.profile,
-                icon_custom_emoji_id=Icon.user,
-                callback_data="settings_profile",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Settings.subscription,
-                icon_custom_emoji_id=Icon.calendar,
-                callback_data="settings_subscription",
-            )
+            ),
         ],
         [
             InlineKeyboardButton(
                 text=Settings.add_channel_or_group,
                 icon_custom_emoji_id=Icon.channel,
                 callback_data="addsettings_channel",
-            )
+            ),
+            InlineKeyboardButton(
+                text=Settings.autolinks,
+                icon_custom_emoji_id=Icon.link,
+                callback_data="settings_autolinks",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=Settings.profile,
+                icon_custom_emoji_id=Icon.user,
+                callback_data="settings_profile",
+            ),
+            InlineKeyboardButton(
+                text=Settings.subscription,
+                icon_custom_emoji_id=Icon.calendar,
+                callback_data="settings_subscription",
+            ),
         ],
         [
             InlineKeyboardButton(
                 text=f"{confirm_emoji} {Settings.confirm_publish}",
                 icon_custom_emoji_id=Icon.settings,
                 callback_data="settings_confirm_publish",
-            )
+            ),
+            InlineKeyboardButton(
+                text=f"{notification_emoji} {Settings.notifications}",
+                icon_custom_emoji_id=Icon.support,
+                callback_data="settings_notifications",
+            ),
         ],
         [
             InlineKeyboardButton(
                 text=timezone_line,
                 icon_custom_emoji_id=Icon.calendar,
                 callback_data="settings_timezone",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=f"{notification_emoji} {Settings.notifications}",
-                icon_custom_emoji_id=Icon.support,
-                callback_data="settings_notifications",
             )
         ],
     ]

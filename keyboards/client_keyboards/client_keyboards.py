@@ -9,6 +9,7 @@ from utils.ui_emoji import Icon
 
 def get_start_keyboard(user_id: int, language: str = "uk") -> ReplyKeyboardMarkup:
     del language  # reserved for future locales
+    # Dense 2-column: most actions one thumb-reach away, no lonely single buttons.
     rows = [
         [
             KeyboardButton(text=Main.create_post, icon_custom_emoji_id=Icon.sign),
@@ -24,12 +25,12 @@ def get_start_keyboard(user_id: int, language: str = "uk") -> ReplyKeyboardMarku
         ],
         [
             KeyboardButton(text=Main.ai_assistant, icon_custom_emoji_id=Icon.spark),
+            KeyboardButton(text=Main.my_profile, icon_custom_emoji_id=Icon.user),
         ],
         [
-            KeyboardButton(text=Main.my_profile, icon_custom_emoji_id=Icon.user),
             KeyboardButton(text=Main.settings, icon_custom_emoji_id=Icon.settings),
+            KeyboardButton(text=Main.support, icon_custom_emoji_id=Icon.support),
         ],
-        [KeyboardButton(text=Main.support, icon_custom_emoji_id=Icon.support)],
     ]
     if user_id in get_all_administrators():
         rows.append(
