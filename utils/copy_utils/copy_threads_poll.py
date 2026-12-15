@@ -66,20 +66,14 @@ def _fingerprint(key: str) -> int:
 
 
 def _format_threads_html(post) -> str:
-    author = getattr(getattr(post, "author", None), "username", None) or "threads"
+    """Post body only — author/source go into the approve confirmation."""
     text = (getattr(post, "text", None) or "").strip()
-    url = (getattr(post, "url", None) or "").strip()
     link_url = getattr(post, "link_url", None)
     body = text
-    if link_url and link_url not in body:
+    if link_url and str(link_url) not in body:
         body = (body + "\n\n" + str(link_url)).strip() if body else str(link_url)
-    return format_external_news_html(
-        title=f"@{author}",
-        body=body,
-        source_name="Threads",
-        url=url or None,
-        kind="threads",
-    )
+    # No title: @author is shown in confirmation, not in the published post.
+    return format_external_news_html(title="", body=body or "🧵", kind="threads")
 
 
 def _post_image_url(post) -> str | None:
@@ -118,6 +112,7 @@ def _build_processors(conf: dict) -> list:
     max_age = conf.get("max_age_hours", 48)
     age_delta = timedelta(hours=float(max_age)) if max_age else None
     min_length = int(conf.get("min_length") or 0)
+    min_likes = int(conf.get("min_likes") or 0)
     skip_replies = bool(conf.get("skip_replies", True))
     verified_only = bool(conf.get("verified_only"))
     require_media = bool(conf.get("require_media"))
@@ -128,6 +123,8 @@ def _build_processors(conf: dict) -> list:
             if skip_replies and post.is_reply:
                 return None
             if len(post.text or "") < min_length:
+                return None
+            if min_likes and int(getattr(post, "likes", 0) or 0) < min_likes:
                 return None
             if (
                 age_delta
@@ -171,6 +168,9 @@ async def _deliver_posts_for_scope(
             topics=topics,
             profiles=profiles,
             limit=max(5, int(conf.get("collect_limit") or COLLECT_LIMIT)),
+            # Per-scope dedup is feed_already_seen; do not burn posts in threads.db
+            # before successful Telegram delivery (and share across folders).
+            persist=False,
         )
     except (RateLimited, SessionExpired, ChallengeRequired):
         raise

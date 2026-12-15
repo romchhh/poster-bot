@@ -1,6 +1,9 @@
 import asyncio
 import logging
+import platform
 import random
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from .config import Settings
@@ -23,6 +26,43 @@ def search_url(query: str, mode: str = "keyword", recent: bool = True) -> str:
     return f"{BASE_URL}/search?{urlencode(params)}"
 
 
+def _sort_posts(posts: list[Post]) -> list[Post]:
+    """Newest first; undated posts last."""
+    epoch = datetime.fromtimestamp(0, tz=timezone.utc)
+
+    def key(p: Post):
+        dt = p.published_at
+        if dt is None:
+            return (1, epoch)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (0, dt)
+
+    return sorted(posts, key=key, reverse=True)
+
+
+def _chromium_executable() -> str | None:
+    """Prefer an already-installed Chromium when Playwright guesses the wrong arch."""
+    root = Path(
+        __import__("os").environ.get("PLAYWRIGHT_BROWSERS_PATH")
+        or (Path.home() / "Library/Caches/ms-playwright")
+    )
+    machine = platform.machine().lower()
+    prefer = ("arm64", "aarch64") if ("arm" in machine or "aarch" in machine) else ("x64", "amd64")
+    other = ("x64",) if prefer[0].startswith("arm") else ("arm64", "aarch64")
+    for arch in (*prefer, *other):
+        for pattern in (
+            f"chromium_headless_shell-*/chrome-headless-shell-mac-{arch}/chrome-headless-shell",
+            f"chromium-*/chrome-mac-{arch}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            f"chromium-*/chrome-mac-{arch}/chrome",
+        ):
+            matches = sorted(root.glob(pattern), reverse=True)
+            for path in matches:
+                if path.is_file():
+                    return str(path)
+    return None
+
+
 class ThreadsParser:
     """async with ThreadsParser(settings) as parser: await parser.collect([...])"""
 
@@ -41,11 +81,27 @@ class ThreadsParser:
             state = self.sessions.load()
             from playwright.async_api import async_playwright
             self._pw = await async_playwright().start()
-            self._browser = await self._pw.chromium.launch(
-                headless=self.s.headless, **proxy_args(self.s))
+            launch_kwargs = {"headless": self.s.headless, **proxy_args(self.s)}
+            exe = _chromium_executable()
+            if exe:
+                launch_kwargs["executable_path"] = exe
+            try:
+                self._browser = await self._pw.chromium.launch(**launch_kwargs)
+            except Exception:
+                if "executable_path" in launch_kwargs:
+                    launch_kwargs.pop("executable_path", None)
+                    self._browser = await self._pw.chromium.launch(**launch_kwargs)
+                else:
+                    raise
             self._context = await self._browser.new_context(
                 storage_state=state, locale=self.s.locale, timezone_id=self.s.timezone,
-                viewport={"width": 1280, "height": 900})
+                viewport={"width": 1280, "height": 900},
+                user_agent=(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                ),
+            )
         except BaseException:
             await self.close()
             raise
@@ -126,7 +182,8 @@ class ThreadsParser:
                     idle = idle + 1 if len(found) == before else 0
 
                 if tasks:
-                    await asyncio.gather(*tasks)
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    tasks.clear()
                 if limited and not found:
                     raise RateLimited("Threads повернув 429")
                 if not found:
@@ -135,8 +192,11 @@ class ThreadsParser:
                 # зберігаємо оновлені cookies, щоб сесія жила довше
                 self.sessions.save(await self._context.storage_state())
             finally:
+                for task in list(tasks):
+                    if not task.done():
+                        task.cancel()
                 await page.close()
-            return list(found.values())[:limit]
+            return _sort_posts(list(found.values()))[:limit]
 
     async def search(self, query: str, *, mode: str = "keyword",
                      recent: bool = True, limit: int = 30) -> list[Post]:
@@ -148,10 +208,13 @@ class ThreadsParser:
         posts = await self._scrape(f"{BASE_URL}/@{quote(name, safe='._')}", f"@{name}", limit * 3)
         return [p for p in posts if p.author.username.lower() == name.lower()][:limit]
 
-    async def _ingest(self, posts: list[Post]) -> list[Post]:
+    async def _ingest(self, posts: list[Post], *, persist: bool = True) -> list[Post]:
         fresh = []
+        seen_local: set[str] = set()
         for post in posts:
-            if self.storage.exists(post.id):
+            if post.id in seen_local:
+                continue
+            if persist and self.storage.exists(post.id):
                 continue
             for processor in self.processors:
                 post = await processor(post)
@@ -161,19 +224,43 @@ class ThreadsParser:
                 continue
             if self.s.download_media:
                 await self.media.download(post)
-            if self.storage.add(post):
-                fresh.append(post)
+            if persist:
+                if not self.storage.add(post):
+                    continue
+            seen_local.add(post.id)
+            fresh.append(post)
         return fresh
 
-    async def collect(self, keywords=(), topics=(), profiles=(), limit: int = 30) -> list[Post]:
-        """Один прохід по всіх джерелах. Повертає тільки нові пости."""
+    async def collect(
+        self,
+        keywords=(),
+        topics=(),
+        profiles=(),
+        limit: int = 30,
+        *,
+        persist: bool = True,
+    ) -> list[Post]:
+        """Один прохід по всіх джерелах.
+
+        persist=True (CLI/monitor): дедуп у локальній SQLite.
+        persist=False (SkyPost poll): без глобального дедупу — фільтр на стороні бота
+        по кожній папці, інакше пост «згорає» після невдалої доставки / між scope.
+        """
         jobs = ([(self.search, q, {"mode": "keyword"}) for q in keywords]
                 + [(self.search, q, {"mode": "topic"}) for q in topics]
                 + [(self.profile, u, {}) for u in profiles])
-        fresh = []
+        fresh: list[Post] = []
+        seen: set[str] = set()
         for func, arg, kwargs in jobs:
-            fresh += await self._ingest(await func(arg, limit=limit, **kwargs))
-        return fresh
+            batch = await self._ingest(
+                await func(arg, limit=limit, **kwargs), persist=persist
+            )
+            for post in batch:
+                if post.id in seen:
+                    continue
+                seen.add(post.id)
+                fresh.append(post)
+        return _sort_posts(fresh)
 
     async def monitor(self, on_post, interval: int = 900, **sources):
         """Постійний моніторинг. on_post - ваша async-функція.

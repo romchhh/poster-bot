@@ -159,7 +159,7 @@ def _threads_screen_text(user_id: int, scope_type: str, scope_id: int) -> str:
     else:
         chat_line = (
             f"\n{E.chat} <b>Чат для Threads:</b> не заданий — пости не надсилаються "
-            f"(окремо від GEO / RSS / донорів)"
+            f"(окремо від бази новин і донорів)"
         )
 
     status = "увімкнено" if info and info.get("active") else "вимкнено"
@@ -169,6 +169,7 @@ def _threads_screen_text(user_id: int, scope_type: str, scope_id: int) -> str:
     age_s = "без ліміту" if not age else f"{age} год"
     opts = (
         f"\n\n⚙️ <b>Фільтри:</b> вік {age_s}, мін.{conf.get('min_length', 40)} симв, "
+        f"лайки ≥{conf.get('min_likes', 0)}, "
         f"за раз {conf.get('max_per_poll', 5)}, збір {conf.get('collect_limit', 15)}\n"
         f"без reply: {'так' if conf.get('skip_replies') else 'ні'} · "
         f"медіа: {'так' if conf.get('require_media') else 'ні'} · "

@@ -635,9 +635,15 @@ def get_threads_settings_keyboard(
         ],
         [
             InlineKeyboardButton(
+                text=f"Мін.лайки: {conf.get('min_likes', 0)}",
+                callback_data=f"cpy_thr_opt_min_likes_{st}_{sid}",
+            ),
+            InlineKeyboardButton(
                 text=f"За раз: {conf.get('max_per_poll', 5)}",
                 callback_data=f"cpy_thr_opt_max_per_poll_{st}_{sid}",
             ),
+        ],
+        [
             InlineKeyboardButton(
                 text=f"Збір: {conf.get('collect_limit', 15)}",
                 callback_data=f"cpy_thr_opt_collect_limit_{st}_{sid}",

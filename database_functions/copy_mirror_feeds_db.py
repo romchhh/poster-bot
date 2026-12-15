@@ -26,12 +26,14 @@ THREADS_DEFAULT_SETTINGS: dict[str, Any] = {
     "collect_limit": 15,
     "max_age_hours": 48,
     "min_length": 40,
+    "min_likes": 0,
     "skip_replies": True,
     "require_media": False,
     "verified_only": False,
     "download_media": True,
     "stop_words": [],
 }
+_THR_MIN_LIKES = (0, 1, 5, 20, 50)
 
 _RSS_MAX_PER = (1, 3, 5, 8, 10)
 _RSS_SEED = (0, 1, 3, 5)
@@ -478,6 +480,8 @@ def cycle_threads_setting(
         conf[key] = _cycle(_THR_AGE, conf.get(key), default=48)
     elif key == "min_length":
         conf[key] = _cycle(_THR_MIN_LEN, conf.get(key), default=40)
+    elif key == "min_likes":
+        conf[key] = _cycle(_THR_MIN_LIKES, conf.get(key), default=0)
     elif key in ("skip_replies", "require_media", "verified_only", "download_media"):
         conf[key] = not bool(conf.get(key))
     else:
