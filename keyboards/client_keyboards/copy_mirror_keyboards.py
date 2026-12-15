@@ -987,39 +987,56 @@ def mirror_cross_folder_keyboard(
 def get_mirror_published_manage_keyboard(
     pending_id: int,
     destinations: list | None = None,
+    failed_channel_ids: list | None = None,
 ) -> InlineKeyboardMarkup:
     """Меню керування щойно опублікованою копією (у чаті апруву)."""
     pk = int(pending_id)
-    rows: list[list[InlineKeyboardButton]] = [
-        [
-            InlineKeyboardButton(
-                text=Copy.manage_delete_all,
-                callback_data=f"cpypdel_{pk}",
-                icon_custom_emoji_id=Icon.trash,
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Copy.manage_edit_text,
-                callback_data=f"cpyptxt_{pk}",
-                icon_custom_emoji_id=Icon.sign,
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=Copy.manage_edit_media,
-                callback_data=f"cpypmed_{pk}",
-                icon_custom_emoji_id=Icon.photo,
-            )
-        ],
+    rows: list[list[InlineKeyboardButton]] = []
+    if failed_channel_ids:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.manage_retry_failed,
+                    callback_data=f"cpyretry_{pk}",
+                    icon_custom_emoji_id=Icon.ok,
+                )
+            ]
+        )
+    if destinations:
+        rows.extend(
+            [
+                [
+                    InlineKeyboardButton(
+                        text=Copy.manage_delete_all,
+                        callback_data=f"cpypdel_{pk}",
+                        icon_custom_emoji_id=Icon.trash,
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=Copy.manage_edit_text,
+                        callback_data=f"cpyptxt_{pk}",
+                        icon_custom_emoji_id=Icon.sign,
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=Copy.manage_edit_media,
+                        callback_data=f"cpypmed_{pk}",
+                        icon_custom_emoji_id=Icon.photo,
+                    )
+                ],
+            ]
+        )
+    rows.append(
         [
             InlineKeyboardButton(
                 text=Copy.manage_hide,
                 callback_data=f"cpyphide_{pk}",
                 icon_custom_emoji_id=Icon.cancel,
             )
-        ],
-    ]
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

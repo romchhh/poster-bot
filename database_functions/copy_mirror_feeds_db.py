@@ -581,6 +581,36 @@ def mark_feed_seen(
     conn.commit()
 
 
+def try_claim_feed_seen(
+    source_kind: str, scope_type: str, scope_id: int, item_key: str
+) -> bool:
+    """Atomic dedup claim before deliver (INSERT OR IGNORE). True = this caller won."""
+    cursor.execute(
+        """
+        INSERT OR IGNORE INTO copy_mirror_feed_seen
+            (source_kind, scope_type, scope_id, item_key, seen_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (source_kind, scope_type, int(scope_id), str(item_key), _now()),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+def release_feed_seen(
+    source_kind: str, scope_type: str, scope_id: int, item_key: str
+) -> None:
+    """Drop claim so a failed deliver can be retried on the next poll."""
+    cursor.execute(
+        """
+        DELETE FROM copy_mirror_feed_seen
+        WHERE source_kind=? AND scope_type=? AND scope_id=? AND item_key=?
+        """,
+        (source_kind, scope_type, int(scope_id), str(item_key)),
+    )
+    conn.commit()
+
+
 def purge_old_feed_seen(days: int = 14) -> int:
     days = max(1, int(days))
     cursor.execute(

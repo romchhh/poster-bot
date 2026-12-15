@@ -204,6 +204,38 @@ def _message_media_type(msg: Message) -> str | None:
     return None
 
 
+def _persist_pending_publish_progress(pending_pk: int, dest: dict) -> None:
+    """Incrementally store successful destinations so mid-flight abort cannot reset to pending."""
+    from database_functions.copy_mirror_db import (
+        get_copy_mirror_pending_extras,
+        merge_copy_mirror_pending_extras,
+    )
+
+    try:
+        extras = get_copy_mirror_pending_extras(int(pending_pk)) or {}
+        dests = list(extras.get("published_destinations") or [])
+        if not isinstance(dests, list):
+            dests = []
+        cid = int(dest["channel_id"])
+        dests = [d for d in dests if not (isinstance(d, dict) and int(d.get("channel_id", 0) or 0) == cid)]
+        dests.append(dest)
+        targets = []
+        for d in dests:
+            try:
+                targets.append(int(d["channel_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        merge_copy_mirror_pending_extras(
+            int(pending_pk),
+            {
+                "published_destinations": dests,
+                "published_at_targets": targets,
+            },
+        )
+    except Exception:
+        logger.exception("persist publish progress pk=%s", pending_pk)
+
+
 def _log_copy_mirror_published(
     owner_user_id: int,
     channel_id: int,
@@ -248,20 +280,26 @@ def _log_copy_mirror_published(
         logger.exception(
             "copy mirror add_published_post ch=%s mid=%s", channel_id, primary.message_id
         )
-        return {
+        dest = {
             "channel_id": int(channel_id),
             "message_id": mid,
             "message_ids": mids,
             "post_id": None,
             "media_type": mt,
         }
-    return {
+        if mirror_pending_id is not None:
+            _persist_pending_publish_progress(int(mirror_pending_id), dest)
+        return dest
+    dest = {
         "channel_id": int(channel_id),
         "message_id": mid,
         "message_ids": mids,
         "post_id": int(post_id) if post_id else None,
         "media_type": mt,
     }
+    if mirror_pending_id is not None:
+        _persist_pending_publish_progress(int(mirror_pending_id), dest)
+    return dest
 
 
 def _pick_primary_mirror_message(sent: list[Message]) -> Message | None:

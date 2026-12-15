@@ -233,6 +233,35 @@ async def finalize_schedule_save(
         else:
             await reply_msg.answer(done_text, parse_mode="HTML")
 
+    mpk = data.get("mirror_source_pending_pk")
+    if mpk and scheduled_count > 0:
+        try:
+            from utils.copy_utils.mirror_flow import mirror_finish_editor_pending
+
+            await mirror_finish_editor_pending(
+                bot=bot,
+                pk=int(mpk),
+                status="scheduled",
+                note_html=done_text,
+            )
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "mirror editor finish schedule pk=%s", mpk
+            )
+    elif mpk and scheduled_count <= 0:
+        try:
+            from utils.copy_utils.mirror_flow import mirror_cancel_editor_pending
+
+            await mirror_cancel_editor_pending(bot=bot, pk=int(mpk))
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "mirror editor restore after schedule fail pk=%s", mpk
+            )
+
     await state.clear()
     if is_cb:
         await event.answer("✅ Заплановано!")

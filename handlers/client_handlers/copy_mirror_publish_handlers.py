@@ -1643,21 +1643,46 @@ async def _refresh_published_manage_message(
     destinations = load_published_destinations(pk)
     scope_type = str(row[2])
     scope_id = int(row[3])
-    status = str(row[8] or "")
-    failed_n = 1 if status == "partial_failed" else 0
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    failed_ids: list[int] = []
+    for x in extras.get("failed_channel_ids") or []:
+        try:
+            failed_ids.append(int(x))
+        except (TypeError, ValueError):
+            continue
     text = mirror_published_summary_html(
-        failed=[0] * failed_n,
+        failed=failed_ids,
         published=destinations,
         scope_type=scope_type,
         scope_id=scope_id,
     )
     if note:
         text = f"{text}\n\n{note}"
-    kb = get_mirror_published_manage_keyboard(pk, destinations) if destinations else None
+    kb = (
+        get_mirror_published_manage_keyboard(
+            pk, destinations, failed_channel_ids=failed_ids
+        )
+        if destinations or failed_ids
+        else None
+    )
     try:
         await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     except TelegramBadRequest:
         pass
+
+
+@router.callback_query(F.data.regexp(r"^cpyretry_\d+$"))
+async def mirror_retry_failed(callback: types.CallbackQuery):
+    pk = int(callback.data.removeprefix("cpyretry_"))
+    row = get_copy_mirror_pending_publish(pk)
+    if not row or str(row[8]) != "partial_failed":
+        await callback.answer("Немає невдалих каналів для повтору.", show_alert=True)
+        return
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    if not (extras.get("failed_channel_ids") or []):
+        await callback.answer("Список помилок порожній.", show_alert=True)
+        return
+    await mirror_do_publish(callback, pk)
 
 
 @router.callback_query(F.data.regexp(r"^cpypdel_\d+$"))

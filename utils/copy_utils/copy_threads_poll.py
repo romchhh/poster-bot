@@ -13,10 +13,10 @@ from app.paths import PROJECT_ROOT
 from database_functions.copy_mirror_feeds_db import (
     THREADS_DEFAULT_SETTINGS,
     THREADS_PSEUDO_DONOR_CHAT_ID,
-    feed_already_seen,
     get_scope_threads,
     list_active_threads_scopes,
-    mark_feed_seen,
+    release_feed_seen,
+    try_claim_feed_seen,
 )
 from utils.copy_utils.external_news_deliver import (
     deliver_external_news_to_approve,
@@ -183,7 +183,9 @@ async def _deliver_posts_for_scope(
         if sent >= cap:
             break
         key = str(getattr(post, "id", "") or getattr(post, "url", "") or "")
-        if not key or feed_already_seen("threads", scope_type, scope_id, key):
+        if not key:
+            continue
+        if not try_claim_feed_seen("threads", scope_type, scope_id, key):
             continue
 
         author = getattr(getattr(post, "author", None), "username", None) or "threads"
@@ -216,10 +218,10 @@ async def _deliver_posts_for_scope(
             article_url=getattr(post, "url", None),
         )
         if ok:
-            mark_feed_seen("threads", scope_type, scope_id, key)
             sent += 1
             await asyncio.sleep(0.35)
         else:
+            release_feed_seen("threads", scope_type, scope_id, key)
             break
     return sent
 

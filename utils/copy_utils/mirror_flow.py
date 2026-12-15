@@ -568,9 +568,131 @@ async def mirror_refresh_ui_kb(
                 logger.exception("refresh: resend under photo pk=%s", pk)
 
 
+def _published_dests_from_extras(extras: dict | None) -> list[dict]:
+    raw = (extras or {}).get("published_destinations") or []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for item in raw:
+        if isinstance(item, dict) and item.get("channel_id") is not None:
+            out.append(item)
+    return out
+
+
+def _abort_publish_status(pk: int) -> str:
+    """Unlock after mid-flight failure. Never pending if any channel already posted."""
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    published = _published_dests_from_extras(extras)
+    if published:
+        set_copy_mirror_pending_publish_status(pk, "partial_failed")
+        return "partial_failed"
+    set_copy_mirror_pending_publish_status(pk, "pending")
+    return "pending"
+
+
+async def _show_published_manage_ui(
+    *,
+    bot: Bot,
+    pk: int,
+    dest_group_id: int,
+    scope_type: str,
+    scope_id: int,
+    failed: list[int] | None = None,
+    published: list[dict] | None = None,
+    aux_message: types.Message | None = None,
+) -> None:
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    if published is None:
+        published = _published_dests_from_extras(extras)
+    if failed is None:
+        raw_failed = extras.get("failed_channel_ids") or []
+        failed = []
+        for x in raw_failed if isinstance(raw_failed, list) else []:
+            try:
+                failed.append(int(x))
+            except (TypeError, ValueError):
+                continue
+
+    from keyboards.client_keyboards.copy_mirror_keyboards import (
+        get_mirror_published_manage_keyboard,
+    )
+    from utils.copy_utils.mirror_published_manage import mirror_published_summary_html
+
+    summary = mirror_published_summary_html(
+        failed=failed,
+        published=published,
+        scope_type=scope_type,
+        scope_id=scope_id,
+    )
+    manage_kb = (
+        get_mirror_published_manage_keyboard(
+            pk, published, failed_channel_ids=failed
+        )
+        if published or failed
+        else None
+    )
+    cmid = extras.get("confirmation_message_id")
+    if cmid:
+        try:
+            await bot.edit_message_text(
+                chat_id=dest_group_id,
+                message_id=int(cmid),
+                text=summary,
+                parse_mode="HTML",
+                reply_markup=manage_kb,
+                disable_web_page_preview=True,
+            )
+        except TelegramBadRequest:
+            pass
+    if aux_message and cmid and int(aux_message.message_id) != int(cmid):
+        try:
+            await bot.delete_message(dest_group_id, aux_message.message_id)
+        except TelegramBadRequest:
+            pass
+
+
+async def _soft_fail_and_restore(
+    *,
+    bot: Bot,
+    pk: int,
+    note: str | None = None,
+    scope_type: str | None = None,
+    scope_id: int | None = None,
+) -> None:
+    aborted = _abort_publish_status(pk)
+    row = get_copy_mirror_pending_publish(pk)
+    if aborted == "partial_failed" and row:
+        await _show_published_manage_ui(
+            bot=bot,
+            pk=pk,
+            dest_group_id=int(row[7]),
+            scope_type=scope_type or str(row[2]),
+            scope_id=int(scope_id if scope_id is not None else row[3]),
+        )
+        return
+    try:
+        await mirror_restore_group_confirmation(bot, pk)
+    except Exception:
+        logger.exception("soft-fail restore pk=%s", pk)
+        if note:
+            extras = get_copy_mirror_pending_extras(pk) or {}
+            cmid = extras.get("confirmation_message_id")
+            if row and cmid:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=int(row[7]),
+                        message_id=int(cmid),
+                        text=note,
+                        parse_mode="HTML",
+                    )
+                except TelegramBadRequest:
+                    pass
+
+
 async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
     row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
+    st0 = str(row[8]) if row else ""
+    if not row or st0 not in ("pending", "partial_failed"):
         await callback.answer("Запис недійсний.", show_alert=True)
         return
     dest_group_id = int(row[7])
@@ -590,7 +712,7 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         await callback.answer(deny_reason, show_alert=True)
         return
 
-    if not claim_copy_mirror_pending_publish(pk):
+    if not claim_copy_mirror_pending_publish(pk, from_status=st0):
         await callback.answer("Вже публікується або оброблено.", show_alert=True)
         return
 
@@ -624,9 +746,19 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         row_fail = get_copy_mirror_pending_publish(pk)
         st = str(row_fail[8]) if row_fail else ""
         if st == "publishing":
-            set_copy_mirror_pending_publish_status(pk, "pending")
+            aborted = _abort_publish_status(pk)
             try:
-                await mirror_restore_group_confirmation(bot, pk)
+                if aborted == "partial_failed":
+                    await _show_published_manage_ui(
+                        bot=bot,
+                        pk=pk,
+                        dest_group_id=dest_group_id,
+                        scope_type=scope_type,
+                        scope_id=scope_id,
+                        aux_message=callback.message,
+                    )
+                else:
+                    await mirror_restore_group_confirmation(bot, pk)
             except Exception:
                 logger.exception("restore after publish fail pk=%s", pk)
                 if cmid_early:
@@ -641,17 +773,30 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
                         pass
         else:
             logger.warning(
-                "mirror_do_publish error after terminal status=%s pk=%s (not reset)",
+                "mirror_do_publish error after terminal status=%s pk=%s — refresh UI",
                 st,
                 pk,
             )
+            try:
+                await _show_published_manage_ui(
+                    bot=bot,
+                    pk=pk,
+                    dest_group_id=dest_group_id,
+                    scope_type=scope_type,
+                    scope_id=scope_id,
+                    aux_message=callback.message,
+                )
+            except Exception:
+                logger.exception("terminal UI recovery pk=%s", pk)
     finally:
         # Stuck "publishing" only (crash mid-flight before terminal status).
         row_after = get_copy_mirror_pending_publish(pk)
         if row_after and str(row_after[8]) == "publishing":
-            set_copy_mirror_pending_publish_status(pk, "pending")
+            aborted = _abort_publish_status(pk)
             logger.error(
-                "mirror_do_publish left pk=%s in publishing; reset to pending", pk
+                "mirror_do_publish left pk=%s in publishing; aborted→%s",
+                pk,
+                aborted,
             )
 
 
@@ -683,18 +828,49 @@ async def _mirror_do_publish_body(
     mids = json.loads(row[6] or "[]")
     mids = sorted(int(x) for x in mids)
     targets = merge_mirror_targets(owner_uid, scope_type, scope_id, extras)
+    already_ok: set[int] = set()
+    for x in extras.get("published_at_targets") or []:
+        try:
+            already_ok.add(int(x))
+        except (TypeError, ValueError):
+            continue
+    prior_published = _published_dests_from_extras(extras)
+    # Retry path: only channels that have not succeeded yet.
+    retry_failed_raw = extras.get("failed_channel_ids") or []
+    retry_failed: set[int] = set()
+    for x in retry_failed_raw if isinstance(retry_failed_raw, list) else []:
+        try:
+            retry_failed.add(int(x))
+        except (TypeError, ValueError):
+            continue
+    if retry_failed:
+        targets = [
+            c for c in targets if int(c) in retry_failed and int(c) not in already_ok
+        ]
+    elif already_ok:
+        targets = [c for c in targets if int(c) not in already_ok]
+
     if not targets:
-        set_copy_mirror_pending_publish_status(pk, "pending")
-        if cmid_early:
-            try:
-                await bot.edit_message_text(
-                    chat_id=dest_group_id,
-                    message_id=int(cmid_early),
-                    text="⚠️ Немає цільових каналів.",
-                    parse_mode="HTML",
-                )
-            except TelegramBadRequest:
-                pass
+        if prior_published:
+            set_copy_mirror_pending_publish_status(pk, "published")
+            await _show_published_manage_ui(
+                bot=bot,
+                pk=pk,
+                dest_group_id=dest_group_id,
+                scope_type=scope_type,
+                scope_id=scope_id,
+                failed=[],
+                published=prior_published,
+                aux_message=callback.message,
+            )
+            return
+        await _soft_fail_and_restore(
+            bot=bot,
+            pk=pk,
+            note="⚠️ Немає цільових каналів.",
+            scope_type=scope_type,
+            scope_id=scope_id,
+        )
         return
 
     strip_media = bool(extras.get("strip_media"))
@@ -770,7 +946,7 @@ async def _mirror_do_publish_body(
     }
 
     failed: list[int] = []
-    published: list[dict] = []
+    published: list[dict] = list(prior_published)
 
     if extras_is_news_api(extras):
         photo_bytes, photo_fid = await resolve_news_photo_bytes(bot, extras)
@@ -783,7 +959,7 @@ async def _mirror_do_publish_body(
         for cid, fid in list(photo_by_channel.items()):
             if not fid:
                 photo_by_channel[cid] = photo_fid
-        failed, published = await publish_news_api_to_targets(
+        failed, newly = await publish_news_api_to_targets(
             bot,
             owner_user_id=owner_uid,
             target_channel_ids=target_ids,
@@ -797,38 +973,31 @@ async def _mirror_do_publish_body(
             reply_to_by_channel=reply_by_channel,
             extras=publish_extras,
         )
+        published.extend(newly or [])
     else:
         msgs = cached_tl_msgs or await load_tl_messages(donor_chat_id, mids)
         if not msgs:
-            set_copy_mirror_pending_publish_status(pk, "pending")
-            if cmid_early:
-                try:
-                    await bot.edit_message_text(
-                        chat_id=dest_group_id,
-                        message_id=int(cmid_early),
-                        text="⚠️ Не вдалося прочитати джерело.",
-                        parse_mode="HTML",
-                    )
-                except TelegramBadRequest:
-                    pass
+            await _soft_fail_and_restore(
+                bot=bot,
+                pk=pk,
+                note="⚠️ Не вдалося прочитати джерело.",
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
             return
 
         tl_client = await get_telethon_client()
         if not tl_client:
-            set_copy_mirror_pending_publish_status(pk, "pending")
-            if cmid_early:
-                try:
-                    await bot.edit_message_text(
-                        chat_id=dest_group_id,
-                        message_id=int(cmid_early),
-                        text="⚠️ Сервіс публікації недоступний (Telethon).",
-                        parse_mode="HTML",
-                    )
-                except TelegramBadRequest:
-                    pass
+            await _soft_fail_and_restore(
+                bot=bot,
+                pk=pk,
+                note="⚠️ Сервіс публікації недоступний (Telethon).",
+                scope_type=scope_type,
+                scope_id=scope_id,
+            )
             return
 
-        failed, published = await publish_mirror_messages_to_targets(
+        failed, newly = await publish_mirror_messages_to_targets(
             bot,
             tl_client,
             owner_user_id=owner_uid,
@@ -844,6 +1013,16 @@ async def _mirror_do_publish_body(
             reply_to_by_channel=reply_by_channel,
             extras=publish_extras,
         )
+        published.extend(newly or [])
+
+    # Deduplicate destinations by channel_id (keep latest).
+    by_ch: dict[int, dict] = {}
+    for d in published:
+        try:
+            by_ch[int(d["channel_id"])] = d
+        except (KeyError, TypeError, ValueError):
+            continue
+    published = list(by_ch.values())
 
     if failed:
         set_copy_mirror_pending_publish_status(pk, "partial_failed")
@@ -858,46 +1037,21 @@ async def _mirror_do_publish_body(
             "strip_media": False,
             "published_destinations": published,
             "published_at_targets": [int(d["channel_id"]) for d in published],
+            "failed_channel_ids": [int(x) for x in failed],
         },
     )
     extras_after = get_copy_mirror_pending_extras(pk)
     await mirror_delete_group_preview_messages(bot, dest_group_id, extras_after)
-    cmid = extras_after.get("confirmation_message_id")
-
-    from keyboards.client_keyboards.copy_mirror_keyboards import (
-        get_mirror_published_manage_keyboard,
-    )
-    from utils.copy_utils.mirror_published_manage import mirror_published_summary_html
-
-    summary = mirror_published_summary_html(
-        failed=failed,
-        published=published,
+    await _show_published_manage_ui(
+        bot=bot,
+        pk=pk,
+        dest_group_id=dest_group_id,
         scope_type=scope_type,
         scope_id=scope_id,
+        failed=failed,
+        published=published,
+        aux_message=callback.message,
     )
-    manage_kb = (
-        get_mirror_published_manage_keyboard(pk, published)
-        if published
-        else None
-    )
-    if cmid:
-        try:
-            await bot.edit_message_text(
-                chat_id=dest_group_id,
-                message_id=int(cmid),
-                text=summary,
-                parse_mode="HTML",
-                reply_markup=manage_kb,
-                disable_web_page_preview=True,
-            )
-        except TelegramBadRequest:
-            pass
-    aux = callback.message
-    if aux and cmid and int(aux.message_id) != int(cmid):
-        try:
-            await bot.delete_message(dest_group_id, aux.message_id)
-        except TelegramBadRequest:
-            pass
 
 
 async def mirror_build_schedule_payload(
@@ -1550,9 +1704,39 @@ async def mirror_open_editor_from_pending_start(
         )
         return True
 
+    # Consume approve slot so group «Опублікувати» cannot double-post.
+    if not claim_copy_mirror_pending_publish(
+        int(pk), from_status="pending", to_status="editing"
+    ):
+        await message.answer(
+            "❌ Цей запис уже обробляється (публікація / редагування).",
+            parse_mode="HTML",
+        )
+        return True
+
     extras = get_copy_mirror_pending_extras(int(pk))
+    dest_gid = int(row[7])
+    cmid = (extras or {}).get("confirmation_message_id")
+    if cmid:
+        try:
+            await bot.edit_message_text(
+                chat_id=dest_gid,
+                message_id=int(cmid),
+                text="✏️ <b>Редагується в редакторі…</b>\n\n"
+                "Апрув у групі призупинено, доки пост не опублікують або не скасують у приватці.",
+                parse_mode="HTML",
+                reply_markup=None,
+            )
+        except TelegramBadRequest:
+            pass
+
     targets = merge_mirror_targets(int(row[1]), str(row[2]), int(row[3]), extras)
     if not targets:
+        set_copy_mirror_pending_publish_status(int(pk), "pending")
+        try:
+            await mirror_restore_group_confirmation(bot, int(pk))
+        except Exception:
+            logger.exception("editor open restore after no targets pk=%s", pk)
         await message.answer("❌ Немає цільових каналів для публікації.")
         return True
 
@@ -1591,12 +1775,22 @@ async def mirror_open_editor_from_pending_start(
     else:
         tl = await get_telethon_client()
         if not tl:
+            set_copy_mirror_pending_publish_status(int(pk), "pending")
+            try:
+                await mirror_restore_group_confirmation(bot, int(pk))
+            except Exception:
+                logger.exception("editor open restore telethon pk=%s", pk)
             await message.answer("❌ Сервіс копій тимчасово недоступний (Telethon).")
             return True
 
         mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
         msgs = await load_tl_messages(int(row[4]), mids)
         if not msgs:
+            set_copy_mirror_pending_publish_status(int(pk), "pending")
+            try:
+                await mirror_restore_group_confirmation(bot, int(pk))
+            except Exception:
+                logger.exception("editor open restore load pk=%s", pk)
             await message.answer("❌ Не вдалося завантажити оригінал з каналу-донора.")
             return True
 
@@ -1636,20 +1830,79 @@ async def mirror_open_editor_from_pending_start(
         )
     except Exception:
         logger.exception("mirror_open_editor preview pk=%s", pk)
+        set_copy_mirror_pending_publish_status(int(pk), "pending")
+        try:
+            await mirror_restore_group_confirmation(bot, int(pk))
+        except Exception:
+            logger.exception("editor open restore preview pk=%s", pk)
         await message.answer("❌ Не вдалося зібрати превʼю поста.")
         return True
 
     await state.update_data(
         selected_channels=list(targets),
         post_data=post_data,
+        mirror_source_pending_pk=int(pk),
         **{_POST_PREVIEW_IDS_KEY: preview_ids},
     )
     await state.set_state(PostCreation.editing_post)
 
     await message.answer(
         f"{E.sign} <b>Редагування поста з копії</b>\n\n"
-        "Нижче — контент як у групі підтвердження. Після змін — «Далі» → публікація або планування.",
+        "Нижче — контент як у групі підтвердження. Після змін — «Далі» → публікація або планування.\n"
+        "Скасування поверне апрув у групі.",
         parse_mode="HTML",
         reply_markup=get_post_editing_keyboard(post_data),
     )
     return True
+
+
+async def mirror_finish_editor_pending(
+    *,
+    bot: Bot,
+    pk: int,
+    status: str,
+    note_html: str | None = None,
+) -> None:
+    """Mark pending after editor publish/schedule and update approve chat."""
+    row = get_copy_mirror_pending_publish(int(pk))
+    if not row:
+        return
+    set_copy_mirror_pending_publish_status(int(pk), status)
+    extras = get_copy_mirror_pending_extras(int(pk)) or {}
+    dest_gid = int(row[7])
+    try:
+        await mirror_delete_group_preview_messages(bot, dest_gid, extras)
+    except Exception:
+        logger.exception("editor finish delete preview pk=%s", pk)
+    cmid = extras.get("confirmation_message_id")
+    text = note_html or (
+        "✅ <b>Опубліковано з редактора</b>"
+        if status == "published"
+        else f"✅ <b>Статус:</b> {html_lib.escape(status)}"
+    )
+    if cmid:
+        try:
+            await bot.edit_message_text(
+                chat_id=dest_gid,
+                message_id=int(cmid),
+                text=text,
+                parse_mode="HTML",
+                reply_markup=None,
+                disable_web_page_preview=True,
+            )
+        except TelegramBadRequest:
+            pass
+
+
+async def mirror_cancel_editor_pending(*, bot: Bot, pk: int) -> None:
+    """Return editing pending back to approve."""
+    row = get_copy_mirror_pending_publish(int(pk))
+    if not row:
+        return
+    if str(row[8]) != "editing":
+        return
+    set_copy_mirror_pending_publish_status(int(pk), "pending")
+    try:
+        await mirror_restore_group_confirmation(bot, int(pk))
+    except Exception:
+        logger.exception("editor cancel restore pk=%s", pk)

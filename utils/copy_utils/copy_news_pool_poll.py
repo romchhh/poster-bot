@@ -17,7 +17,8 @@ from database_functions.copy_mirror_feeds_db import (
     feed_already_seen,
     get_scope_rss,
     list_active_rss_scopes,
-    mark_feed_seen,
+    release_feed_seen,
+    try_claim_feed_seen,
 )
 from utils.copy_utils.external_news_deliver import (
     deliver_external_news_to_approve,
@@ -295,6 +296,8 @@ async def seed_rss_scope_recent(
                 continue
             src, entry, key, images, is_partial = bucket[idx]
             progressed = True
+            if not try_claim_feed_seen("rss", scope_type, scope_id, key):
+                continue
             ok = await _deliver_article(
                 bot,
                 user_id=user_id,
@@ -312,8 +315,9 @@ async def seed_rss_scope_recent(
                 seed=True,
             )
             if ok:
-                mark_feed_seen("rss", scope_type, scope_id, key)
                 delivered += 1
+            else:
+                release_feed_seen("rss", scope_type, scope_id, key)
             await asyncio.sleep(0.35)
         idx += 1
         if not progressed:
@@ -402,6 +406,10 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
                 sent_batch.append(art)
                 continue
 
+            if not try_claim_feed_seen("rss", scope_type, scope_id, key):
+                sent_batch.append(art)
+                continue
+
             ok = await _deliver_article(
                 bot,
                 user_id=user_id,
@@ -419,13 +427,13 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
                 article_id=art.id,
             )
             if ok:
-                mark_feed_seen("rss", scope_type, scope_id, key)
                 sent_batch.append(art)
                 sent += 1
                 delivered += 1
                 await asyncio.sleep(0.35)
             else:
-                # leave unseen so next poll can retry
+                release_feed_seen("rss", scope_type, scope_id, key)
+                # leave undelivered so next poll can retry
                 break
 
         if sent_batch:

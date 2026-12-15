@@ -263,6 +263,7 @@ class Copy:
     manage_delete_all = "Видалити з усіх каналів"
     manage_edit_text = "Змінити текст"
     manage_edit_media = "Змінити медіа"
+    manage_retry_failed = "Повторити невдалі"
     manage_hide = "Сховати меню"
     back_to_folders = "Назад до списку папок"
     back_to_folders_short = "Назад до папок"

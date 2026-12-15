@@ -1,3 +1,5 @@
+import logging
+
 from utils.ui_emoji import E, Icon
 from aiogram import Router, types, F
 from aiogram.fsm.context import FSMContext
@@ -359,11 +361,36 @@ Telegram - https://t.me/channel</code>
             disable_web_page_preview=True,
             reply_markup=links_kb,
         )
+        mpk = data.get("mirror_source_pending_pk")
+        if mpk:
+            try:
+                from utils.copy_utils.mirror_flow import mirror_finish_editor_pending
+
+                await mirror_finish_editor_pending(
+                    bot=bot,
+                    pk=int(mpk),
+                    status="partial_failed" if failed_channels else "published",
+                    note_html=result_text,
+                )
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "mirror editor finish publish pk=%s", mpk
+                )
     else:
         await callback.message.edit_text(
             text="❌ <b>Помилка публікації</b>\n\nПост не вдалося опублікувати в жоден канал.",
             parse_mode="HTML",
         )
+        mpk = data.get("mirror_source_pending_pk")
+        if mpk:
+            try:
+                from utils.copy_utils.mirror_flow import mirror_cancel_editor_pending
+
+                await mirror_cancel_editor_pending(bot=bot, pk=int(mpk))
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "mirror editor restore after fail pk=%s", mpk
+                )
 
     await state.clear()
     await callback.answer("✅ Готово!")
@@ -2395,6 +2422,17 @@ async def confirm_publish_callback(callback: types.CallbackQuery, state: FSMCont
 
 @router.callback_query(F.data == "cancel_post_creation")
 async def cancel_post(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    mpk = data.get("mirror_source_pending_pk")
+    if mpk:
+        try:
+            from utils.copy_utils.mirror_flow import mirror_cancel_editor_pending
+
+            await mirror_cancel_editor_pending(bot=bot, pk=int(mpk))
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "mirror editor cancel restore pk=%s", mpk
+            )
     await state.clear()
     await callback.message.edit_text(
         text="❌ Створення поста скасовано.",
