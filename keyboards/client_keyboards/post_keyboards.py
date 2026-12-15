@@ -18,18 +18,18 @@ from utils.ui_emoji import Icon, Plus
 from utils.watermark_utils import WATERMARKABLE_MEDIA_TYPES
 
 
-def _folder_row_prefix(folder_id: int, selected_ids: Optional[list]) -> str:
-    """Prefix: full / partial selection of folder channels."""
+def _folder_row_selection(folder_id: int, selected_ids: Optional[list]) -> tuple[str, str]:
+    """Return (optional count prefix, icon id) for folder channel selection state."""
     selected_ids = selected_ids or []
     ids = [r[1] for r in get_channels_by_folder(folder_id)]
     if not ids:
-        return ""
+        return "", Icon.folder
     n_sel = sum(1 for i in ids if i in selected_ids)
     if n_sel == len(ids):
-        return "✓ "
+        return "", Icon.ok
     if n_sel > 0:
-        return f"{n_sel}/{len(ids)} "
-    return ""
+        return f"{n_sel}/{len(ids)} ", Icon.folder_open
+    return "", Icon.folder
 
 
 def _split_channels_and_groups(channel_rows: list) -> tuple[list, list]:
@@ -177,12 +177,12 @@ def get_channels_main_menu_keyboard(
     for folder in folders or []:
         folder_id, folder_name, channels_count = folder[0], folder[1], folder[5]
         display = folder_name[:40] + "..." if len(folder_name) > 40 else folder_name
-        prefix = _folder_row_prefix(folder_id, selected_channels)
+        prefix, folder_icon = _folder_row_selection(folder_id, selected_channels)
         keyboard.append(
             [
                 InlineKeyboardButton(
                     text=f"{prefix}{display} ({channels_count})",
-                    icon_custom_emoji_id=Icon.folder,
+                    icon_custom_emoji_id=folder_icon,
                     callback_data=f"select_post_folder_{folder_id}",
                 )
             ]
@@ -334,7 +334,7 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text=Post.ai,
                     callback_data="post_ai_menu",
-                    icon_custom_emoji_id=Icon.notes,
+                    icon_custom_emoji_id=Icon.robot,
                 ),
                 InlineKeyboardButton(
                     text=Post.generate_image,
@@ -409,10 +409,12 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
     ])
     media_opts: list = []
     if _post_has_spoilerable_media(post_data):
+        spoiler_on = _post_spoiler_on(post_data)
         media_opts.append(
             InlineKeyboardButton(
-                text=Copy.spoiler_off if _post_spoiler_on(post_data) else Copy.spoiler_on,
+                text=Copy.spoiler_off if spoiler_on else Copy.spoiler_on,
                 callback_data="toggle_post_spoiler",
+                icon_custom_emoji_id=Icon.eye if spoiler_on else Icon.lock,
             )
         )
     if _post_has_watermarkable_media(post_data):
@@ -420,6 +422,7 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 text=Copy.post_watermark,
                 callback_data="post_wm_open",
+                icon_custom_emoji_id=Icon.frame,
             )
         )
     if media_opts:
@@ -485,7 +488,6 @@ def get_publishing_menu_keyboard(post_data=None) -> InlineKeyboardMarkup:
     settings = (post_data or {}).get("settings") or {}
     mode = settings.get("publish_mode") or "copy"
     reply_set = bool(settings.get("reply_to"))
-    reply_label = Post.reply_post + (" ✓" if reply_set else "")
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -500,7 +502,7 @@ def get_publishing_menu_keyboard(post_data=None) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(
                     text=post_flag_label(Post.ad_top, bool(settings.get("ad_top"))),
                     callback_data="pub_toggle_ad",
-                    icon_custom_emoji_id=Icon.copy,
+                    icon_custom_emoji_id=Icon.pin,
                 )
             ],
             [
@@ -512,9 +514,9 @@ def get_publishing_menu_keyboard(post_data=None) -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    text=reply_label,
+                    text=Post.reply_post,
                     callback_data="pub_reply",
-                    icon_custom_emoji_id=Icon.back,
+                    icon_custom_emoji_id=Icon.ok if reply_set else Icon.chat,
                 )
             ],
             [
@@ -625,29 +627,30 @@ def get_cancel_keyboard() -> InlineKeyboardMarkup:
 def get_url_buttons_prompt_keyboard(
     style: str | None = None, cancel_callback: str = "post_step_cancel"
 ) -> InlineKeyboardMarkup:
-    def mark(name: str, active: bool) -> str:
-        return f"{name} ✓" if active else name
-
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=mark("Червона", style == "danger"),
+                    text="Червона",
                     callback_data="post_url_style_danger",
+                    icon_custom_emoji_id=Icon.ok if style == "danger" else Icon.cancel,
                 ),
                 InlineKeyboardButton(
-                    text=mark("Зелена", style == "success"),
+                    text="Зелена",
                     callback_data="post_url_style_success",
+                    icon_custom_emoji_id=Icon.ok if style == "success" else Icon.cancel,
                 ),
                 InlineKeyboardButton(
-                    text=mark("Синя", style == "primary"),
+                    text="Синя",
                     callback_data="post_url_style_primary",
+                    icon_custom_emoji_id=Icon.ok if style == "primary" else Icon.cancel,
                 ),
             ],
             [
                 InlineKeyboardButton(
                     text="Без кольору" if style else "Колір не вибрано",
                     callback_data="post_url_style_off",
+                    icon_custom_emoji_id=Icon.ok if not style else Icon.doc,
                 )
             ],
             [
@@ -665,17 +668,47 @@ def get_post_ai_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text=Post.ai_improve, callback_data="post_ai_improve"),
-                InlineKeyboardButton(text=Post.ai_rewrite, callback_data="post_ai_rewrite"),
+                InlineKeyboardButton(
+                    text=Post.ai_improve,
+                    callback_data="post_ai_improve",
+                    icon_custom_emoji_id=Icon.robot,
+                ),
+                InlineKeyboardButton(
+                    text=Post.ai_rewrite,
+                    callback_data="post_ai_rewrite",
+                    icon_custom_emoji_id=Icon.refresh,
+                ),
             ],
-            [InlineKeyboardButton(text=Post.ai_heads, callback_data="post_ai_heads")],
             [
-                InlineKeyboardButton(text=Post.ai_uk, callback_data="post_ai_uk"),
-                InlineKeyboardButton(text=Post.ai_en, callback_data="post_ai_en"),
+                InlineKeyboardButton(
+                    text=Post.ai_heads,
+                    callback_data="post_ai_heads",
+                    icon_custom_emoji_id=Icon.light,
+                )
             ],
             [
-                InlineKeyboardButton(text=Post.ai_ideas, callback_data="post_ai_ideas"),
-                InlineKeyboardButton(text=Post.ai_proof, callback_data="post_ai_proof"),
+                InlineKeyboardButton(
+                    text=Post.ai_uk,
+                    callback_data="post_ai_uk",
+                    icon_custom_emoji_id=Icon.doc,
+                ),
+                InlineKeyboardButton(
+                    text=Post.ai_en,
+                    callback_data="post_ai_en",
+                    icon_custom_emoji_id=Icon.doc,
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Post.ai_ideas,
+                    callback_data="post_ai_ideas",
+                    icon_custom_emoji_id=Icon.spark,
+                ),
+                InlineKeyboardButton(
+                    text=Post.ai_proof,
+                    callback_data="post_ai_proof",
+                    icon_custom_emoji_id=Icon.sign,
+                ),
             ],
             [
                 InlineKeyboardButton(

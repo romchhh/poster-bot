@@ -30,10 +30,7 @@ def get_settings_main_keyboard(user_id: int | None = None) -> InlineKeyboardMark
     tz_meta = tz_info.get(user_tz, {})
     tz_title = tz_meta.get("name_uk", user_tz)
     tz_time = tz_meta.get("current_time", "")
-    timezone_line = f"🕐 {tz_title} · {tz_time}" if tz_time else f"🕐 {tz_title}"
-
-    notification_emoji = "🔔" if notifications_enabled else "🔕"
-    confirm_emoji = "✅" if confirm_publish_enabled else "❌"
+    timezone_line = f"{tz_title} · {tz_time}" if tz_time else tz_title
 
     rows = [
         [
@@ -68,26 +65,26 @@ def get_settings_main_keyboard(user_id: int | None = None) -> InlineKeyboardMark
             ),
             InlineKeyboardButton(
                 text=Settings.subscription,
-                icon_custom_emoji_id=Icon.calendar,
+                icon_custom_emoji_id=Icon.gem,
                 callback_data="settings_subscription",
             ),
         ],
         [
             InlineKeyboardButton(
-                text=f"{confirm_emoji} {Settings.confirm_publish}",
-                icon_custom_emoji_id=Icon.settings,
+                text=Settings.confirm_publish,
+                icon_custom_emoji_id=Icon.ok if confirm_publish_enabled else Icon.cancel,
                 callback_data="settings_confirm_publish",
             ),
             InlineKeyboardButton(
-                text=f"{notification_emoji} {Settings.notifications}",
-                icon_custom_emoji_id=Icon.support,
+                text=Settings.notifications,
+                icon_custom_emoji_id=Icon.bell if notifications_enabled else Icon.bell_off,
                 callback_data="settings_notifications",
             ),
         ],
         [
             InlineKeyboardButton(
                 text=timezone_line,
-                icon_custom_emoji_id=Icon.calendar,
+                icon_custom_emoji_id=Icon.clock,
                 callback_data="settings_timezone",
             )
         ],
@@ -205,15 +202,17 @@ def get_settings_channels_intro_keyboard(
         cid = channel[1]
         title = channel[2]
         display_title = title[:35] + "…" if len(title) > 35 else title
-        prefix = "📺" if (len(channel) > 5 and (channel[5] or "channel") == "channel") else "👥"
-        role_mark = "👑" if len(channel) > 11 and channel[11] == "owner" else "🛡"
+        is_channel = len(channel) > 5 and (channel[5] or "channel") == "channel"
+        is_owner = len(channel) > 11 and channel[11] == "owner"
         keyboard.append(
             [
                 InlineKeyboardButton(
-                    text=f"{prefix} {display_title} {role_mark}",
+                    text=display_title,
                     callback_data=f"channel_settings_{cid}",
-                icon_custom_emoji_id=Icon.doc,
-            )
+                    icon_custom_emoji_id=(
+                        Icon.star if is_owner else (Icon.channel if is_channel else Icon.users)
+                    ),
+                )
             ]
         )
     keyboard.append(
@@ -291,13 +290,13 @@ def get_settings_channels_grid_keyboard(
             cid = ch[1]
             title = ch[2]
             display_title = title[:15] + "…" if len(title) > 15 else title
-            role_mark = "👑" if len(ch) > 11 and ch[11] == "owner" else "🛡"
+            is_owner = len(ch) > 11 and ch[11] == "owner"
             row.append(
                 InlineKeyboardButton(
-                    text=f"{display_title} {role_mark}",
+                    text=display_title,
                     callback_data=f"channel_settings_{cid}",
-                icon_custom_emoji_id=Icon.doc,
-            )
+                    icon_custom_emoji_id=Icon.star if is_owner else Icon.channel,
+                )
             )
         else:
             row.append(InlineKeyboardButton(text=" ", callback_data="empty_button"))
@@ -307,13 +306,13 @@ def get_settings_channels_grid_keyboard(
             gid = g[1]
             title = g[2]
             display_title = title[:15] + "…" if len(title) > 15 else title
-            role_mark = "👑" if len(g) > 11 and g[11] == "owner" else "🛡"
+            is_owner = len(g) > 11 and g[11] == "owner"
             row.append(
                 InlineKeyboardButton(
-                    text=f"{display_title} {role_mark}",
+                    text=display_title,
                     callback_data=f"channel_settings_{gid}",
-                icon_custom_emoji_id=Icon.doc,
-            )
+                    icon_custom_emoji_id=Icon.star if is_owner else Icon.users,
+                )
             )
         else:
             row.append(InlineKeyboardButton(text=" ", callback_data="empty_button"))

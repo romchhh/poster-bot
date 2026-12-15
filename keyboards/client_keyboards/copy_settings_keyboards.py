@@ -55,7 +55,7 @@ def get_channel_scope_settings_keyboard(
             InlineKeyboardButton(
                 text=Copy.sound_on if bell else Copy.sound_off,
                 callback_data=f"cpy_stbell:{st}:{sid}:{back}",
-                icon_custom_emoji_id=Icon.spark if bell else Icon.bell_off,
+                icon_custom_emoji_id=Icon.bell if bell else Icon.bell_off,
             )
         ]
     ]
@@ -79,7 +79,7 @@ def get_channel_scope_settings_keyboard(
                 InlineKeyboardButton(
                     text=Copy.emoji_prefix_ok if emoji_configured else Copy.emoji_prefix,
                     callback_data=f"cse|m|{cid}{cpy_sfx}",
-                    icon_custom_emoji_id=Icon.art,
+                    icon_custom_emoji_id=Icon.ok if emoji_configured else Icon.spark,
                 )
             ]
         )
@@ -88,7 +88,7 @@ def get_channel_scope_settings_keyboard(
                 InlineKeyboardButton(
                     text=Copy.autosign_ok if autopodpis_configured else Copy.autosign,
                     callback_data=f"auto_signature_settings_{cid}{cpy_sfx}",
-                    icon_custom_emoji_id=Icon.sign,
+                    icon_custom_emoji_id=Icon.ok if autopodpis_configured else Icon.sign,
                 )
             ]
         )
@@ -96,9 +96,9 @@ def get_channel_scope_settings_keyboard(
     rows.append(
         [
             InlineKeyboardButton(
-                text=f"{Copy.ai_rewrite}{' ✓' if ai else ''}",
+                text=Copy.ai_rewrite,
                 callback_data=f"cpy_stai:{st}:{sid}:{back}",
-                icon_custom_emoji_id=Icon.spark if ai else Icon.cancel,
+                icon_custom_emoji_id=Icon.robot if ai else Icon.cancel,
             )
         ]
     )
@@ -120,7 +120,7 @@ def get_channel_scope_settings_keyboard(
                 InlineKeyboardButton(
                     text=Copy.watermark_ok if watermark_configured else Copy.watermark,
                     callback_data=f"ch_wm|{cid}|{wm_nav}",
-                    icon_custom_emoji_id=Icon.photo,
+                    icon_custom_emoji_id=Icon.ok if watermark_configured else Icon.frame,
                 )
             ]
         )

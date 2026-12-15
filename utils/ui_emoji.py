@@ -59,10 +59,19 @@ class Icon:
     news: Final = "5249231689695115145"  # 📰
     package: Final = "5258134813302332906"  # 📦
     bell_off: Final = "5260264520080695245"  # 🔕
+    bell: Final = "5260325873688518261"  # 🔊
     star: Final = "5260412365739925015"  # ⭐️
     spark: Final = "5258212268742549391"  # 🌠
     list: Final = "5452165780579843515"  # 📁 (list/pack)
     check: Final = "5260416304224936047"  # ✅
+    eye: Final = "5253959125838090076"  # 👁
+    frame: Final = "5258254475386167466"  # 🖼
+    robot: Final = "5258093637450866522"  # 🤖
+    tag: Final = "5296348778012361146"  # 🏷
+    book: Final = "5258328383183396223"  # 📖
+    megaphone: Final = "5260268501515377807"  # 📣 (alias of channel look)
+    bolt: Final = "5258152182150077732"  # ⚡️
+    light: Final = "5258216851472654189"  # 💡
 
 
 class Plus:
@@ -114,6 +123,13 @@ class E:
     ok = pe(Icon.ok, "✅")
     fail = pe(Icon.cancel, "❌")
     warn = pe(Icon.warn, "❗️")
-    # Plain unicode where pack has no good match (still fine in alerts)
+    # Plain unicode where pack has no good match (still fine in alerts / body text)
     bell = "🔔"
     water = "💧"
+    robot = pe(Icon.robot, "🤖")
+    eye = pe(Icon.eye, "👁")
+    frame = pe(Icon.frame, "🖼")
+    tag = pe(Icon.tag, "🏷")
+    book = pe(Icon.book, "📖")
+    bolt = pe(Icon.bolt, "⚡️")
+    light = pe(Icon.light, "💡")

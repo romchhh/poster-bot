@@ -6,15 +6,15 @@ from texts import Btn, Watermark
 from utils.ui_emoji import Icon
 
 WM_POSITIONS = [
-    ("↖", "top-left"),
-    ("↑", "top-center"),
-    ("↗", "top-right"),
-    ("←", "center-left"),
-    ("◎", "center"),
-    ("→", "center-right"),
-    ("↙", "bottom-left"),
-    ("↓", "bottom-center"),
-    ("↘", "bottom-right"),
+    ("ВЛ", "top-left"),
+    ("ВЦ", "top-center"),
+    ("ВП", "top-right"),
+    ("ЦЛ", "center-left"),
+    ("Ц", "center"),
+    ("ЦП", "center-right"),
+    ("НЛ", "bottom-left"),
+    ("НЦ", "bottom-center"),
+    ("НП", "bottom-right"),
 ]
 
 
@@ -130,10 +130,9 @@ def get_watermark_settings_keyboard(
     pos_rows: list[list[InlineKeyboardButton]] = []
     buf: list[InlineKeyboardButton] = []
     for label, pos in WM_POSITIONS:
-        mark = "·" if pos == position else ""
         buf.append(
             InlineKeyboardButton(
-                text=f"{mark}{label}",
+                text=label,
                 callback_data=f"wm|p|{cid}|{did}|{fid}|{pos}",
                 icon_custom_emoji_id=Icon.ok if pos == position else Icon.pin,
             )
@@ -146,7 +145,7 @@ def get_watermark_settings_keyboard(
 
     size_row = [
         InlineKeyboardButton(
-            text=f"{'✓' if s == size_percent else ''}{s}%",
+            text=f"{s}%",
             callback_data=f"wm|sz|{cid}|{did}|{fid}|{s}",
             icon_custom_emoji_id=Icon.ok if s == size_percent else Icon.doc,
         )
@@ -154,7 +153,7 @@ def get_watermark_settings_keyboard(
     ]
     op_row = [
         InlineKeyboardButton(
-            text=f"{'✓' if o == opacity else ''}{o}%",
+            text=f"{o}%",
             callback_data=f"wm|op|{cid}|{did}|{fid}|{o}",
             icon_custom_emoji_id=Icon.ok if o == opacity else Icon.doc,
         )
@@ -162,7 +161,7 @@ def get_watermark_settings_keyboard(
     ]
     ind_row = [
         InlineKeyboardButton(
-            text=f"{'✓' if i == indent else ''}{i}px",
+            text=f"{i}px",
             callback_data=f"wm|in|{cid}|{did}|{fid}|{i}",
             icon_custom_emoji_id=Icon.ok if i == indent else Icon.doc,
         )
@@ -246,17 +245,6 @@ def _post_watermark_settings_keyboard(
     video_enabled: bool,
     prefix: str,
 ) -> InlineKeyboardMarkup:
-    positions = {
-        "top-left": "↖️",
-        "top-center": "⬆️",
-        "top-right": "↗️",
-        "center-left": "⬅️",
-        "center": "🎯",
-        "center-right": "➡️",
-        "bottom-left": "↙️",
-        "bottom-center": "⬇️",
-        "bottom-right": "↘️",
-    }
     # create/plan: post_wm_*; mirror approve: cpymwm*
     if prefix == "cpymwm":
         vid_cb = f"cpymwmvid_{post_id}"
@@ -279,14 +267,23 @@ def _post_watermark_settings_keyboard(
 
     keyboard: list = []
     video_label = (
-        "🎬 Водянка на відео: увімкнено"
+        "Водянка на відео: увімкнено"
         if video_enabled
-        else "🎬 Водянка на відео: вимкнено"
+        else "Водянка на відео: вимкнено"
     )
-    keyboard.append([InlineKeyboardButton(text=video_label, callback_data=vid_cb)])
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                text=video_label,
+                callback_data=vid_cb,
+                icon_custom_emoji_id=Icon.ok if video_enabled else Icon.cancel,
+            )
+        ]
+    )
     keyboard.append(
         [InlineKeyboardButton(text="— Позиція (лише цей пост) —", callback_data="ignore")]
     )
+    pos_labels = {pos: label for label, pos in WM_POSITIONS}
     for row in (
         ["top-left", "top-center", "top-right"],
         ["center-left", "center", "center-right"],
@@ -295,8 +292,9 @@ def _post_watermark_settings_keyboard(
         keyboard.append(
             [
                 InlineKeyboardButton(
-                    text="🔘" if pos == position else positions[pos],
+                    text=pos_labels.get(pos, pos),
                     callback_data=pos_cb(pos),
+                    icon_custom_emoji_id=Icon.ok if pos == position else Icon.pin,
                 )
                 for pos in row
             ]
@@ -306,8 +304,9 @@ def _post_watermark_settings_keyboard(
     )
     size_buttons = [
         InlineKeyboardButton(
-            text=f"{'🔘' if size == size_percent else '⚪'} {size}%",
+            text=f"{size}%",
             callback_data=size_cb(size),
+            icon_custom_emoji_id=Icon.ok if size == size_percent else Icon.doc,
         )
         for size in (10, 15, 25, 50, 75, 100)
     ]
@@ -318,8 +317,9 @@ def _post_watermark_settings_keyboard(
     )
     opacity_buttons = [
         InlineKeyboardButton(
-            text=f"{'🔘' if op == opacity else '⚪'} {op}%",
+            text=f"{op}%",
             callback_data=op_cb(op),
+            icon_custom_emoji_id=Icon.ok if op == opacity else Icon.doc,
         )
         for op in (25, 50, 75, 100)
     ]
@@ -329,18 +329,38 @@ def _post_watermark_settings_keyboard(
     )
     indent_buttons = [
         InlineKeyboardButton(
-            text=f"{'🔘' if ind == indent else '⚪'} {ind}px",
+            text=f"{ind}px",
             callback_data=ind_cb(ind),
+            icon_custom_emoji_id=Icon.ok if ind == indent else Icon.doc,
         )
         for ind in (0, 10, 20, 30)
     ]
     keyboard.append(indent_buttons)
-    toggle = "✅ Увімкнути для поста" if disabled else "❌ Вимкнути для поста"
-    keyboard.append([InlineKeyboardButton(text=toggle, callback_data=tog_cb)])
     keyboard.append(
-        [InlineKeyboardButton(text="↩️ Стандарт каналу", callback_data=reset_cb)]
+        [
+            InlineKeyboardButton(
+                text="Увімкнути для поста" if disabled else "Вимкнути для поста",
+                callback_data=tog_cb,
+                icon_custom_emoji_id=Icon.ok if disabled else Icon.cancel,
+            )
+        ]
     )
     keyboard.append(
-        [InlineKeyboardButton(text="← Назад до поста", callback_data=back_cb)]
+        [
+            InlineKeyboardButton(
+                text="Стандарт каналу",
+                callback_data=reset_cb,
+                icon_custom_emoji_id=Icon.refresh,
+            )
+        ]
+    )
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                text="Назад до поста",
+                callback_data=back_cb,
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
     )
     return InlineKeyboardMarkup(inline_keyboard=keyboard)

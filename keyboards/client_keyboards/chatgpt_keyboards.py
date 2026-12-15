@@ -154,12 +154,12 @@ def get_prompts_keyboard(
             ]
         )
         for p in customs:
-            mark = "⭐ " if p.get("is_favorite") else ""
             rows.append(
                 [
                     InlineKeyboardButton(
-                        text=f"{mark}{p['title'][:40]}",
+                        text=str(p["title"])[:40],
                         callback_data=f"cgpt_pr_{int(p['id'])}",
+                        icon_custom_emoji_id=Icon.star if p.get("is_favorite") else Icon.doc,
                     ),
                     InlineKeyboardButton(
                         text="Видалити",

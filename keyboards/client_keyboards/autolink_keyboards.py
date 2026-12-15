@@ -38,14 +38,12 @@ def channel_sets_keyboard(channel_id: int, sets: list) -> InlineKeyboardMarkup:
     rows = []
     for item in sets:
         set_id, _user, _channel, name, _url, enabled = item
-        mark = "✓ " if enabled else "○ "
-        label = f"{mark}{name}"
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=label[:60],
+                    text=str(name)[:60],
                     callback_data=f"al_set_{set_id}",
-                    icon_custom_emoji_id=Icon.link if enabled else Icon.cancel,
+                    icon_custom_emoji_id=Icon.ok if enabled else Icon.cancel,
                 )
             ]
         )
