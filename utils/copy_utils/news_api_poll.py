@@ -97,10 +97,12 @@ async def deliver_news_item_to_chat(
         if image_url and isinstance(image_url, str) and image_url.startswith("http"):
             raw = await _download_image(image_url)
             if raw:
+                from utils.copy_utils.external_news_deliver import fit_news_caption
+
                 sent = await bot.send_photo(
                     chat_id=int(news_chat_id),
                     photo=BufferedInputFile(raw, filename="news.jpg"),
-                    caption=text[:1024],
+                    caption=fit_news_caption(text),
                     parse_mode="HTML",
                 )
                 preview_ids.append(int(sent.message_id))
@@ -138,6 +140,7 @@ async def deliver_news_item_to_chat(
         bot_username=bot_uname,
         has_spoiler=False,
     )
+    content_mid = photo_mid or (preview_ids[0] if preview_ids else None)
     try:
         ui = await bot.send_message(
             chat_id=int(news_chat_id),
@@ -154,7 +157,13 @@ async def deliver_news_item_to_chat(
                 news_kind="rss",
             ),
             parse_mode="HTML",
+            disable_web_page_preview=True,
             reply_markup=kb,
+            **(
+                {"reply_to_message_id": int(content_mid)}
+                if content_mid is not None
+                else {}
+            ),
         )
         merge_copy_mirror_pending_extras(
             pk,

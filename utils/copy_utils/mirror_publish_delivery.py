@@ -987,7 +987,9 @@ async def publish_news_api_to_targets(
                     else {}
                 )
 
-                if strip_media or (not ch_photo and not photo_bytes):
+                # Always publish as ONE message: photo+caption together, or text alone.
+                has_photo = bool(ch_photo or photo_bytes) and not strip_media
+                if not has_photo:
                     body_fit = (
                         fit_telegram_html(cap0, TELEGRAM_MESSAGE_HTML_MAX)
                         if cap0
@@ -1028,25 +1030,48 @@ async def publish_news_api_to_targets(
                         wm_cache=wm_cache,
                         wm_lock=wm_lock,
                     )
-                    msg_out = await bot.send_photo(
-                        int(channel_id),
-                        photo=BufferedInputFile(out_bytes, filename="news.jpg"),
-                        caption=cap_photo if cap_photo else None,
-                        parse_mode="HTML" if cap_photo else None,
-                        reply_markup=reply_markup,
-                        **reply_kw,
-                        **spoiler_kw,
-                    )
+                    try:
+                        msg_out = await bot.send_photo(
+                            int(channel_id),
+                            photo=BufferedInputFile(out_bytes, filename="news.jpg"),
+                            caption=cap_photo if cap_photo else None,
+                            parse_mode="HTML" if cap_photo else None,
+                            reply_markup=reply_markup,
+                            **reply_kw,
+                            **spoiler_kw,
+                        )
+                    except Exception:
+                        # Caption HTML can fail — retry as one photo+plain caption.
+                        plain = re.sub(r"<[^>]+>", "", cap_photo or "")[:1024]
+                        msg_out = await bot.send_photo(
+                            int(channel_id),
+                            photo=BufferedInputFile(out_bytes, filename="news.jpg"),
+                            caption=plain or None,
+                            reply_markup=reply_markup,
+                            **reply_kw,
+                            **spoiler_kw,
+                        )
                 elif ch_photo:
-                    msg_out = await bot.send_photo(
-                        int(channel_id),
-                        photo=str(ch_photo),
-                        caption=cap_photo if cap_photo else None,
-                        parse_mode="HTML" if cap_photo else None,
-                        reply_markup=reply_markup,
-                        **reply_kw,
-                        **spoiler_kw,
-                    )
+                    try:
+                        msg_out = await bot.send_photo(
+                            int(channel_id),
+                            photo=str(ch_photo),
+                            caption=cap_photo if cap_photo else None,
+                            parse_mode="HTML" if cap_photo else None,
+                            reply_markup=reply_markup,
+                            **reply_kw,
+                            **spoiler_kw,
+                        )
+                    except Exception:
+                        plain = re.sub(r"<[^>]+>", "", cap_photo or "")[:1024]
+                        msg_out = await bot.send_photo(
+                            int(channel_id),
+                            photo=str(ch_photo),
+                            caption=plain or None,
+                            reply_markup=reply_markup,
+                            **reply_kw,
+                            **spoiler_kw,
+                        )
                 else:
                     body_fit = (
                         fit_telegram_html(cap0, TELEGRAM_MESSAGE_HTML_MAX)
@@ -1113,12 +1138,11 @@ async def resolve_news_photo_bytes(
     url = extras.get("news_image_url")
     if isinstance(url, str) and url.startswith("http"):
         try:
-            import httpx
+            from utils.copy_utils.external_news_deliver import download_image_bytes
 
-            async with httpx.AsyncClient(timeout=30) as client:
-                resp = await client.get(url)
-                if resp.status_code == 200 and resp.content:
-                    return resp.content, None
+            raw = await download_image_bytes(url)
+            if raw:
+                return raw, None
         except Exception:
             logger.exception("resolve_news_photo_bytes url download")
     return None, None

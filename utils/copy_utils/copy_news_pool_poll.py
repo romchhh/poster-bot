@@ -131,6 +131,7 @@ async def _deliver_article(
     is_partial: bool,
     article_id: str | None = None,
     seed: bool = False,
+    image_urls: list[str] | None = None,
 ) -> bool:
     text = format_external_news_html(
         title=title or "",
@@ -140,6 +141,12 @@ async def _deliver_article(
         is_partial=is_partial,
         kind="rss",
     )
+    urls: list[str] = []
+    if image_url:
+        urls.append(str(image_url))
+    for u in image_urls or []:
+        if u and str(u) not in urls:
+            urls.append(str(u))
     return await deliver_external_news_to_approve(
         bot,
         owner_uid=user_id,
@@ -149,7 +156,8 @@ async def _deliver_article(
         donor_chat_id=RSS_PSEUDO_DONOR_CHAT_ID,
         donor_title=f"RSS · {source_name or source_id}",
         text_html=text,
-        image_url=image_url,
+        image_url=urls[0] if urls else None,
+        image_urls=urls[1:] if len(urls) > 1 else None,
         extras={
             "news_source_kind": "rss",
             "news_article_id": article_id,
@@ -254,11 +262,12 @@ async def seed_rss_scope_recent(
                 if not key or feed_already_seen("rss", scope_type, scope_id, key):
                     continue
                 body = entry.text or entry.summary or ""
-                image = None
-                for m in entry.media or []:
-                    if getattr(m, "kind", "") == "image" and getattr(m, "url", None):
-                        image = m.url
-                        break
+                images = [
+                    m.url
+                    for m in (entry.media or [])
+                    if getattr(m, "kind", "") == "image" and getattr(m, "url", None)
+                ]
+                image = images[0] if images else None
                 is_partial = len(body) < 80
                 if not _passes_rss_filters(
                     conf=conf,
@@ -270,7 +279,7 @@ async def seed_rss_scope_recent(
                 ):
                     mark_feed_seen("rss", scope_type, scope_id, key)
                     continue
-                bucket.append((src, entry, key, image, is_partial))
+                bucket.append((src, entry, key, images, is_partial))
             if bucket:
                 per_source.append(bucket)
     finally:
@@ -285,7 +294,7 @@ async def seed_rss_scope_recent(
                 break
             if idx >= len(bucket):
                 continue
-            src, entry, key, image, is_partial = bucket[idx]
+            src, entry, key, images, is_partial = bucket[idx]
             progressed = True
             ok = await _deliver_article(
                 bot,
@@ -298,7 +307,8 @@ async def seed_rss_scope_recent(
                 source_name=src.name,
                 source_id=src.id,
                 url=entry.url,
-                image_url=image,
+                image_url=images[0] if images else None,
+                image_urls=images,
                 is_partial=is_partial,
                 seed=True,
             )
@@ -376,6 +386,13 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
                 mark_feed_seen("rss", scope_type, scope_id, key)
                 continue
 
+            img_urls = [
+                m.url
+                for m in (getattr(art, "images", None) or [])
+                if getattr(m, "url", None)
+            ]
+            if art.main_image and art.main_image not in img_urls:
+                img_urls.insert(0, art.main_image)
             ok = await _deliver_article(
                 bot,
                 user_id=user_id,
@@ -387,7 +404,8 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
                 source_name=art.source_name or art.source_id,
                 source_id=art.source_id,
                 url=art.url,
-                image_url=art.main_image,
+                image_url=img_urls[0] if img_urls else None,
+                image_urls=img_urls,
                 is_partial=bool(art.is_partial),
                 article_id=art.id,
             )

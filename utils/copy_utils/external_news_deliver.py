@@ -30,23 +30,45 @@ _UA = (
 
 
 async def download_image_bytes(url: str) -> bytes | None:
+    if not url or not str(url).startswith("http"):
+        return None
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
-            resp = await client.get(url, headers={"User-Agent": _UA})
+            resp = await client.get(str(url), headers={"User-Agent": _UA})
             if resp.status_code != 200 or not resp.content:
                 return None
             raw = resp.content
             if len(raw) < _MIN_IMAGE_BYTES:
                 return None
             ctype = (resp.headers.get("content-type") or "").lower()
+            # Some CDNs omit/lie about content-type — accept JPEG/PNG magic too.
             if ctype and not any(
                 x in ctype for x in ("image/", "octet-stream", "binary")
             ):
-                return None
+                if not (
+                    raw[:3] == b"\xff\xd8\xff"
+                    or raw[:8] == b"\x89PNG\r\n\x1a\n"
+                    or raw[:4] == b"RIFF"
+                ):
+                    return None
             return raw
     except Exception:
         logger.exception("external news image download failed url=%s", (url or "")[:120])
     return None
+
+
+async def download_first_image(urls: list[str] | None) -> tuple[bytes | None, str | None]:
+    """Try several image URLs; return (bytes, winning_url)."""
+    seen: set[str] = set()
+    for raw_url in urls or []:
+        url = (raw_url or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        data = await download_image_bytes(url)
+        if data:
+            return data, url
+    return None, None
 
 
 def _normalize_body(title: str, body: str) -> str:
@@ -138,15 +160,24 @@ def format_external_news_html(
     return "\n\n".join(parts) if parts else "Новина"
 
 
-def _caption_for_photo(full_html: str, title: str, source_name: str, url: str | None, kind: str) -> str:
-    """Prefer full text in caption when it fits; otherwise title only (no source)."""
-    del source_name, url, kind
-    if len(full_html) <= _CAPTION_LIMIT:
-        return full_html
-    title = (title or "").strip()
-    if title:
-        return truncate_html_plain(f"<b>{html.escape(title)}</b>", _CAPTION_LIMIT)
-    return truncate_html_plain(full_html, _CAPTION_LIMIT)
+def fit_news_caption(full_html: str, *, title: str = "") -> str:
+    """Fit news HTML into a single Telegram photo caption (never split to 2 msgs)."""
+    from utils.copy_utils.copy_mirror_bot_delivery import (
+        TELEGRAM_CAPTION_HTML_MAX,
+        fit_telegram_html,
+    )
+
+    text = (full_html or "").strip()
+    if not text:
+        title = (title or "").strip()
+        return f"<b>{html.escape(title)}</b>" if title else "Новина"
+    limit = TELEGRAM_CAPTION_HTML_MAX
+    if len(text) <= limit:
+        return text
+    fitted = fit_telegram_html(text, limit)
+    if fitted:
+        return fitted
+    return truncate_html_plain(text, limit)
 
 
 async def deliver_external_news_to_approve(
@@ -161,13 +192,14 @@ async def deliver_external_news_to_approve(
     text_html: str,
     image_url: str | None = None,
     image_bytes: bytes | None = None,
+    image_urls: list[str] | None = None,
     extras: dict[str, Any] | None = None,
     fingerprint_mid: int = 0,
     title: str | None = None,
     source_name: str | None = None,
     article_url: str | None = None,
 ) -> bool:
-    """Send preview + approve keyboard into news_chat_id (like GEO news)."""
+    """Send ONE preview (photo+caption or text) + approve keyboard into news_chat_id."""
     text = strip_news_source_footer((text_html or "").strip() or "Новина")
     if len(text) > _MESSAGE_LIMIT:
         text = truncate_html_plain(text, _MESSAGE_LIMIT)
@@ -203,20 +235,24 @@ async def deliver_external_news_to_approve(
     preview_ids: list[int] = []
     photo_mid = None
     news_photo_file_id = None
+    used_image_url = image_url if isinstance(image_url, str) else None
+
     raw = image_bytes
-    if raw is None and image_url and str(image_url).startswith("http"):
-        raw = await download_image_bytes(str(image_url))
     if raw is not None and len(raw) < _MIN_IMAGE_BYTES:
         raw = None
+    if raw is None:
+        candidates: list[str] = []
+        if image_url:
+            candidates.append(str(image_url))
+        for u in image_urls or []:
+            if u and str(u) not in candidates:
+                candidates.append(str(u))
+        raw, won = await download_first_image(candidates)
+        if won:
+            used_image_url = won
 
-    caption = _caption_for_photo(
-        text,
-        title=title or "",
-        source_name=source_name or donor_title or "Джерело",
-        url=article_url,
-        kind=kind,
-    )
-    need_full_text_msg = bool(raw) and caption != text
+    # Always one content message: photo+caption together, or text alone.
+    caption = fit_news_caption(text, title=title or "")
 
     try:
         if raw:
@@ -233,12 +269,30 @@ async def deliver_external_news_to_approve(
                     news_photo_file_id = sent.photo[-1].file_id
             except Exception:
                 logger.warning(
-                    "photo deliver failed pending_id=%s — fallback to text",
+                    "photo+caption failed pending_id=%s — retry plain caption",
                     pk,
                     exc_info=True,
                 )
-                raw = None
-                need_full_text_msg = False
+                try:
+                    plain_cap = truncate_html_plain(
+                        re.sub(r"<[^>]+>", "", caption), _CAPTION_LIMIT
+                    )
+                    sent = await bot.send_photo(
+                        chat_id=int(news_chat_id),
+                        photo=BufferedInputFile(raw, filename="news.jpg"),
+                        caption=plain_cap or None,
+                    )
+                    preview_ids.append(int(sent.message_id))
+                    photo_mid = int(sent.message_id)
+                    if getattr(sent, "photo", None):
+                        news_photo_file_id = sent.photo[-1].file_id
+                except Exception:
+                    logger.warning(
+                        "photo deliver failed pending_id=%s — fallback to text",
+                        pk,
+                        exc_info=True,
+                    )
+                    raw = None
 
         if not raw:
             sent = await bot.send_message(
@@ -248,15 +302,6 @@ async def deliver_external_news_to_approve(
                 disable_web_page_preview=True,
             )
             preview_ids.append(int(sent.message_id))
-        elif need_full_text_msg:
-            # Full body under photo when caption was shortened
-            body_msg = await bot.send_message(
-                chat_id=int(news_chat_id),
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-            preview_ids.append(int(body_msg.message_id))
     except Exception:
         logger.exception("deliver external news body failed pending_id=%s", pk)
         return False
@@ -272,6 +317,7 @@ async def deliver_external_news_to_approve(
         bot_username=bot_uname,
         has_spoiler=False,
     )
+    content_mid = photo_mid or (preview_ids[0] if preview_ids else None)
     try:
         ui = await bot.send_message(
             chat_id=int(news_chat_id),
@@ -289,7 +335,13 @@ async def deliver_external_news_to_approve(
                 is_partial=is_partial,
             ),
             parse_mode="HTML",
+            disable_web_page_preview=True,
             reply_markup=kb,
+            **(
+                {"reply_to_message_id": int(content_mid)}
+                if content_mid is not None
+                else {}
+            ),
         )
         payload = {
             "confirmation_message_id": int(ui.message_id),
@@ -298,7 +350,7 @@ async def deliver_external_news_to_approve(
             "preview_message_ids": preview_ids,
             "is_from_news_api": True,
             "news_text": text,
-            "news_image_url": image_url if isinstance(image_url, str) else None,
+            "news_image_url": used_image_url,
             "news_photo_file_id": news_photo_file_id,
             "news_source_name": src_name,
             "news_article_url": str(article_url) if article_url else None,
@@ -307,6 +359,9 @@ async def deliver_external_news_to_approve(
         }
         if extras:
             payload.update(extras)
+            # Keep the resolved image URL if extras overwrote with empty.
+            if used_image_url and not payload.get("news_image_url"):
+                payload["news_image_url"] = used_image_url
         merge_copy_mirror_pending_extras(pk, payload)
     except Exception:
         logger.exception("deliver external news UI failed pending_id=%s", pk)
