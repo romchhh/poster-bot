@@ -140,6 +140,7 @@ def _parse_settings(raw: str | None, defaults: dict[str, Any]) -> dict[str, Any]
         "collect_limit",
         "max_age_hours",
         "min_length",
+        "min_likes",
     ):
         if key in out:
             try:
