@@ -588,7 +588,7 @@ async def send_post_preview(
         from aiogram.exceptions import TelegramBadRequest
         from utils.reply_utils import resolve_reply_to_message_id
         
-        text = post_data.get('text', '')
+        text = post_data.get('text', '') or ""
         media_files = post_data.get('media_files', [])
         media_file_id = post_data.get('media_file_id')
         media_type = post_data.get('media_type')
@@ -596,6 +596,23 @@ async def send_post_preview(
         settings = post_data.get("settings") or {}
         disable_notification = not settings.get("notification", True)
         protect_content = settings.get("content_protection", False)
+        # Telegram caption/text limits are UTF-16 after entity parsing.
+        try:
+            from utils.copy_utils.copy_mirror_bot_delivery import (
+                TELEGRAM_CAPTION_HTML_MAX,
+                TELEGRAM_MESSAGE_HTML_MAX,
+                fit_telegram_html,
+            )
+
+            has_media = bool(media_files) or bool(media_file_id)
+            if text:
+                text = fit_telegram_html(
+                    text,
+                    TELEGRAM_CAPTION_HTML_MAX if has_media else TELEGRAM_MESSAGE_HTML_MAX,
+                )
+        except Exception:
+            if text and (media_files or media_file_id) and len(text) > 1024:
+                text = text[:1024]
         # Reply only when publishing to a channel/group (not private preview draft chat)
         reply_mid = None
         if isinstance(chat_id, int) and chat_id < 0:

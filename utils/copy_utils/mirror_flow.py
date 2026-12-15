@@ -43,8 +43,14 @@ from keyboards.client_keyboards.post_keyboards import (
 )
 from app.runtime import bot
 from states.client_states import PostCreation
-from utils.post_utils import send_post_preview
-from utils.copy_utils.copy_mirror_bot_delivery import caption_html, download_bytes
+from utils.post_utils import deserialize_url_buttons, send_post_preview
+from utils.copy_utils.copy_mirror_bot_delivery import (
+    TELEGRAM_CAPTION_HTML_MAX,
+    TELEGRAM_MESSAGE_HTML_MAX,
+    caption_html,
+    download_bytes,
+    fit_telegram_html,
+)
 from utils.copy_utils.telethon_copy_client import get_telethon_client
 from utils.copy_utils.mirror_publish_delivery import (
     build_news_schedule_payload,
@@ -344,7 +350,7 @@ def _mirror_pending_media_flags(
 
 
 async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
-    """Повертає повну клавіатуру апруву (як у Reposter: нове повідомлення під фото)."""
+    """Повертає повну клавіатуру апруву — спочатку edit in-place, без спаму нових повідомлень."""
     row = get_copy_mirror_pending_publish(pk)
     if not row or str(row[8]) != "pending":
         return
@@ -400,7 +406,34 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
     )
 
     old_cmid = extras.get("confirmation_message_id")
-    # Як у Reposter: після генерації/заміни медіа — нове підтвердження reply до фото
+    # Prefer in-place edit of the sticky confirmation message.
+    if old_cmid:
+        try:
+            await bot.edit_message_text(
+                chat_id=dest_gid,
+                message_id=int(old_cmid),
+                text=text,
+                parse_mode="HTML",
+                reply_markup=kb,
+                disable_web_page_preview=True,
+            )
+            return
+        except TelegramBadRequest as e:
+            err = str(e).lower()
+            if "message is not modified" in err:
+                try:
+                    await bot.edit_message_reply_markup(
+                        chat_id=dest_gid,
+                        message_id=int(old_cmid),
+                        reply_markup=kb,
+                    )
+                    return
+                except TelegramBadRequest:
+                    pass
+            # Message gone / not text — fall through to resend once.
+            logger.debug("restore: in-place edit failed pk=%s: %s", pk, e)
+
+    # Fallback: one new confirmation under the preview photo (only if old mid is dead).
     if pm:
         try:
             if old_cmid:
@@ -432,6 +465,103 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         tl_msgs_hint=tl_list,
         text_override=text,
     )
+
+
+async def mirror_update_approve_preview(
+    bot: Bot,
+    pk: int,
+    html_text: str,
+    *,
+    restore_keyboard: bool = True,
+) -> bool:
+    """Update approve-chat preview (caption or text) in place; optionally refresh sticky KB."""
+    from utils.copy_utils.copy_mirror_bot_delivery import (
+        TELEGRAM_CAPTION_HTML_MAX,
+        TELEGRAM_MESSAGE_HTML_MAX,
+        fit_telegram_html,
+    )
+    from utils.copy_utils.external_news_deliver import fit_news_caption
+
+    row = get_copy_mirror_pending_publish(pk)
+    if not row:
+        return False
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    dest = int(row[7])
+    full = (html_text or "").strip()
+    photo_mid = extras.get("preview_photo_message_id")
+    preview_ids = extras.get("preview_message_ids") or []
+    caption = fit_news_caption(full) if photo_mid else fit_telegram_html(
+        full, TELEGRAM_MESSAGE_HTML_MAX
+    )
+
+    updated = False
+    try:
+        if photo_mid:
+            try:
+                await bot.edit_message_caption(
+                    chat_id=dest,
+                    message_id=int(photo_mid),
+                    caption=caption or None,
+                    parse_mode="HTML",
+                )
+                updated = True
+            except TelegramBadRequest:
+                plain = re.sub(r"<[^>]+>", "", caption or "")
+                plain = fit_telegram_html(html_lib.escape(plain), TELEGRAM_CAPTION_HTML_MAX)
+                await bot.edit_message_caption(
+                    chat_id=dest,
+                    message_id=int(photo_mid),
+                    caption=plain or None,
+                )
+                updated = True
+        elif preview_ids:
+            await bot.edit_message_text(
+                chat_id=dest,
+                message_id=int(preview_ids[0]),
+                text=caption or "·",
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            updated = True
+    except Exception:
+        logger.exception("mirror_update_approve_preview failed pk=%s", pk)
+        updated = False
+
+    if restore_keyboard and str(row[8]) == "pending":
+        try:
+            await mirror_restore_group_confirmation(bot, pk)
+        except Exception:
+            logger.exception("mirror_update_approve_preview restore pk=%s", pk)
+    return updated
+
+
+async def mirror_sync_editor_draft_to_approve(
+    bot: Bot,
+    pk: int,
+    post_data: dict,
+) -> None:
+    """Push editor draft text/media flags into pending extras + approve preview."""
+    text = str((post_data or {}).get("text") or "")
+    media = list((post_data or {}).get("media_files") or [])
+    settings = (post_data or {}).get("settings") or {}
+    patch: dict = {"replaced_text_html": text}
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    if extras_is_news_api(extras):
+        patch["news_text"] = text
+    if media and media[0].get("type") == "photo" and media[0].get("file_id"):
+        patch["replaced_photo_file_id"] = str(media[0]["file_id"])
+        patch["strip_media"] = False
+    elif not media:
+        patch["strip_media"] = True
+    if "has_spoiler" in settings:
+        patch["has_spoiler"] = bool(settings.get("has_spoiler"))
+    merge_copy_mirror_pending_extras(pk, patch)
+    # Keep status editing — only refresh preview body, not full approve KB.
+    row = get_copy_mirror_pending_publish(pk)
+    if row and str(row[8]) in ("pending", "editing"):
+        await mirror_update_approve_preview(
+            bot, pk, text, restore_keyboard=(str(row[8]) == "pending")
+        )
 
 
 async def short_summary_uk_async(plain: str) -> str:
@@ -1817,25 +1947,47 @@ async def mirror_open_editor_from_pending_start(
         )
 
     ub_raw = pdata.get("url_buttons") or extras.get("url_buttons") or ""
+    if isinstance(ub_raw, str) and ub_raw.strip():
+        try:
+            url_buttons = deserialize_url_buttons(ub_raw) or []
+        except Exception:
+            url_buttons = []
+    elif isinstance(ub_raw, list):
+        url_buttons = ub_raw
+    else:
+        url_buttons = []
+
+    raw_text = str(pdata.get("text") or "")
+    media_files = list(pdata.get("media_files") or [])
+    # Fit like approve delivery so rich preview never hits caption-too-long.
+    if media_files:
+        fitted_text = fit_telegram_html(raw_text, TELEGRAM_CAPTION_HTML_MAX)
+    else:
+        fitted_text = fit_telegram_html(raw_text, TELEGRAM_MESSAGE_HTML_MAX)
+
+    settings = {
+        "notification": True,
+        "pin_message": False,
+        "disable_comments": False,
+        **(pdata.get("settings") or {}),
+    }
+    if extras.get("has_spoiler"):
+        settings["has_spoiler"] = True
+
     post_data: dict = {
-        "text": pdata.get("text") or "",
-        "media_files": list(pdata.get("media_files") or []),
-        "url_buttons": [],
+        "text": fitted_text,
+        "media_files": media_files,
+        "url_buttons": url_buttons,
         "url_buttons_raw_text": ub_raw if isinstance(ub_raw, str) else "",
         "url_buttons_entities": [],
-        "settings": {
-            "notification": True,
-            "pin_message": False,
-            "disable_comments": False,
-            **(pdata.get("settings") or {}),
-        },
+        "settings": settings,
     }
 
     await state.clear()
     preview_ids: list[int] = []
     chat_id = message.chat.id
     try:
-        await send_post_preview(
+        preview_msg = await send_post_preview(
             bot, chat_id, post_data, preview_message_ids=preview_ids
         )
     except Exception:
@@ -1848,21 +2000,43 @@ async def mirror_open_editor_from_pending_start(
         await message.answer("❌ Не вдалося зібрати превʼю поста.")
         return True
 
+    # If send_post_preview swallowed BadRequest and returned an error text bubble,
+    # treat as failure (no real media/text draft).
+    err_bubble = False
+    if preview_msg and getattr(preview_msg, "text", None):
+        t = preview_msg.text or ""
+        if "Помилка Telegram" in t or "Помилка в URL" in t:
+            err_bubble = True
+    if err_bubble or not preview_ids:
+        set_copy_mirror_pending_publish_status(int(pk), "pending")
+        try:
+            await mirror_restore_group_confirmation(bot, int(pk))
+        except Exception:
+            logger.exception("editor open restore bad preview pk=%s", pk)
+        await message.answer(
+            "❌ Не вдалося показати rich-превʼю (занадто довгий текст або медіа).\n"
+            "Спробуйте ще раз або скоротіть текст у джерелі.",
+            parse_mode="HTML",
+        )
+        return True
+
+    # Sticky editor controls under the rich preview (one message, edited in place later).
+    control = await message.answer(
+        f"{E.sign} <b>Редагування копії</b> · зміни одразу в апруві\n"
+        "«Далі» → публікація / планування · Скасувати → назад до апруву",
+        parse_mode="HTML",
+        reply_markup=get_post_editing_keyboard(post_data),
+    )
+    preview_ids.append(int(control.message_id))
+
     await state.update_data(
         selected_channels=list(targets),
         post_data=post_data,
         mirror_source_pending_pk=int(pk),
+        post_editing_control_message_id=int(control.message_id),
         **{_POST_PREVIEW_IDS_KEY: preview_ids},
     )
     await state.set_state(PostCreation.editing_post)
-
-    await message.answer(
-        f"{E.sign} <b>Редагування поста з копії</b>\n\n"
-        "Нижче — контент як у групі підтвердження. Після змін — «Далі» → публікація або планування.\n"
-        "Скасування поверне апрув у групі.",
-        parse_mode="HTML",
-        reply_markup=get_post_editing_keyboard(post_data),
-    )
     return True
 
 

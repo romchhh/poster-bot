@@ -574,30 +574,12 @@ async def chatgpt_apply_to_pending(callback: types.CallbackQuery, state: FSMCont
     else:
         merge_copy_mirror_pending_extras(int(pk), {"replaced_text_html": safe_html})
 
-    # Оновити прев’ю в групі якщо можливо
-    dest = int(row[7])
-    preview_ids = extras.get("preview_message_ids") or []
-    photo_mid = extras.get("preview_photo_message_id")
-    try:
-        if photo_mid:
-            await callback.bot.edit_message_caption(
-                chat_id=dest,
-                message_id=int(photo_mid),
-                caption=safe_html[:1024],
-                parse_mode="HTML",
-            )
-        elif preview_ids:
-            await callback.bot.edit_message_text(
-                chat_id=dest,
-                message_id=int(preview_ids[0]),
-                text=safe_html,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-    except Exception:
-        logger.debug("preview update after chatgpt apply failed", exc_info=True)
+    from utils.copy_utils.mirror_flow import mirror_update_approve_preview
 
-    await callback.answer("Текст вставлено в апрув ✓", show_alert=True)
-    await callback.message.answer(
-        f"{E.ok} Текст оновлено в чаті апруву. Можете повернутись і натиснути «Так, опублікувати»."
+    ok = await mirror_update_approve_preview(
+        callback.bot, int(pk), safe_html, restore_keyboard=True
+    )
+    await callback.answer(
+        "Текст оновлено в апруві ✓" if ok else "Збережено, але превʼю не оновилось",
+        show_alert=True,
     )

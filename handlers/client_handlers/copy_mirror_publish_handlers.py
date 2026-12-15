@@ -276,20 +276,26 @@ async def mirror_improve_quick(callback: types.CallbackQuery):
         await callback.answer("Джерело втрачено — відкрийте знову.", show_alert=True)
         return
 
-    await callback.answer("Генерую…")
-    status = await callback.message.answer(f"{E.spark} Покращую текст…")
-    # Білимо з балансу власника копії (як auto ai_rewrite на апруві)
+    await callback.answer()
+    # Soft status on the sticky confirmation (no new spam messages).
+    try:
+        await callback.message.edit_text(
+            f"{E.spark} <b>Покращую текст…</b>",
+            parse_mode="HTML",
+            reply_markup=None,
+        )
+    except Exception:
+        pass
     improved, err = await one_shot_improve(
         int(row[1]),
         source or source_html,
         source_html=source_html or None,
     )
-    try:
-        await status.delete()
-    except Exception:
-        pass
     if err or not improved:
-        await callback.message.answer(f"❌ {html_lib.escape(err or 'Помилка')}", parse_mode="HTML")
+        await mirror_restore_group_confirmation(bot, pk)
+        await callback.message.answer(
+            f"❌ {html_lib.escape(err or 'Помилка')}", parse_mode="HTML"
+        )
         return
 
     safe = mirror_improve_result_to_html(source_html, improved)
@@ -298,49 +304,11 @@ async def mirror_improve_quick(callback: types.CallbackQuery):
         patch["news_text"] = safe
     merge_copy_mirror_pending_extras(pk, patch)
 
-    from utils.copy_utils.external_news_deliver import fit_news_caption
+    from utils.copy_utils.mirror_flow import mirror_update_approve_preview
 
-    dest = int(row[7])
-    photo_mid = extras.get("preview_photo_message_id")
-    preview_ids = extras.get("preview_message_ids") or []
-    caption = fit_news_caption(safe)
-    try:
-        if photo_mid:
-            await bot.edit_message_caption(
-                chat_id=dest,
-                message_id=int(photo_mid),
-                caption=caption,
-                parse_mode="HTML",
-            )
-        elif preview_ids:
-            await bot.edit_message_text(
-                chat_id=dest,
-                message_id=int(preview_ids[0]),
-                text=safe,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
-    except TelegramBadRequest:
-        # Do not split into a second body message — keep one preview unit.
-        try:
-            if photo_mid:
-                plain = re.sub(r"<[^>]+>", "", caption)[:1024]
-                await bot.edit_message_caption(
-                    chat_id=dest,
-                    message_id=int(photo_mid),
-                    caption=plain or None,
-                )
-            else:
-                await callback.answer("Не вдалося оновити превʼю", show_alert=True)
-                await mirror_restore_group_confirmation(bot, pk)
-                return
-        except Exception:
-            await callback.answer("Не вдалося оновити превʼю", show_alert=True)
-            await mirror_restore_group_confirmation(bot, pk)
-            return
-
-    await mirror_restore_group_confirmation(bot, pk)
-    await callback.message.answer(f"{E.ok} Текст оновлено. Можна публікувати.")
+    ok = await mirror_update_approve_preview(bot, pk, safe, restore_keyboard=True)
+    if not ok:
+        await mirror_restore_group_confirmation(bot, pk)
 
 
 @router.callback_query(F.data.startswith("cpyaitc_"))
@@ -493,20 +461,20 @@ async def mirror_reply_link_mode(callback: types.CallbackQuery, state: FSMContex
     pk = int(callback.data.removeprefix("cpymrlink_"))
     await state.set_state(MirrorApproveExtras.waiting_reply_link)
     await state.update_data(mirror_extras_pk=pk)
-    await callback.message.answer(
-        "↩️ Надішліть посилання <code>t.me/…/123</code> або <code>t.me/c/…/123</code>.",
-        parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="✕ Скасувати",
-                        callback_data=f"cpymxcan_{pk}",
-                    )
-                ]
-            ]
-        ),
+    prompt = (
+        "↩️ Надішліть посилання <code>t.me/…/123</code> або <code>t.me/c/…/123</code>."
     )
+    cancel_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✕ Скасувати", callback_data=f"cpymxcan_{pk}")]
+        ]
+    )
+    try:
+        await callback.message.edit_text(
+            prompt, parse_mode="HTML", reply_markup=cancel_kb
+        )
+    except Exception:
+        await callback.message.answer(prompt, parse_mode="HTML", reply_markup=cancel_kb)
     await callback.answer()
 
 
@@ -542,9 +510,8 @@ async def mirror_reply_pick_post(callback: types.CallbackQuery, state: FSMContex
         },
     )
     await state.clear()
-    await callback.message.answer("✅ Reply збережено для цієї копії.")
     await mirror_restore_group_confirmation(bot, pk)
-    await callback.answer()
+    await callback.answer("Reply збережено ✓")
 
 
 @router.message(MirrorApproveExtras.waiting_reply_link, F.text)
@@ -557,7 +524,10 @@ async def mirror_reply_save(message: types.Message, state: FSMContext):
         return
     merge_copy_mirror_pending_extras(int(pk), {"reply_to_link": link})
     await state.clear()
-    await message.answer("✅ Reply збережено для цієї копії.")
+    try:
+        await message.delete()
+    except Exception:
+        pass
     await mirror_restore_group_confirmation(bot, int(pk))
 
 
@@ -573,22 +543,22 @@ async def mirror_url_start(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.set_state(MirrorApproveExtras.waiting_url_buttons)
     await state.update_data(mirror_extras_pk=pk)
-    await callback.message.answer(
+    prompt = (
         "🔗 Надішліть кнопки у форматі:\n"
         "<code>Текст - https://example.com</code>\n"
-        "Кілька в ряд через | , новий ряд — з нового рядка.",
-        parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="✕ Скасувати",
-                        callback_data=f"cpymxcan_{pk}",
-                    )
-                ]
-            ]
-        ),
+        "Кілька в ряд через | , новий ряд — з нового рядка."
     )
+    cancel_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✕ Скасувати", callback_data=f"cpymxcan_{pk}")]
+        ]
+    )
+    try:
+        await callback.message.edit_text(
+            prompt, parse_mode="HTML", reply_markup=cancel_kb
+        )
+    except Exception:
+        await callback.message.answer(prompt, parse_mode="HTML", reply_markup=cancel_kb)
     await callback.answer()
 
 
@@ -597,15 +567,15 @@ async def mirror_extras_cancel(callback: types.CallbackQuery, state: FSMContext)
     """Скасування FSM-вводів з апруву (reply / URL / image query)."""
     pk = int(callback.data.removeprefix("cpymxcan_"))
     await state.clear()
-    try:
-        await callback.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        pass
-    await callback.message.answer("Скасовано.")
     row = get_copy_mirror_pending_publish(pk)
     if row and str(row[8]) == "pending":
         await mirror_restore_group_confirmation(bot, pk)
-    await callback.answer()
+    else:
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await callback.answer("Скасовано")
 
 
 @router.callback_query(F.data.regexp(r"^cpymspl_\d+$"))
@@ -621,6 +591,35 @@ async def mirror_toggle_spoiler(callback: types.CallbackQuery):
     extras = get_copy_mirror_pending_extras(pk)
     new_flag = not bool(extras.get("has_spoiler"))
     merge_copy_mirror_pending_extras(pk, {"has_spoiler": new_flag})
+
+    # Apply spoiler to the approve preview photo immediately when we have a file_id.
+    photo_mid = extras.get("preview_photo_message_id")
+    file_id = extras.get("replaced_photo_file_id")
+    if photo_mid and file_id:
+        try:
+            from aiogram.types import InputMediaPhoto
+            from utils.copy_utils.external_news_deliver import fit_news_caption
+
+            cap = fit_news_caption(
+                str(
+                    extras.get("replaced_text_html")
+                    or extras.get("news_text")
+                    or ""
+                )
+            )
+            await bot.edit_message_media(
+                chat_id=int(row[7]),
+                message_id=int(photo_mid),
+                media=InputMediaPhoto(
+                    media=str(file_id),
+                    caption=cap or None,
+                    parse_mode="HTML",
+                    has_spoiler=new_flag,
+                ),
+            )
+        except Exception:
+            logger.debug("spoiler preview update failed pk=%s", pk, exc_info=True)
+
     await mirror_refresh_ui_kb(int(row[7]), pk=pk, extras=None)
     await callback.answer("Спойлер увімкнено" if new_flag else "Спойлер вимкнено")
 
@@ -695,6 +694,7 @@ async def _mirror_render_wm_ui(callback: types.CallbackQuery, pk: int) -> bool:
         bool(layout.get("video_enabled")),
     )
     text = _mirror_wm_status_text(layout)
+    # Prefer editing the sticky approve confirmation in place (no new WM spam).
     if callback.message.photo:
         try:
             await callback.message.edit_caption(
@@ -703,6 +703,13 @@ async def _mirror_render_wm_ui(callback: types.CallbackQuery, pk: int) -> bool:
             return True
         except Exception:
             pass
+    try:
+        await callback.message.edit_text(
+            text, parse_mode="HTML", reply_markup=kb
+        )
+        return True
+    except Exception:
+        pass
     if preview:
         await callback.message.answer_photo(
             photo=BufferedInputFile(preview, filename="wm.jpg"),
@@ -710,11 +717,6 @@ async def _mirror_render_wm_ui(callback: types.CallbackQuery, pk: int) -> bool:
             parse_mode="HTML",
             reply_markup=kb,
         )
-        try:
-            if callback.message.photo:
-                await callback.message.delete()
-        except Exception:
-            pass
     else:
         await callback.message.answer(text, parse_mode="HTML", reply_markup=kb)
     return True
@@ -817,12 +819,20 @@ async def mirror_post_wm_reset(callback: types.CallbackQuery):
 async def mirror_post_wm_back(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpymwmback_"))
     row = get_copy_mirror_pending_publish(pk)
-    if row:
-        await mirror_refresh_ui_kb(int(row[7]), pk=pk, extras=None)
-    try:
-        await callback.message.delete()
-    except Exception:
-        pass
+    extras = get_copy_mirror_pending_extras(pk) if row else {}
+    cmid = (extras or {}).get("confirmation_message_id")
+    # If WM UI is on the sticky confirmation — restore it. If it was a separate
+    # photo bubble — delete that bubble and refresh the sticky KB.
+    if cmid and callback.message and int(callback.message.message_id) == int(cmid):
+        if row and str(row[8]) == "pending":
+            await mirror_restore_group_confirmation(bot, pk)
+    else:
+        try:
+            await callback.message.delete()
+        except Exception:
+            pass
+        if row and str(row[8]) == "pending":
+            await mirror_restore_group_confirmation(bot, pk)
     await callback.answer()
 
 
@@ -838,8 +848,28 @@ async def mirror_image_search_start(callback: types.CallbackQuery, state: FSMCon
         return
     await state.set_state(MirrorApproveExtras.waiting_image_query)
     await state.update_data(mirror_extras_pk=pk)
+    prompt = "🔍 Надішліть пошуковий запит (3–5 зображень, <b>0.3</b> токена)."
+    try:
+        await callback.message.edit_text(
+            prompt,
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="✕ Скасувати",
+                            callback_data=f"cpymxcan_{pk}",
+                        )
+                    ]
+                ]
+            ),
+        )
+        await callback.answer()
+        return
+    except Exception:
+        pass
     await callback.message.answer(
-        "🔍 Надішліть пошуковий запит (3–5 зображень, <b>0.3</b> токена).",
+        prompt,
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
@@ -1027,7 +1057,10 @@ async def mirror_url_save(message: types.Message, state: FSMContext):
     serialized = serialize_url_buttons(buttons)
     merge_copy_mirror_pending_extras(int(pk), {"url_buttons": serialized})
     await state.clear()
-    await message.answer("✅ Кнопки збережено — підуть у публікацію.")
+    try:
+        await message.delete()
+    except Exception:
+        pass
     await mirror_restore_group_confirmation(bot, int(pk))
 
 

@@ -61,6 +61,7 @@ from states.client_states import PostCreation, PostEditing
 
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 # ID повідомлень чернеткового превʼю в особистому чаті (для видалення перед новим превʼю)
 _POST_EDITING_PREVIEW_IDS_KEY = "post_editing_preview_message_ids"
@@ -233,6 +234,7 @@ async def _replace_editing_post_preview(
             await bot.delete_message(chat_id=chat_id, message_id=mid)
         except Exception:
             pass
+    # Control message was among preview ids — will be recreated by the caller.
     new_ids: list = []
     try:
         await send_post_preview(
@@ -240,7 +242,49 @@ async def _replace_editing_post_preview(
         )
     except Exception as e:
         print(f"Помилка превʼю (чернетка): {e}")
-    await state.update_data(**{_POST_EDITING_PREVIEW_IDS_KEY: new_ids})
+    await state.update_data(
+        **{_POST_EDITING_PREVIEW_IDS_KEY: new_ids},
+        post_editing_control_message_id=None,
+    )
+
+    mpk = data.get("mirror_source_pending_pk")
+    if mpk:
+        try:
+            from utils.copy_utils.mirror_flow import mirror_sync_editor_draft_to_approve
+
+            await mirror_sync_editor_draft_to_approve(bot, int(mpk), post_data)
+        except Exception:
+            logger.exception("sync editor draft to approve pk=%s", mpk)
+
+
+async def _ensure_editing_control_message(
+    *,
+    bot,
+    chat_id: int,
+    state: FSMContext,
+    post_data: dict,
+    hint: str | None = None,
+) -> None:
+    """One sticky control message with editor keyboard under the rich preview."""
+    data = await state.get_data()
+    kb = get_post_editing_keyboard(post_data)
+    text = hint or (
+        f"{E.sign} <b>Редагування копії</b> · зміни в апруві"
+        if data.get("mirror_source_pending_pk")
+        else post_msg.EDITOR_HINT
+    )
+    control = await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
+    ids = list((await state.get_data()).get(_POST_EDITING_PREVIEW_IDS_KEY) or [])
+    ids.append(int(control.message_id))
+    await state.update_data(
+        post_editing_control_message_id=int(control.message_id),
+        **{_POST_EDITING_PREVIEW_IDS_KEY: ids},
+    )
 
 
 def _transient_publish_error(error: str | None) -> bool:
@@ -1059,11 +1103,20 @@ async def post_reply_cancel(callback: types.CallbackQuery, state: FSMContext):
 async def edit_text_callback(callback: types.CallbackQuery, state: FSMContext):
     if await _require_post_draft(callback, state) is None:
         return
-    await callback.message.edit_text(
-        text=f"{E.sign} <b>Редагування тексту</b>\n\nНадішліть новий текст поста:",
-        parse_mode="HTML",
-        reply_markup=get_step_cancel_keyboard(),
+    prompt = (
+        f"{E.sign} <b>Редагування тексту</b>\n\n"
+        "Надішліть новий текст поста (HTML/розмітка збережеться):"
     )
+    kb = get_step_cancel_keyboard()
+    try:
+        # Control message is text — edit in place. Photo preview stays above.
+        await callback.message.edit_text(
+            text=prompt,
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+    except Exception:
+        await callback.message.answer(prompt, parse_mode="HTML", reply_markup=kb)
     await state.set_state(PostCreation.waiting_for_text)
     await callback.answer()
 
@@ -1077,17 +1130,12 @@ async def process_new_text(message: types.Message, state: FSMContext):
 
     post_data['text'] = message_to_html(message)
     await state.update_data(post_data=post_data)
-    
-    # Показуємо тільки превʼю
-    await _replace_editing_post_preview(bot, message.chat.id, post_data, state)
 
-    # Одразу клавіатуру редагування
-    await message.answer(
-        text=post_msg.EDITOR_HINT,
-        parse_mode="HTML",
-        reply_markup=get_post_editing_keyboard(post_data)
+    # Rich preview (same fitting rules as approve / create-post) + sticky controls
+    await _replace_editing_post_preview(bot, message.chat.id, post_data, state)
+    await _ensure_editing_control_message(
+        bot=bot, chat_id=message.chat.id, state=state, post_data=post_data
     )
-    
     await state.set_state(PostCreation.editing_post)
 
 
@@ -1986,9 +2034,14 @@ async def toggle_post_spoiler(callback: types.CallbackQuery, state: FSMContext):
         )
 
     await _replace_editing_post_preview(bot, callback.message.chat.id, post_data, state)
-    await callback.message.edit_reply_markup(reply_markup=get_post_editing_keyboard(post_data))
+    await _ensure_editing_control_message(
+        bot=bot,
+        chat_id=callback.message.chat.id,
+        state=state,
+        post_data=post_data,
+    )
     await callback.answer(
-        "🔒 Спойлер увімкнено (для публікації)" if new_flag else "🔓 Спойлер вимкнено"
+        "Спойлер увімкнено" if new_flag else "Спойлер вимкнено"
     )
 
 
@@ -2030,9 +2083,24 @@ async def toggle_setting(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(post_data=post_data)
     if restored_format:
         await _replace_editing_post_preview(bot, callback.message.chat.id, post_data, state)
-    await callback.message.edit_reply_markup(
-        reply_markup=get_post_editing_keyboard(post_data)
-    )
+        await _ensure_editing_control_message(
+            bot=bot,
+            chat_id=callback.message.chat.id,
+            state=state,
+            post_data=post_data,
+        )
+    else:
+        try:
+            await callback.message.edit_reply_markup(
+                reply_markup=get_post_editing_keyboard(post_data)
+            )
+        except Exception:
+            await _ensure_editing_control_message(
+                bot=bot,
+                chat_id=callback.message.chat.id,
+                state=state,
+                post_data=post_data,
+            )
     await callback.answer("Оновлено")
 
 

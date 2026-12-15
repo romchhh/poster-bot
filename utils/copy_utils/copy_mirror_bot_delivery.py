@@ -37,8 +37,18 @@ except ImportError:  # pragma: no cover
 logger = logging.getLogger(__name__)
 
 TELEGRAM_CAPTION_HTML_MAX = 1024
-TELEGRAM_MESSAGE_HTML_MAX = 3900
+TELEGRAM_MESSAGE_HTML_MAX = 4096
 TAG_RE = re.compile(r"<[^>]+>")
+
+
+def utf16_len(s: str) -> int:
+    """Telegram Bot API counts message/caption length in UTF-16 code units."""
+    return len((s or "").encode("utf-16-le")) // 2
+
+
+def plain_text_utf16_len(html: str) -> int:
+    """Visible text length after stripping HTML tags (UTF-16), as Telegram parses entities."""
+    return utf16_len(TAG_RE.sub("", html or ""))
 
 
 class _TelegramOpenTagStack(HTMLParser):
@@ -123,16 +133,25 @@ def _stack_after_feed(fragment: str) -> list[str] | None:
 
 
 def fit_telegram_html(html: str, limit: int) -> str:
-    """Підганяє HTML під ліміт Bot API без обрізання посередині тегів (typical caption 1024)."""
+    """Fit HTML under Telegram's *parsed* UTF-16 length limit without cutting mid-tag.
+
+    Bot API measures caption/text after entity parsing in UTF-16 code units
+    (emoji outside BMP count as 2). Raw ``len(html)`` is not enough.
+    """
     if not html or not html.strip():
         return ""
     html = html.strip()
 
-    fast_stack = _stack_after_feed(html)
-    if fast_stack is not None and len(html + _suffix_close_stack(fast_stack)) <= limit:
-        return html + _suffix_close_stack(fast_stack)
+    def _ok(fixed: str) -> bool:
+        return plain_text_utf16_len(fixed) <= limit
 
-    best_plain = ""
+    fast_stack = _stack_after_feed(html)
+    if fast_stack is not None:
+        fixed = html + _suffix_close_stack(fast_stack)
+        if _ok(fixed):
+            return fixed
+
+    best = ""
     lo, hi = 0, len(html)
     while lo <= hi:
         mid = (lo + hi) // 2
@@ -142,20 +161,26 @@ def fit_telegram_html(html: str, limit: int) -> str:
             hi = mid - 1
             continue
         fixed = cand + _suffix_close_stack(stack)
-        if len(fixed) <= limit:
-            best_plain = fixed
+        if _ok(fixed):
+            best = fixed
             lo = mid + 1
         else:
             hi = mid - 1
 
-    if best_plain:
-        return best_plain
+    if best:
+        return best
 
-    take = html[: max(0, min(len(html), limit))]
-    take = html_lib.escape(take)
-    if len(take) > limit:
-        take = take[:limit]
-    return take
+    # Last resort: escape plain and trim by UTF-16 code units.
+    plain = TAG_RE.sub("", html)
+    raw = plain.encode("utf-16-le")
+    cut = raw[: max(0, limit) * 2]
+    if len(cut) % 2:
+        cut = cut[:-1]
+    if len(cut) >= 2:
+        unit = int.from_bytes(cut[-2:], "little")
+        if 0xD800 <= unit <= 0xDBFF:
+            cut = cut[:-2]
+    return html_lib.escape(cut.decode("utf-16-le", errors="ignore"))
 
 
 def caption_html(message) -> str:

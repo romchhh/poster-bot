@@ -166,6 +166,7 @@ def fit_news_caption(full_html: str, *, title: str = "") -> str:
     from utils.copy_utils.copy_mirror_bot_delivery import (
         TELEGRAM_CAPTION_HTML_MAX,
         fit_telegram_html,
+        plain_text_utf16_len,
     )
 
     text = (full_html or "").strip()
@@ -173,7 +174,7 @@ def fit_news_caption(full_html: str, *, title: str = "") -> str:
         title = (title or "").strip()
         return f"<b>{html.escape(title)}</b>" if title else "Новина"
     limit = TELEGRAM_CAPTION_HTML_MAX
-    if len(text) <= limit:
+    if plain_text_utf16_len(text) <= limit:
         return text
     fitted = fit_telegram_html(text, limit)
     if fitted:
