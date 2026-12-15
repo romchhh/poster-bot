@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import logging
 import re
 
 from aiogram import F, Router, types
@@ -44,6 +45,7 @@ from utils.copy_utils.copy_news_pool_poll import ensure_rss_subscriber
 from utils.copy_utils.copy_threads_poll import threads_runtime_status, threads_session_ready
 from utils.ui_emoji import E
 
+logger = logging.getLogger(__name__)
 router = Router()
 
 _SPLIT_RE = re.compile(r"[,;\n]+")
@@ -373,8 +375,9 @@ async def rss_enable(callback: types.CallbackQuery, state: FSMContext):
     try:
         await ensure_rss_subscriber(callback.from_user.id, scope_type, scope_id)
     except Exception:
-        pass
+        logger.exception("ensure_rss_subscriber failed")
     seeded = 0
+    seed_err = None
     if info and info.get("news_chat_id"):
         try:
             from utils.copy_utils.copy_news_pool_poll import seed_rss_scope_recent
@@ -388,13 +391,18 @@ async def rss_enable(callback: types.CallbackQuery, state: FSMContext):
                 selected_sources=sources,
                 limit=int(_rss_conf(info).get("seed_on_enable", 3)),
             )
-        except Exception:
-            pass
+        except Exception as e:
+            seed_err = str(e)[:80]
+            logger.exception("RSS seed failed")
     await _show_rss_screen(callback, state, scope_type, scope_id, sources)
     if seeded:
-        await callback.answer(f"RSS увімкнено · надіслано {seeded}")
+        await callback.answer(f"База новин увімкнена · надіслано {seeded}")
+    elif seed_err:
+        await callback.answer(
+            f"Увімкнено, але старт не вдався: {seed_err}", show_alert=True
+        )
     else:
-        await callback.answer("RSS увімкнено")
+        await callback.answer("База новин увімкнена")
 
 
 @router.callback_query(F.data.startswith("cpy_rss_off_"))

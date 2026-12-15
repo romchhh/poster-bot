@@ -277,7 +277,6 @@ async def seed_rss_scope_recent(
                     image_url=image,
                     is_partial=is_partial,
                 ):
-                    mark_feed_seen("rss", scope_type, scope_id, key)
                     continue
                 bucket.append((src, entry, key, images, is_partial))
             if bucket:
@@ -353,10 +352,14 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
         cap = max(1, int(conf.get("max_per_poll") or MAX_SEND_PER_SCOPE))
 
         sub = _subscriber_id(user_id, scope_type, scope_id)
+        want_partial = bool(conf.get("include_partial", False))
         try:
             await pool.register_subscriber(sub)
             articles = await pool.fetch_pending(
-                sub, source_ids=selected, limit=cap * 3
+                sub,
+                source_ids=selected,
+                limit=cap * 5,
+                include_partial=want_partial,
             )
         except Exception:
             logger.exception("RSS fetch_pending failed scope=%s:%s", scope_type, scope_id)
@@ -374,18 +377,6 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
 
             src = pool.sources.get(art.source_id)
             group = getattr(src, "group", "") if src else ""
-            if not _passes_rss_filters(
-                conf=conf,
-                source_group=group or "",
-                title=art.title or "",
-                body=art.body or "",
-                image_url=art.main_image,
-                is_partial=bool(art.is_partial),
-            ):
-                sent_batch.append(art)
-                mark_feed_seen("rss", scope_type, scope_id, key)
-                continue
-
             img_urls = [
                 m.url
                 for m in (getattr(art, "images", None) or [])
@@ -393,6 +384,24 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
             ]
             if art.main_image and art.main_image not in img_urls:
                 img_urls.insert(0, art.main_image)
+            image_url = img_urls[0] if img_urls else None
+
+            if not _passes_rss_filters(
+                conf=conf,
+                source_group=group or "",
+                title=art.title or "",
+                body=art.body or "",
+                image_url=image_url,
+                is_partial=bool(art.is_partial),
+            ):
+                # Partials may upgrade later → soft-skip (stay undelivered).
+                # Other filters won't improve after hydrate → consume so queue
+                # does not stall on ukraine/min_body/require_image rejects.
+                if bool(art.is_partial) and not want_partial:
+                    continue
+                sent_batch.append(art)
+                continue
+
             ok = await _deliver_article(
                 bot,
                 user_id=user_id,
@@ -404,7 +413,7 @@ async def poll_copy_news_rss_once(bot: Bot) -> int:
                 source_name=art.source_name or art.source_id,
                 source_id=art.source_id,
                 url=art.url,
-                image_url=img_urls[0] if img_urls else None,
+                image_url=image_url,
                 image_urls=img_urls,
                 is_partial=bool(art.is_partial),
                 article_id=art.id,

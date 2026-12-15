@@ -128,16 +128,29 @@ class NewsPool:
         """Викликати при підключенні папки: отримувати будемо лише новини ПІСЛЯ цього моменту."""
         return await asyncio.to_thread(self.storage.ensure_subscriber, subscriber_id)
 
-    async def fetch_pending(self, subscriber_id: str, source_ids: Sequence[str] | None = None,
-                            limit: int = 50) -> list[Article]:
+    async def fetch_pending(
+        self,
+        subscriber_id: str,
+        source_ids: Sequence[str] | None = None,
+        limit: int = 50,
+        *,
+        include_partial: bool | None = None,
+    ) -> list[Article]:
         """Нові події для папки з урахуванням обраних джерел.
 
         Для кожної події повертається одна стаття — найраніша серед обраних джерел папки,
         тож папка, підписана лише на Reuters, не втратить новину, яку «забрала» BBC.
+
+        include_partial: None → PoolSettings.deliver_partial; False skips partials at SQL
+        so per-scope «без анонсів» does not clog the delivery queue.
         """
         ids = list(source_ids) if source_ids else list(self.sources)
+        want_partial = (
+            self.s.deliver_partial if include_partial is None else bool(include_partial)
+        )
         arts = await asyncio.to_thread(
-            self.storage.pending_for, subscriber_id, ids, limit, self.s.deliver_partial)
+            self.storage.pending_for, subscriber_id, ids, limit, want_partial
+        )
         out: list[Article] = []
         for a in arts:
             if not a.hydrated and a.source_id in self.sources:

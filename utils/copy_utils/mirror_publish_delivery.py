@@ -636,6 +636,7 @@ async def publish_mirror_messages_to_targets(
                         int(channel_id),
                         body_fit,
                         parse_mode="HTML",
+                        disable_web_page_preview=True,
                         reply_markup=markup_pub,
                         **reply_kw,
                     )

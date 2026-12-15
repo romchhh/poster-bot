@@ -16,7 +16,7 @@ RSS_DEFAULT_SETTINGS: dict[str, Any] = {
     "max_per_poll": 5,
     "seed_on_enable": 3,
     "ukraine_only_world": True,
-    "include_partial": True,
+    "include_partial": False,
     "require_image": False,
     "min_body_chars": 0,
 }

@@ -14,6 +14,7 @@ from aiogram.types import BufferedInputFile
 from database_functions.copy_mirror_db import (
     insert_copy_mirror_pending_publish,
     merge_copy_mirror_pending_extras,
+    set_copy_mirror_pending_publish_status,
 )
 from keyboards.client_keyboards.copy_mirror_keyboards import get_mirror_pending_ui_keyboard
 from utils.copy_utils.mirror_flow import mirror_confirmation_html
@@ -304,6 +305,7 @@ async def deliver_external_news_to_approve(
             preview_ids.append(int(sent.message_id))
     except Exception:
         logger.exception("deliver external news body failed pending_id=%s", pk)
+        set_copy_mirror_pending_publish_status(pk, "failed")
         return False
 
     me = await bot.get_me()
@@ -343,27 +345,35 @@ async def deliver_external_news_to_approve(
                 else {}
             ),
         )
-        payload = {
-            "confirmation_message_id": int(ui.message_id),
-            "preview_photo_message_id": photo_mid,
-            "is_media_group_preview": False,
-            "preview_message_ids": preview_ids,
-            "is_from_news_api": True,
-            "news_text": text,
-            "news_image_url": used_image_url,
-            "news_photo_file_id": news_photo_file_id,
-            "news_source_name": src_name,
-            "news_article_url": str(article_url) if article_url else None,
-            "news_source_kind": kind,
-            "news_is_partial": is_partial,
-        }
+        # Extras first, then authoritative delivery fields (never clobber photo/ids).
+        payload: dict[str, Any] = {}
         if extras:
             payload.update(extras)
-            # Keep the resolved image URL if extras overwrote with empty.
-            if used_image_url and not payload.get("news_image_url"):
-                payload["news_image_url"] = used_image_url
+        payload.update(
+            {
+                "confirmation_message_id": int(ui.message_id),
+                "preview_photo_message_id": photo_mid,
+                "is_media_group_preview": False,
+                "preview_message_ids": preview_ids,
+                "is_from_news_api": True,
+                "news_text": text,
+                "news_image_url": used_image_url,
+                "news_photo_file_id": news_photo_file_id,
+                "news_source_name": src_name,
+                "news_article_url": str(article_url) if article_url else None,
+                "news_source_kind": kind,
+                "news_is_partial": is_partial,
+            }
+        )
         merge_copy_mirror_pending_extras(pk, payload)
     except Exception:
         logger.exception("deliver external news UI failed pending_id=%s", pk)
+        # Avoid orphan content without keyboard + duplicate on next poll.
+        for mid in preview_ids:
+            try:
+                await bot.delete_message(int(news_chat_id), int(mid))
+            except Exception:
+                pass
+        set_copy_mirror_pending_publish_status(pk, "failed")
         return False
     return True

@@ -542,6 +542,7 @@ async def mirror_refresh_ui_kb(
                 text=text_override,
                 parse_mode="HTML",
                 reply_markup=kb,
+                disable_web_page_preview=True,
             )
         else:
             await bot.edit_message_reply_markup(
@@ -619,23 +620,33 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
         )
     except Exception:
         logger.exception("mirror_do_publish failed pk=%s", pk)
-        set_copy_mirror_pending_publish_status(pk, "pending")
-        try:
-            await mirror_restore_group_confirmation(bot, pk)
-        except Exception:
-            logger.exception("restore after publish fail pk=%s", pk)
-            if cmid_early:
-                try:
-                    await bot.edit_message_text(
-                        chat_id=dest_group_id,
-                        message_id=int(cmid_early),
-                        text="⚠️ Помилка публікації. Спробуйте ще раз.",
-                        parse_mode="HTML",
-                    )
-                except TelegramBadRequest:
-                    pass
+        # Never downgrade published/partial_failed → pending (would allow duplicate posts).
+        row_fail = get_copy_mirror_pending_publish(pk)
+        st = str(row_fail[8]) if row_fail else ""
+        if st == "publishing":
+            set_copy_mirror_pending_publish_status(pk, "pending")
+            try:
+                await mirror_restore_group_confirmation(bot, pk)
+            except Exception:
+                logger.exception("restore after publish fail pk=%s", pk)
+                if cmid_early:
+                    try:
+                        await bot.edit_message_text(
+                            chat_id=dest_group_id,
+                            message_id=int(cmid_early),
+                            text="⚠️ Помилка публікації. Спробуйте ще раз.",
+                            parse_mode="HTML",
+                        )
+                    except TelegramBadRequest:
+                        pass
+        else:
+            logger.warning(
+                "mirror_do_publish error after terminal status=%s pk=%s (not reset)",
+                st,
+                pk,
+            )
     finally:
-        # Не залишати «publishing» назавжди після крешу / timeout
+        # Stuck "publishing" only (crash mid-flight before terminal status).
         row_after = get_copy_mirror_pending_publish(pk)
         if row_after and str(row_after[8]) == "publishing":
             set_copy_mirror_pending_publish_status(pk, "pending")
@@ -877,6 +888,7 @@ async def _mirror_do_publish_body(
                 text=summary,
                 parse_mode="HTML",
                 reply_markup=manage_kb,
+                disable_web_page_preview=True,
             )
         except TelegramBadRequest:
             pass
@@ -1336,9 +1348,16 @@ async def mirror_finalize_schedule_save(
             await reply_msg.answer("❌ Потрібні права адміністратора.")
         return
 
+    # Claim before building payloads — blocks concurrent publish/reject.
+    if not claim_copy_mirror_pending_publish(int(pk)):
+        await state.clear()
+        await reply_msg.answer("❌ Запис копії вже обробляється або недійсний.")
+        return
+
     extras = get_copy_mirror_pending_extras(int(pk))
     targets = merge_mirror_targets(int(row[1]), str(row[2]), int(row[3]), extras)
     if not targets:
+        set_copy_mirror_pending_publish_status(int(pk), "pending")
         await reply_msg.answer("Немає цільових каналів.")
         return
 
@@ -1349,119 +1368,125 @@ async def mirror_finalize_schedule_save(
     schedule_datetime_naive = datetime.strptime(schedule_datetime_str, "%Y-%m-%d %H:%M:%S")
     db_dt = schedule_datetime_naive.strftime("%Y-%m-%d %H:%M:%S")
 
-    is_news = extras_is_news_api(extras)
-    msgs = None
-    tl = None
-    news_photo_fid = None
-    if is_news:
-        photo_bytes, news_photo_fid = await resolve_news_photo_bytes(bot, extras)
-        if replaced_photo_file_id:
-            news_photo_fid = replaced_photo_file_id
-        elif photo_bytes and not news_photo_fid:
-            news_photo_fid = await mirror_file_id_for_photo_bytes(
-                bot, int(row[1]), photo_bytes, filename="news_sched.jpg"
-            )
-    else:
-        tl = await get_telethon_client()
-        if not tl:
-            await reply_msg.answer("Telethon недоступний.")
-            return
-        mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
-        msgs = await load_tl_messages(int(row[4]), mids)
-        if not msgs:
-            await reply_msg.answer("Не вдалося прочитати оригінал.")
-            return
-
-    replaced_text_html = extras.get("replaced_text_html")
-    if replaced_text_html is not None:
-        replaced_text_html = str(replaced_text_html)
-
-    # Auto AI rewrite — як на апруві (якщо toggle увімкнено)
-    mids_for_ai = sorted(int(x) for x in json.loads(row[6] or "[]"))
-    replaced_text_html, msgs = await mirror_maybe_auto_ai_rewrite(
-        pk=int(pk),
-        owner_uid=int(row[1]),
-        scope_type=str(row[2]),
-        scope_id=int(row[3]),
-        donor_chat_id=int(row[4]),
-        mids=mids_for_ai,
-        extras=extras,
-        replaced_text_html=replaced_text_html,
-        cached_tl_msgs=msgs,
-    )
-    if replaced_text_html:
-        extras = get_copy_mirror_pending_extras(int(pk))
-
-    # Scope чорного списку з pending (як при publish)
-    schedule_extras = dict(extras)
-    schedule_extras["_blacklist_scope_type"] = str(row[2])
-    schedule_extras["_blacklist_scope_id"] = int(row[3])
-
-    scheduled_count = 0
-    for channel_id in targets:
+    try:
+        is_news = extras_is_news_api(extras)
+        msgs = None
+        tl = None
+        news_photo_fid = None
         if is_news:
-            pdata = build_news_schedule_payload(
-                news_text_html=str(
-                    replaced_text_html or extras.get("news_text") or ""
-                ),
-                channel_id=int(channel_id),
-                strip_media=strip_media,
-                photo_file_id=news_photo_fid,
-                owner_user_id=int(row[1]),
-                extras=schedule_extras,
-            )
+            photo_bytes, news_photo_fid = await resolve_news_photo_bytes(bot, extras)
+            if replaced_photo_file_id:
+                news_photo_fid = replaced_photo_file_id
+            elif photo_bytes and not news_photo_fid:
+                news_photo_fid = await mirror_file_id_for_photo_bytes(
+                    bot, int(row[1]), photo_bytes, filename="news_sched.jpg"
+                )
         else:
-            pdata = await mirror_build_schedule_payload(
-                tl,
-                msgs,
-                strip_media=strip_media,
-                owner_uid=int(row[1]),
-                channel_id=int(channel_id),
-                replaced_photo_file_id=replaced_photo_file_id,
-                replaced_text_html=replaced_text_html,
-                extras=schedule_extras,
-            )
-        try:
-            add_scheduled_post(
-                user_id=int(row[1]),
-                channel_id=int(channel_id),
-                scheduled_time=db_dt,
-                post_text=pdata.get("text", ""),
-                media_files=pdata.get("media_files") or [],
-                url_buttons=pdata.get("url_buttons") or "",
-                settings=pdata.get("settings") or {},
-            )
-            scheduled_count += 1
-        except Exception:
-            logger.exception("mirror schedule add channel %s", channel_id)
+            tl = await get_telethon_client()
+            if not tl:
+                set_copy_mirror_pending_publish_status(int(pk), "pending")
+                await reply_msg.answer("Telethon недоступний.")
+                return
+            mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
+            msgs = await load_tl_messages(int(row[4]), mids)
+            if not msgs:
+                set_copy_mirror_pending_publish_status(int(pk), "pending")
+                await reply_msg.answer("Не вдалося прочитати оригінал.")
+                return
 
-    if scheduled_count <= 0:
-        set_copy_mirror_pending_publish_status(int(pk), "pending")
-        fail_text = (
-            f"{E.warn} <b>Не вдалося запланувати</b>\n\n"
-            f"Жоден канал не прийняв розклад. Спробуйте ще раз."
+        replaced_text_html = extras.get("replaced_text_html")
+        if replaced_text_html is not None:
+            replaced_text_html = str(replaced_text_html)
+
+        # Auto AI rewrite — як на апруві (якщо toggle увімкнено)
+        mids_for_ai = sorted(int(x) for x in json.loads(row[6] or "[]"))
+        replaced_text_html, msgs = await mirror_maybe_auto_ai_rewrite(
+            pk=int(pk),
+            owner_uid=int(row[1]),
+            scope_type=str(row[2]),
+            scope_id=int(row[3]),
+            donor_chat_id=int(row[4]),
+            mids=mids_for_ai,
+            extras=extras,
+            replaced_text_html=replaced_text_html,
+            cached_tl_msgs=msgs,
         )
-        if is_cb:
-            await reply_msg.edit_text(text=fail_text, parse_mode="HTML")
-            await event.answer("Помилка планування", show_alert=True)
+        if replaced_text_html:
+            extras = get_copy_mirror_pending_extras(int(pk))
+
+        # Scope чорного списку з pending (як при publish)
+        schedule_extras = dict(extras)
+        schedule_extras["_blacklist_scope_type"] = str(row[2])
+        schedule_extras["_blacklist_scope_id"] = int(row[3])
+
+        scheduled_count = 0
+        for channel_id in targets:
+            if is_news:
+                pdata = build_news_schedule_payload(
+                    news_text_html=str(
+                        replaced_text_html or extras.get("news_text") or ""
+                    ),
+                    channel_id=int(channel_id),
+                    strip_media=strip_media,
+                    photo_file_id=news_photo_fid,
+                    owner_user_id=int(row[1]),
+                    extras=schedule_extras,
+                )
+            else:
+                pdata = await mirror_build_schedule_payload(
+                    tl,
+                    msgs,
+                    strip_media=strip_media,
+                    owner_uid=int(row[1]),
+                    channel_id=int(channel_id),
+                    replaced_photo_file_id=replaced_photo_file_id,
+                    replaced_text_html=replaced_text_html,
+                    extras=schedule_extras,
+                )
+            try:
+                add_scheduled_post(
+                    user_id=int(row[1]),
+                    channel_id=int(channel_id),
+                    scheduled_time=db_dt,
+                    post_text=pdata.get("text", ""),
+                    media_files=pdata.get("media_files") or [],
+                    url_buttons=pdata.get("url_buttons") or "",
+                    settings=pdata.get("settings") or {},
+                )
+                scheduled_count += 1
+            except Exception:
+                logger.exception("mirror schedule add channel %s", channel_id)
+
+        if scheduled_count <= 0:
+            set_copy_mirror_pending_publish_status(int(pk), "pending")
+            fail_text = (
+                f"{E.warn} <b>Не вдалося запланувати</b>\n\n"
+                f"Жоден канал не прийняв розклад. Спробуйте ще раз."
+            )
+            if is_cb:
+                await reply_msg.edit_text(text=fail_text, parse_mode="HTML")
+                await event.answer("Помилка планування", show_alert=True)
+            else:
+                await reply_msg.answer(fail_text, parse_mode="HTML")
+            return
+
+        # Terminal status before UI cleanup — prevents reset→duplicate schedules.
+        set_copy_mirror_pending_publish_status(int(pk), "scheduled")
+
+        tz_note = user_timezone_label(int(owner_uid))
+        zi = ZoneInfo(get_user_timezone(int(owner_uid)))
+        schedule_local = schedule_datetime_naive.replace(tzinfo=zi)
+        now_local = datetime.now(zi)
+        time_delta = schedule_local - now_local
+        hours_until = int(time_delta.total_seconds() // 3600)
+        minutes_until = int((time_delta.total_seconds() % 3600) // 60)
+        if hours_until > 0:
+            time_until_text = f"через {hours_until} год {minutes_until} хв"
         else:
-            await reply_msg.answer(fail_text, parse_mode="HTML")
-        return
+            time_until_text = f"через {minutes_until} хв"
+        time_formatted = schedule_datetime_naive.strftime("%d.%m.%Y о %H:%M")
 
-    tz_note = user_timezone_label(int(owner_uid))
-    zi = ZoneInfo(get_user_timezone(int(owner_uid)))
-    schedule_local = schedule_datetime_naive.replace(tzinfo=zi)
-    now_local = datetime.now(zi)
-    time_delta = schedule_local - now_local
-    hours_until = int(time_delta.total_seconds() // 3600)
-    minutes_until = int((time_delta.total_seconds() % 3600) // 60)
-    if hours_until > 0:
-        time_until_text = f"через {hours_until} год {minutes_until} хв"
-    else:
-        time_until_text = f"через {minutes_until} хв"
-    time_formatted = schedule_datetime_naive.strftime("%d.%m.%Y о %H:%M")
-
-    done_text = f"""✅ <b>Копію заплановано!</b>
+        done_text = f"""✅ <b>Копію заплановано!</b>
 
 {E.calendar} <b>Дата і час:</b> {time_formatted}
 {E.clock} <b>Часовий пояс:</b> {tz_note}
@@ -1470,34 +1495,40 @@ async def mirror_finalize_schedule_save(
 
 <i>Пост буде автоматично опубліковано в зазначений місцевий час.</i>"""
 
-    await mirror_delete_group_preview_messages(bot, dest_group_id, extras)
+        await mirror_delete_group_preview_messages(bot, dest_group_id, extras)
 
-    pmid = data.get("schedule_prompt_message_id")
-    if is_cb:
-        await reply_msg.edit_text(text=done_text, parse_mode="HTML")
-    else:
-        if pmid:
-            try:
-                await bot.edit_message_text(
-                    chat_id=int(chat_id),
-                    message_id=int(pmid),
-                    text=done_text,
-                    parse_mode="HTML",
-                    reply_markup=None,
-                )
-            except TelegramBadRequest:
-                await reply_msg.answer(done_text, parse_mode="HTML")
-            try:
-                await bot.delete_message(int(chat_id), reply_msg.message_id)
-            except TelegramBadRequest:
-                pass
+        pmid = data.get("schedule_prompt_message_id")
+        if is_cb:
+            await reply_msg.edit_text(text=done_text, parse_mode="HTML")
         else:
-            await reply_msg.answer(done_text, parse_mode="HTML")
+            if pmid:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=int(chat_id),
+                        message_id=int(pmid),
+                        text=done_text,
+                        parse_mode="HTML",
+                        reply_markup=None,
+                    )
+                except TelegramBadRequest:
+                    await reply_msg.answer(done_text, parse_mode="HTML")
+                try:
+                    await bot.delete_message(int(chat_id), reply_msg.message_id)
+                except TelegramBadRequest:
+                    pass
+            else:
+                await reply_msg.answer(done_text, parse_mode="HTML")
 
-    set_copy_mirror_pending_publish_status(int(pk), "scheduled")
-    await state.clear()
-    if is_cb:
-        await event.answer("✅ Заплановано!")
+        await state.clear()
+        if is_cb:
+            await event.answer("✅ Заплановано!")
+    except Exception:
+        logger.exception("mirror schedule finalize failed pk=%s", pk)
+        row_fail = get_copy_mirror_pending_publish(int(pk))
+        # Only unlock if we never reached a terminal status (no posts queued yet).
+        if row_fail and str(row_fail[8]) == "publishing":
+            set_copy_mirror_pending_publish_status(int(pk), "pending")
+        raise
 
 
 async def mirror_open_editor_from_pending_start(

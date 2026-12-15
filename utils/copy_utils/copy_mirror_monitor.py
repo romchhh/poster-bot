@@ -192,6 +192,7 @@ class CopyMirrorMonitor:
                     for m in sent
                     if getattr(m, "message_id", None) is not None
                 ]
+                content_mid = photo_mid or (preview_ids[0] if preview_ids else None)
                 ui = await bot.send_message(
                     chat_id=int(dest_gid),
                     text=mirror_confirmation_html(
@@ -203,7 +204,13 @@ class CopyMirrorMonitor:
                         scope_id=sc_id,
                     ),
                     parse_mode="HTML",
+                    disable_web_page_preview=True,
                     reply_markup=kb,
+                    **(
+                        {"reply_to_message_id": int(content_mid)}
+                        if content_mid is not None
+                        else {}
+                    ),
                 )
                 merge_copy_mirror_pending_extras(
                     pk,
@@ -226,7 +233,17 @@ class CopyMirrorMonitor:
                         scope_type=sc_type,
                         scope_id=int(sc_id),
                     )
+                # Drop orphan preview (no approve keyboard) and free the route
+                # so the same donor post can be re-delivered on a later tick.
+                for mid in preview_ids:
+                    try:
+                        await bot.delete_message(int(dest_gid), int(mid))
+                    except Exception:
+                        pass
                 set_copy_mirror_pending_publish_status(pk, "failed")
+                release_mirror_route_claim(
+                    int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
+                )
                 continue
 
 

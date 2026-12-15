@@ -17,6 +17,7 @@ from aiogram.types import (
 
 from database_functions.channels_db import get_all_channels
 from database_functions.copy_mirror_db import (
+    claim_copy_mirror_pending_publish,
     get_copy_mirror_pending_extras,
     get_copy_mirror_pending_publish,
     merge_copy_mirror_pending_extras,
@@ -101,7 +102,12 @@ async def mirror_cb_reject(callback: types.CallbackQuery):
     if not await group_admin_guard_user(callback.from_user.id or 0, int(row[7])):
         await callback.answer("Немає прав.", show_alert=True)
         return
-    set_copy_mirror_pending_publish_status(pk, "rejected")
+    # Atomic claim — avoid racing publish (double-click / two admins).
+    if not claim_copy_mirror_pending_publish(
+        pk, from_status="pending", to_status="rejected"
+    ):
+        await callback.answer("Вже оброблено.", show_alert=True)
+        return
     extras = get_copy_mirror_pending_extras(pk)
     dest_gid = int(row[7])
     await mirror_delete_group_preview_messages(bot, dest_gid, extras)
@@ -292,15 +298,18 @@ async def mirror_improve_quick(callback: types.CallbackQuery):
         patch["news_text"] = safe
     merge_copy_mirror_pending_extras(pk, patch)
 
+    from utils.copy_utils.external_news_deliver import fit_news_caption
+
     dest = int(row[7])
     photo_mid = extras.get("preview_photo_message_id")
     preview_ids = extras.get("preview_message_ids") or []
+    caption = fit_news_caption(safe)
     try:
         if photo_mid:
             await bot.edit_message_caption(
                 chat_id=dest,
                 message_id=int(photo_mid),
-                caption=safe[:1024],
+                caption=caption,
                 parse_mode="HTML",
             )
         elif preview_ids:
@@ -312,11 +321,23 @@ async def mirror_improve_quick(callback: types.CallbackQuery):
                 disable_web_page_preview=True,
             )
     except TelegramBadRequest:
-        await bot.send_message(
-            dest,
-            f"{E.ok} <b>Новий текст (AI):</b>\n\n{safe}",
-            parse_mode="HTML",
-        )
+        # Do not split into a second body message — keep one preview unit.
+        try:
+            if photo_mid:
+                plain = re.sub(r"<[^>]+>", "", caption)[:1024]
+                await bot.edit_message_caption(
+                    chat_id=dest,
+                    message_id=int(photo_mid),
+                    caption=plain or None,
+                )
+            else:
+                await callback.answer("Не вдалося оновити превʼю", show_alert=True)
+                await mirror_restore_group_confirmation(bot, pk)
+                return
+        except Exception:
+            await callback.answer("Не вдалося оновити превʼю", show_alert=True)
+            await mirror_restore_group_confirmation(bot, pk)
+            return
 
     await mirror_restore_group_confirmation(bot, pk)
     await callback.message.answer(f"{E.ok} Текст оновлено. Можна публікувати.")
@@ -1254,10 +1275,15 @@ async def _apply_mirror_replaced_photo(
     photo_mid: int | None,
 ) -> int | None:
     """Оновлює превʼю в групі і зберігає file_id для публікації. Повертає message_id фото."""
+    from utils.copy_utils.external_news_deliver import fit_news_caption
+
     extras = get_copy_mirror_pending_extras(pk)
     target_mid = photo_mid or extras.get("preview_photo_message_id")
     new_mid: int | None = None
     file_id: str | None = None
+    caption_html = fit_news_caption(
+        str(extras.get("replaced_text_html") or extras.get("news_text") or news or "")
+    )
 
     if target_mid:
         try:
@@ -1265,7 +1291,9 @@ async def _apply_mirror_replaced_photo(
                 chat_id=chat_id,
                 message_id=int(target_mid),
                 media=InputMediaPhoto(
-                    media=BufferedInputFile(img_bytes, filename="ai.png")
+                    media=BufferedInputFile(img_bytes, filename="ai.png"),
+                    caption=caption_html or None,
+                    parse_mode="HTML" if caption_html else None,
                 ),
             )
             new_mid = int(target_mid)
@@ -1279,6 +1307,8 @@ async def _apply_mirror_replaced_photo(
         sent = await bot.send_photo(
             chat_id=chat_id,
             photo=BufferedInputFile(img_bytes, filename="ai.png"),
+            caption=caption_html or None,
+            parse_mode="HTML" if caption_html else None,
             reply_to_message_id=int(cmid) if cmid else None,
         )
         new_mid = int(sent.message_id)
@@ -1301,12 +1331,17 @@ async def _apply_mirror_replaced_photo(
         except Exception:
             logger.exception("mirror replace: private upload for file_id")
 
+    if not file_id:
+        # Do not leave preview updated without a publishable file_id.
+        logger.error("mirror replace: no file_id after upload pk=%s", pk)
+        await mirror_restore_group_confirmation(bot, pk)
+        return None
+
     patch = {
         "preview_photo_message_id": new_mid,
         "strip_media": False,
+        "replaced_photo_file_id": file_id,
     }
-    if file_id:
-        patch["replaced_photo_file_id"] = file_id
     merge_copy_mirror_pending_extras(pk, patch)
     await mirror_ai_store_generated(
         owner_uid=owner_uid,
