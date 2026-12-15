@@ -57,10 +57,28 @@ async def deliver_news_item_to_chat(
     news_chat_id: int,
     formatted: dict,
 ) -> bool:
-    text = (formatted.get("message_text") or "").strip() or "Новина"
+    from utils.copy_utils.external_news_deliver import strip_news_source_footer
+
+    text = strip_news_source_footer(
+        (formatted.get("message_text") or "").strip() or "Новина"
+    )
     image_url = formatted.get("media_file_id") if formatted.get("media_type") == "photo" else None
     mid = int(formatted.get("message_id") or 0)
     donor_title = formatted.get("donor_title") or "База новин"
+    source_name = ""
+    source_url = None
+    try:
+        import json as _json
+
+        raw = formatted.get("news_api_data")
+        payload = _json.loads(raw) if isinstance(raw, str) else (raw or {})
+        if isinstance(payload, dict):
+            source_name = (payload.get("source") or "").strip()
+            source_url = (payload.get("url") or "").strip() or None
+    except Exception:
+        pass
+    if not source_name:
+        source_name = donor_title
 
     pk = insert_copy_mirror_pending_publish(
         owner_user_id=owner_uid,
@@ -131,6 +149,9 @@ async def deliver_news_item_to_chat(
                 scope_type=scope_type,
                 scope_id=scope_id,
                 is_from_news_api=True,
+                source_name=source_name,
+                source_url=source_url,
+                news_kind="rss",
             ),
             parse_mode="HTML",
             reply_markup=kb,
@@ -148,6 +169,9 @@ async def deliver_news_item_to_chat(
                 "news_photo_file_id": news_photo_file_id,
                 "news_donor_id": formatted.get("donor_id"),
                 "news_api_data": formatted.get("news_api_data"),
+                "news_source_name": source_name,
+                "news_article_url": source_url,
+                "news_source_kind": "rss",
             },
         )
     except Exception:

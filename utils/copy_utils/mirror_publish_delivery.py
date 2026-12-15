@@ -945,9 +945,10 @@ async def publish_news_api_to_targets(
         async with published_lock:
             return _record(*a, **k)
 
-    base_html = (news_text_html or "").strip()
+    from utils.copy_utils.external_news_deliver import strip_news_source_footer
     from utils.media_meta import spoiler_send_kwargs
 
+    base_html = strip_news_source_footer((news_text_html or "").strip())
     extras = extras or {}
     has_spoiler_flag = bool(extras.get("has_spoiler"))
     spoiler_kw = spoiler_send_kwargs("photo", has_spoiler_flag)
@@ -1147,7 +1148,9 @@ def build_news_schedule_payload(
         settings["reply_to"] = reply_cfg
     url_buttons = url_buttons_to_storage(extras.get("url_buttons"))
 
-    base = news_text_html or ""
+    from utils.copy_utils.external_news_deliver import strip_news_source_footer
+
+    base = strip_news_source_footer(news_text_html or "")
     if owner_user_id is not None:
         if format_channel:
             cap0 = mirror_caption_for_target(

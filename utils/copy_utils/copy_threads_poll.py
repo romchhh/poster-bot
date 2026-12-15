@@ -207,11 +207,12 @@ async def _deliver_posts_for_scope(
             extras={
                 "news_source_kind": "threads",
                 "news_article_url": getattr(post, "url", None),
+                "news_source_name": f"@{author}",
                 "threads_post_id": key,
             },
             fingerprint_mid=_fingerprint(key),
             title=f"@{author}",
-            source_name="Threads",
+            source_name=f"@{author}",
             article_url=getattr(post, "url", None),
         )
         if ok:

@@ -350,7 +350,7 @@ def build_news_message_text(news_item: Dict) -> str:
 
     title = _clean_news_title(news_item.get("ua_title") or news_item.get("title") or "")
     brief = _get_brief_text(news_item)
-    source_line = _format_source_line(news_item)
+    # Source line goes into the approve confirmation, not the published post body.
 
     if _is_date_range_title(title) and brief:
         title = ""
@@ -369,13 +369,10 @@ def build_news_message_text(news_item: Dict) -> str:
             if not any(_are_redundant_news_paraphrases(existing, candidate) for existing in parts):
                 parts.append(candidate)
 
-    if source_line:
-        parts.append(source_line)
-
     if parts:
         return "\n\n".join(parts)
 
-    return title or brief or source_line
+    return title or brief or ""
 
 
 def news_user_text_override(news_data: Dict) -> bool:

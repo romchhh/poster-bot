@@ -85,52 +85,68 @@ def truncate_html_plain(text: str, limit: int) -> str:
     return cut.rstrip() + "…"
 
 
+def format_news_source_line_html(
+    *,
+    source_name: str,
+    url: str | None = None,
+    kind: str = "rss",
+    is_partial: bool = False,
+) -> str:
+    """Source attribution for the approve confirmation only (not for the published post)."""
+    source_name = (source_name or "Джерело").strip()
+    icon = "🧵" if kind == "threads" else "📰"
+    line = f"{icon} {html.escape(source_name)}"
+    if url:
+        label = "пост" if kind == "threads" else "джерело"
+        line += f' · <a href="{html.escape(url, quote=True)}">{label}</a>'
+    if is_partial:
+        line += " · <i>лише заголовок/анонс</i>"
+    return line
+
+
+_SOURCE_FOOTER_RE = re.compile(
+    r"(?:\n\n)+(?:📰|🧵)\s+[^\n]*(?:джерело|пост)?[^\n]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def strip_news_source_footer(html_text: str) -> str:
+    """Remove legacy source footers from stored news_text before publish."""
+    text = (html_text or "").rstrip()
+    cleaned = _SOURCE_FOOTER_RE.sub("", text).rstrip()
+    return cleaned or text
+
+
 def format_external_news_html(
     *,
     title: str,
     body: str,
-    source_name: str,
+    source_name: str = "",
     url: str | None = None,
     is_partial: bool = False,
     kind: str = "rss",
 ) -> str:
+    """Post body only — source line belongs in the confirmation message."""
+    del source_name, url, is_partial, kind  # kept for call-site compatibility
     title = (title or "").strip()
     body = _normalize_body(title, body)
-    source_name = (source_name or "Джерело").strip()
     parts: list[str] = []
     if title:
         parts.append(f"<b>{html.escape(title)}</b>")
     if body:
-        # Keep readable length for Telegram messages
         parts.append(html.escape(body[:3500]))
-    icon = "🧵" if kind == "threads" else "📰"
-    footer = f"{icon} {html.escape(source_name)}"
-    if url:
-        label = "пост" if kind == "threads" else "джерело"
-        footer += f' · <a href="{html.escape(url, quote=True)}">{label}</a>'
-    if is_partial:
-        footer += " · <i>лише заголовок/анонс</i>"
-    parts.append(footer)
-    return "\n\n".join(parts)
+    return "\n\n".join(parts) if parts else "Новина"
 
 
 def _caption_for_photo(full_html: str, title: str, source_name: str, url: str | None, kind: str) -> str:
-    """Prefer full text in caption when it fits; otherwise title + source footer."""
+    """Prefer full text in caption when it fits; otherwise title only (no source)."""
+    del source_name, url, kind
     if len(full_html) <= _CAPTION_LIMIT:
         return full_html
     title = (title or "").strip()
-    source_name = (source_name or "Джерело").strip()
-    icon = "🧵" if kind == "threads" else "📰"
-    parts: list[str] = []
     if title:
-        parts.append(f"<b>{html.escape(title)}</b>")
-    footer = f"{icon} {html.escape(source_name)}"
-    if url:
-        label = "пост" if kind == "threads" else "джерело"
-        footer += f' · <a href="{html.escape(url, quote=True)}">{label}</a>'
-    parts.append(footer)
-    short = "\n\n".join(parts)
-    return truncate_html_plain(short, _CAPTION_LIMIT)
+        return truncate_html_plain(f"<b>{html.escape(title)}</b>", _CAPTION_LIMIT)
+    return truncate_html_plain(full_html, _CAPTION_LIMIT)
 
 
 async def deliver_external_news_to_approve(
@@ -152,7 +168,7 @@ async def deliver_external_news_to_approve(
     article_url: str | None = None,
 ) -> bool:
     """Send preview + approve keyboard into news_chat_id (like GEO news)."""
-    text = (text_html or "").strip() or "Новина"
+    text = strip_news_source_footer((text_html or "").strip() or "Новина")
     if len(text) > _MESSAGE_LIMIT:
         text = truncate_html_plain(text, _MESSAGE_LIMIT)
 
@@ -161,6 +177,18 @@ async def deliver_external_news_to_approve(
         kind = "threads"
     elif (donor_title or "").lower().startswith("threads"):
         kind = "threads"
+
+    src_name = (source_name or "").strip()
+    if not src_name:
+        # donor_title often "RSS · УНІАН" / "Threads · @user"
+        raw_title = (donor_title or "").strip()
+        for prefix in ("RSS · ", "Threads · ", "GEO · "):
+            if raw_title.startswith(prefix):
+                src_name = raw_title[len(prefix) :].strip()
+                break
+        src_name = src_name or raw_title or "Джерело"
+    article_url = article_url or (extras or {}).get("news_article_url")
+    is_partial = bool((extras or {}).get("news_is_partial"))
 
     pk = insert_copy_mirror_pending_publish(
         owner_user_id=owner_uid,
@@ -255,6 +283,10 @@ async def deliver_external_news_to_approve(
                 scope_type=scope_type,
                 scope_id=scope_id,
                 is_from_news_api=True,
+                source_name=src_name,
+                source_url=str(article_url) if article_url else None,
+                news_kind=kind,
+                is_partial=is_partial,
             ),
             parse_mode="HTML",
             reply_markup=kb,
@@ -268,6 +300,10 @@ async def deliver_external_news_to_approve(
             "news_text": text,
             "news_image_url": image_url if isinstance(image_url, str) else None,
             "news_photo_file_id": news_photo_file_id,
+            "news_source_name": src_name,
+            "news_article_url": str(article_url) if article_url else None,
+            "news_source_kind": kind,
+            "news_is_partial": is_partial,
         }
         if extras:
             payload.update(extras)

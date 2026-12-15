@@ -128,12 +128,12 @@ def mirror_confirmation_html(
     scope_type: str,
     scope_id: int,
     is_from_news_api: bool = False,
+    source_name: str | None = None,
+    source_url: str | None = None,
+    news_kind: str | None = None,
+    is_partial: bool = False,
 ) -> str:
     donor_label = (donor_title or "").strip()
-    if is_from_news_api:
-        donor_html = html_lib.escape(donor_label or "База новин GEO")
-    else:
-        donor_html = chat_title_html_link_by_id(donor_label or None, int(donor_chat_id))
 
     tz_name = get_user_timezone(owner_uid)
     zi = ZoneInfo(tz_name)
@@ -155,21 +155,41 @@ def mirror_confirmation_html(
         targets_block += f"\n• <i>… ще {len(targets) - max_lines}</i>"
 
     if is_from_news_api:
-        low = (donor_label or "").lower()
-        if low.startswith("rss"):
-            source_label = "Новини RSS"
-        elif low.startswith("threads"):
-            source_label = "Threads"
-        else:
-            source_label = "База новин GEO"
+        from utils.copy_utils.external_news_deliver import format_news_source_line_html
+
+        kind = (news_kind or "").strip().lower()
+        if not kind:
+            low = donor_label.lower()
+            if low.startswith("threads"):
+                kind = "threads"
+            else:
+                kind = "rss"
+        src = (source_name or "").strip()
+        if not src:
+            for prefix in ("RSS · ", "Threads · ", "GEO · "):
+                if donor_label.startswith(prefix):
+                    src = donor_label[len(prefix) :].strip()
+                    break
+            src = src or donor_label or "Джерело"
+        source_line = format_news_source_line_html(
+            source_name=src,
+            url=source_url,
+            kind=kind,
+            is_partial=bool(is_partial),
+        )
         time_label = "Отримано"
-    else:
-        source_label = "Канал-донор"
-        time_label = "Опубліковано у джерелі"
+        return (
+            "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.\n\n"
+            f"{source_line}\n"
+            f"{E.clock} <b>{time_label}:</b> {time_line} ({tz_hint})\n\n"
+            f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}"
+        )
+
+    donor_html = chat_title_html_link_by_id(donor_label or None, int(donor_chat_id))
     return (
         "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.\n\n"
-        f"📢 <b>{source_label}:</b> {donor_html}\n"
-        f"{E.clock} <b>{time_label}:</b> {time_line} ({tz_hint})\n\n"
+        f"📢 <b>Канал-донор:</b> {donor_html}\n"
+        f"{E.clock} <b>Опубліковано у джерелі:</b> {time_line} ({tz_hint})\n\n"
         f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}"
     )
 
@@ -359,6 +379,10 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         scope_type=str(row[2]),
         scope_id=int(row[3]),
         is_from_news_api=is_news,
+        source_name=(extras or {}).get("news_source_name"),
+        source_url=(extras or {}).get("news_article_url"),
+        news_kind=(extras or {}).get("news_source_kind"),
+        is_partial=bool((extras or {}).get("news_is_partial")),
     )
     has_any, has_photo_single, is_grp, pm = _mirror_pending_media_flags(
         extras, tl_msgs_hint=tl_list
@@ -1046,7 +1070,11 @@ async def mirror_merge_cross_pick_into_extras(callback: types.CallbackQuery, pk:
 async def mirror_ai_news_context(row: tuple) -> str:
     extras = get_copy_mirror_pending_extras(int(row[0]))
     if extras_is_news_api(extras):
-        return mirror_plain_text_from_caption_html(str(extras.get("news_text") or ""))
+        from utils.copy_utils.external_news_deliver import strip_news_source_footer
+
+        return mirror_plain_text_from_caption_html(
+            strip_news_source_footer(str(extras.get("news_text") or ""))
+        )
     mids = sorted(int(x) for x in json.loads(row[6] or "[]"))
     tl_msgs = await load_tl_messages(int(row[4]), mids)
     if not tl_msgs:

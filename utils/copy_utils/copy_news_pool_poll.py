@@ -155,6 +155,8 @@ async def _deliver_article(
             "news_article_id": article_id,
             "news_article_url": url,
             "news_source_id": source_id,
+            "news_source_name": source_name or source_id,
+            "news_is_partial": bool(is_partial),
             **({"news_seed": True} if seed else {}),
         },
         fingerprint_mid=_fingerprint(url or article_id or title),
