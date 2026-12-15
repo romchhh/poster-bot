@@ -197,10 +197,15 @@ def get_channels_main_menu_keyboard(
     keyboard.append(
         [
             InlineKeyboardButton(
+                text=Btn.cancel,
+                icon_custom_emoji_id=Icon.cancel,
+                callback_data="cancel_post_creation",
+            ),
+            InlineKeyboardButton(
                 text=Post.confirm_selection,
                 icon_custom_emoji_id=Icon.ok_alt,
                 callback_data="confirm_channel_selection",
-            )
+            ),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=keyboard)

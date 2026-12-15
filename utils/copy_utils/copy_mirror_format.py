@@ -77,13 +77,13 @@ def format_manage_html(
         src_line = ", ".join(names) + more if names else "—"
         ntitle = html.escape(rss.get("news_chat_title") or "чат")
         parts.append(
-            f"\n{E.news} <b>База новин:</b> ✅ · {n} джерел · {ntitle}\n"
+            f"\n{E.news} <b>RSS / сайти:</b> ✅ · {n} джерел · {ntitle}\n"
             f"<i>{html.escape(src_line)}</i>"
         )
     elif rss and rss.get("news_chat_id"):
-        parts.append(f"\n{E.news} <b>База новин:</b> вимкнено")
+        parts.append(f"\n{E.news} <b>RSS / сайти:</b> вимкнено")
     else:
-        parts.append(f"\n{E.news} <b>База новин:</b> не налаштована")
+        parts.append(f"\n{E.news} <b>RSS / сайти:</b> не налаштовано")
 
     thr = get_scope_threads(user_id, scope_type, scope_id)
     if thr and thr.get("active"):

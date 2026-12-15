@@ -699,8 +699,18 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
     if int(callback.message.chat.id) != dest_group_id:
         await callback.answer("Неправильний чат.", show_alert=True)
         return
+
+    # Kill Telegram spinner before network/billing (feels instant).
+    try:
+        await callback.answer("Публікую…")
+    except Exception:
+        pass
+
     if not await group_admin_guard_user(callback.from_user.id if callback.from_user else 0, dest_group_id):
-        await callback.answer("Потрібні права адміністратора.", show_alert=True)
+        try:
+            await callback.message.answer("⚠️ Потрібні права адміністратора.")
+        except Exception:
+            pass
         return
 
     extras = get_copy_mirror_pending_extras(pk)
@@ -709,18 +719,18 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
 
     deny_reason = denial(owner_uid, "posting")
     if deny_reason:
-        await callback.answer(deny_reason, show_alert=True)
+        try:
+            await callback.message.answer(f"⚠️ {deny_reason}")
+        except Exception:
+            pass
         return
 
     if not claim_copy_mirror_pending_publish(pk, from_status=st0):
-        await callback.answer("Вже публікується або оброблено.", show_alert=True)
+        try:
+            await callback.message.answer("⚠️ Вже публікується або оброблено.")
+        except Exception:
+            pass
         return
-
-    # Відразу знімаємо «годинник» у Telegram — важка робота далі
-    try:
-        await callback.answer("Публікую…")
-    except Exception:
-        pass
 
     scope_type = str(row[2])
     scope_id = int(row[3])

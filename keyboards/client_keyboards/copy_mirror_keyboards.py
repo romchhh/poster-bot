@@ -229,9 +229,13 @@ def get_copy_destination_group_reply_keyboard() -> ReplyKeyboardMarkup:
             ],
             [
                 KeyboardButton(
+                    text=Copy.chat_pick_back,
+                    icon_custom_emoji_id=Icon.back,
+                ),
+                KeyboardButton(
                     text=Settings.to_main,
                     icon_custom_emoji_id=Icon.back,
-                )
+                ),
             ],
         ],
         resize_keyboard=True,
@@ -382,9 +386,13 @@ def get_copy_rss_chat_reply_keyboard() -> ReplyKeyboardMarkup:
             ],
             [
                 KeyboardButton(
+                    text=Copy.chat_pick_back,
+                    icon_custom_emoji_id=Icon.back,
+                ),
+                KeyboardButton(
                     text=Settings.to_main,
                     icon_custom_emoji_id=Icon.back,
-                )
+                ),
             ],
         ],
         resize_keyboard=True,
@@ -411,9 +419,13 @@ def get_copy_threads_chat_reply_keyboard() -> ReplyKeyboardMarkup:
             ],
             [
                 KeyboardButton(
+                    text=Copy.chat_pick_back,
+                    icon_custom_emoji_id=Icon.back,
+                ),
+                KeyboardButton(
                     text=Settings.to_main,
                     icon_custom_emoji_id=Icon.back,
-                )
+                ),
             ],
         ],
         resize_keyboard=True,
@@ -740,11 +752,11 @@ def get_threads_filters_keyboard(
             ],
             [
                 InlineKeyboardButton(
-                    text=f"Verified {'✅' if conf.get('verified_only') else '☐'}",
+                    text=f"Лише verified {'✅' if conf.get('verified_only') else '☐'}",
                     callback_data=f"cpy_thr_opt_verified_only_{st}_{sid}",
                 ),
                 InlineKeyboardButton(
-                    text=f"DL фото {'✅' if conf.get('download_media') else '☐'}",
+                    text=f"Завантажувати фото {'✅' if conf.get('download_media') else '☐'}",
                     callback_data=f"cpy_thr_opt_download_media_{st}_{sid}",
                 ),
             ],

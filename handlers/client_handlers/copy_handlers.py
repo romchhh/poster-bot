@@ -34,6 +34,8 @@ from keyboards.client_keyboards.copy_mirror_keyboards import (
     COPY_DESTINATION_GROUP_REQUEST_ID,
 )
 from states.client_states import CopySetup
+from texts import Settings
+from texts.buttons import Copy as CopyBtn
 from utils.client_functions import get_chat_link
 from utils.copy_utils.copy_mirror_format import format_manage_html
 from utils.copy_utils.telethon_copy_client import get_telethon_client
@@ -175,10 +177,12 @@ async def send_manage_views(
         user_id=user_id,
         back_callback=back_callback,
     )
-    await message.answer(
-        text="Головне меню:",
-        reply_markup=get_start_keyboard(user_id),
-    )
+    # Restore main reply keyboard without a visible extra prompt.
+    restore = await message.answer("·", reply_markup=get_start_keyboard(user_id))
+    try:
+        await restore.delete()
+    except TelegramBadRequest:
+        pass
 
 
 async def process_copy_destination_shared(message: types.Message, state: FSMContext) -> None:
@@ -862,7 +866,29 @@ async def copy_mirror_cancel_inline(callback: types.CallbackQuery, state: FSMCon
     await callback.answer()
 
 
-@router.message(StateFilter(CopySetup), F.text == "У головне меню")
+@router.message(
+    CopySetup.waiting_for_destination_group,
+    F.text.in_([CopyBtn.chat_pick_back, "⬅️ Назад", "Назад"]),
+)
+async def copy_dest_chat_back(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    scope_type = data.get("copy_scope_type")
+    scope_id = data.get("copy_scope_id")
+    strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
+    try:
+        await strip.delete()
+    except TelegramBadRequest:
+        pass
+    if scope_type and scope_id is not None:
+        await send_manage_views(
+            message, message.from_user.id, scope_type, int(scope_id), state
+        )
+        return
+    await state.clear()
+    await message.answer("Скасовано.", reply_markup=get_start_keyboard(message.from_user.id))
+
+
+@router.message(StateFilter(CopySetup), F.text.in_([Settings.to_main, "У головне меню", "Головне меню"]))
 async def copy_mirror_exit_any(message: types.Message, state: FSMContext):
     uid = message.from_user.id
     await state.clear()

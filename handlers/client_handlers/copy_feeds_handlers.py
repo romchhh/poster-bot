@@ -8,7 +8,8 @@ import re
 
 from aiogram import F, Router, types
 from aiogram.fsm.context import FSMContext
-from aiogram.types import ChatShared
+from aiogram.types import ChatShared, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
+from texts.buttons import Copy as CopyBtn
 
 from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER
 from database_functions.copy_mirror_feeds_db import (
@@ -118,7 +119,7 @@ def _rss_screen_text(user_id: int, scope_type: str, scope_id: int, selected: lis
 
     status = "✅ увімкнено" if info and info.get("active") else "вимкнено"
     return (
-        f"{E.news} <b>База новин</b> · {status}"
+        f"{E.news} <b>RSS / сайти</b> · {status}"
         f"{src_line}{chat_line}\n\n"
         "Оберіть джерела → чат → увімкніть. Фільтри — у «⚙️».\n"
         "<i>«▶️ Зараз» підтягне свіжі одразу.</i>"
@@ -128,7 +129,7 @@ def _rss_screen_text(user_id: int, scope_type: str, scope_id: int, selected: lis
 def _rss_filters_text(user_id: int, scope_type: str, scope_id: int) -> str:
     conf = _rss_conf(get_scope_rss(user_id, scope_type, scope_id))
     return (
-        f"{E.settings} <b>Фільтри бази новин</b>\n\n"
+        f"{E.settings} <b>Фільтри RSS</b>\n\n"
         f"За раз: <b>{conf.get('max_per_poll', 5)}</b> · "
         f"старт: <b>{conf.get('seed_on_enable', 3)}</b> · "
         f"мін.текст: <b>{conf.get('min_body_chars', 0)}</b>\n"
@@ -332,9 +333,8 @@ async def open_rss_settings(callback: types.CallbackQuery, state: FSMContext):
     if not parsed:
         await callback.answer()
         return
-    scope_type, scope_id = parsed
-    await _show_rss_screen(callback, state, scope_type, scope_id)
     await callback.answer()
+    await _show_rss_screen(callback, state, parsed[0], parsed[1])
 
 
 @router.callback_query(F.data.startswith("cpy_rss_noop_"))
@@ -350,6 +350,7 @@ async def rss_toggle_source(callback: types.CallbackQuery, state: FSMContext):
     if len(parts) != 3 or parts[0] not in ("f", "c") or not _is_scope_id(parts[1]):
         await callback.answer()
         return
+    await callback.answer()
     scope_type = SCOPE_FOLDER if parts[0] == "f" else SCOPE_CHANNEL
     scope_id = int(parts[1])
     source_id = parts[2].strip()
@@ -375,7 +376,6 @@ async def rss_toggle_source(callback: types.CallbackQuery, state: FSMContext):
         status=status,
     )
     await _show_rss_screen(callback, state, scope_type, scope_id, sources)
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cpy_rss_save_"))
@@ -444,13 +444,13 @@ async def rss_enable(callback: types.CallbackQuery, state: FSMContext):
             logger.exception("RSS seed failed")
     await _show_rss_screen(callback, state, scope_type, scope_id, sources)
     if seeded:
-        await callback.answer(f"База новин увімкнена · надіслано {seeded}")
+        await callback.answer(f"RSS увімкнено · надіслано {seeded}")
     elif seed_err:
         await callback.answer(
             f"Увімкнено, але старт не вдався: {seed_err}", show_alert=True
         )
     else:
-        await callback.answer("База новин увімкнена")
+        await callback.answer("RSS увімкнено")
 
 
 @router.callback_query(F.data.startswith("cpy_rss_off_"))
@@ -480,7 +480,7 @@ async def rss_set_chat_start(callback: types.CallbackQuery, state: FSMContext):
         f"{E.news} <b>Чат для RSS-новин</b>\n\n"
         "1. Додайте бота адміном у групу.\n"
         "2. Натисніть «Оберіть чат для RSS».\n\n"
-        "Сюди падатимуть новини з сайтів на апрув — <b>окремо</b> від GEO, Threads і донорів.",
+        "Сюди падатимуть новини з сайтів на апрув — <b>окремо</b> від Threads і донорів.",
         parse_mode="HTML",
         reply_markup=get_copy_rss_chat_reply_keyboard(),
     )
@@ -525,6 +525,11 @@ async def rss_chat_shared(message: types.Message, state: FSMContext):
     info = get_scope_rss(message.from_user.id, scope_type, int(scope_id))
     sources = info["selected_sources"] if info else list(data.get("selected_rss_sources") or [])
     await state.update_data(selected_rss_sources=sources)
+    strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
+    try:
+        await strip.delete()
+    except Exception:
+        pass
     await message.answer(
         _rss_screen_text(message.from_user.id, scope_type, int(scope_id), sources),
         parse_mode="HTML",
@@ -537,10 +542,11 @@ async def rss_chat_shared(message: types.Message, state: FSMContext):
             settings=_rss_conf(info),
         ),
     )
-    await message.answer(
-        "Головне меню:",
-        reply_markup=get_start_keyboard(message.from_user.id),
-    )
+    restore = await message.answer("·", reply_markup=get_start_keyboard(message.from_user.id))
+    try:
+        await restore.delete()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data.startswith("cpy_rss_back_"))
@@ -607,6 +613,7 @@ async def rss_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     key, st, sid = parts[0], parts[1], parts[2]
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     scope_id = int(sid)
+    await callback.answer("Оновлено")
     cycle_rss_setting(callback.from_user.id, scope_type, scope_id, key)
     data = await state.get_data()
     if data.get("rss_ui") == "filters":
@@ -614,7 +621,6 @@ async def rss_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     else:
         sources = list(data.get("selected_rss_sources") or [])
         await _show_rss_screen(callback, state, scope_type, scope_id, sources)
-    await callback.answer("Оновлено")
 
 
 @router.callback_query(F.data.startswith("cpy_rss_now_"))
@@ -645,6 +651,8 @@ async def rss_fetch_now(callback: types.CallbackQuery, state: FSMContext):
             selected_sources=sources,
             limit=int(_rss_conf(info).get("max_per_poll", 5)),
         )
+        await state.update_data(rss_last_fetch_n=n)
+        await _show_rss_screen(callback, state, scope_type, scope_id, sources)
         if n:
             await callback.message.answer(
                 f"{E.news} На апрув: <b>{n}</b>",
@@ -664,8 +672,10 @@ async def open_threads_settings(callback: types.CallbackQuery, state: FSMContext
     if not parsed:
         await callback.answer()
         return
-    await _show_threads_screen(callback, state, parsed[0], parsed[1])
     await callback.answer()
+    # Leaving a text-prompt state (keywords/topics/…) returns here via cancel.
+    await state.set_state(CopySetup.threads_config)
+    await _show_threads_screen(callback, state, parsed[0], parsed[1])
 
 
 @router.callback_query(F.data.startswith("cpy_thr_kw_"))
@@ -674,6 +684,7 @@ async def threads_ask_keywords(callback: types.CallbackQuery, state: FSMContext)
     if not parsed:
         await callback.answer()
         return
+    await callback.answer()
     scope_type, scope_id = parsed
     await state.set_state(CopySetup.waiting_for_threads_keywords)
     await state.update_data(threads_scope_type=scope_type, threads_scope_id=scope_id)
@@ -681,8 +692,8 @@ async def threads_ask_keywords(callback: types.CallbackQuery, state: FSMContext)
         "🧵 Надішліть ключові слова через кому (або <code>-</code> щоб очистити):\n"
         "<i>приклад: Україна, ЗСУ, Київ</i>",
         parse_mode="HTML",
+        reply_markup=_threads_prompt_cancel_kb(scope_type, scope_id),
     )
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cpy_thr_tp_"))
@@ -691,6 +702,7 @@ async def threads_ask_topics(callback: types.CallbackQuery, state: FSMContext):
     if not parsed:
         await callback.answer()
         return
+    await callback.answer()
     scope_type, scope_id = parsed
     await state.set_state(CopySetup.waiting_for_threads_topics)
     await state.update_data(threads_scope_type=scope_type, threads_scope_id=scope_id)
@@ -698,8 +710,8 @@ async def threads_ask_topics(callback: types.CallbackQuery, state: FSMContext):
         "🧵 Надішліть теми/хештеги через кому (або <code>-</code> щоб очистити):\n"
         "<i>приклад: ukraine, news</i>",
         parse_mode="HTML",
+        reply_markup=_threads_prompt_cancel_kb(scope_type, scope_id),
     )
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cpy_thr_pr_"))
@@ -708,6 +720,7 @@ async def threads_ask_profiles(callback: types.CallbackQuery, state: FSMContext)
     if not parsed:
         await callback.answer()
         return
+    await callback.answer()
     scope_type, scope_id = parsed
     await state.set_state(CopySetup.waiting_for_threads_profiles)
     await state.update_data(threads_scope_type=scope_type, threads_scope_id=scope_id)
@@ -715,8 +728,22 @@ async def threads_ask_profiles(callback: types.CallbackQuery, state: FSMContext)
         "🧵 Надішліть @профілі через кому (або <code>-</code> щоб очистити):\n"
         "<i>приклад: reuters, bbcnews</i>",
         parse_mode="HTML",
+        reply_markup=_threads_prompt_cancel_kb(scope_type, scope_id),
     )
-    await callback.answer()
+
+
+def _threads_prompt_cancel_kb(scope_type: str, scope_id: int) -> InlineKeyboardMarkup:
+    st = "f" if scope_type == SCOPE_FOLDER else "c"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=CopyBtn.chat_pick_back,
+                    callback_data=f"cpy_thr_{st}_{scope_id}",
+                )
+            ]
+        ]
+    )
 
 
 def _parse_list_message(text: str) -> list[str]:
@@ -819,7 +846,7 @@ async def threads_set_chat_start(callback: types.CallbackQuery, state: FSMContex
         "🧵 <b>Чат для Threads</b>\n\n"
         "1. Додайте бота адміном у групу.\n"
         "2. Натисніть «Оберіть чат для Threads».\n\n"
-        "Сюди падатимуть пости — <b>окремо</b> від GEO / RSS / донорів.",
+        "Сюди падатимуть пости — <b>окремо</b> від RSS і донорів.",
         parse_mode="HTML",
         reply_markup=get_copy_threads_chat_reply_keyboard(),
     )
@@ -864,6 +891,11 @@ async def threads_chat_shared(message: types.Message, state: FSMContext):
     )
     await state.set_state(CopySetup.threads_config)
     info = get_scope_threads(message.from_user.id, scope_type, int(scope_id))
+    strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
+    try:
+        await strip.delete()
+    except Exception:
+        pass
     await message.answer(
         _threads_screen_text(message.from_user.id, scope_type, int(scope_id)),
         parse_mode="HTML",
@@ -874,10 +906,11 @@ async def threads_chat_shared(message: types.Message, state: FSMContext):
             settings=_thr_conf(info),
         ),
     )
-    await message.answer(
-        "Головне меню:",
-        reply_markup=get_start_keyboard(message.from_user.id),
-    )
+    restore = await message.answer("·", reply_markup=get_start_keyboard(message.from_user.id))
+    try:
+        await restore.delete()
+    except Exception:
+        pass
 
 
 @router.callback_query(F.data.startswith("cpy_thr_back_"))
@@ -911,13 +944,13 @@ async def threads_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     key, st, sid = parts[0], parts[1], parts[2]
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     scope_id = int(sid)
+    await callback.answer("Оновлено")
     cycle_threads_setting(callback.from_user.id, scope_type, scope_id, key)
     data = await state.get_data()
     if data.get("threads_ui") == "filters":
         await _show_threads_filters(callback, state, scope_type, scope_id)
     else:
         await _show_threads_screen(callback, state, scope_type, scope_id)
-    await callback.answer("Оновлено")
 
 
 @router.callback_query(F.data.startswith("cpy_thr_sw_"))
@@ -926,6 +959,7 @@ async def threads_ask_stopwords(callback: types.CallbackQuery, state: FSMContext
     if not parsed:
         await callback.answer()
         return
+    await callback.answer()
     scope_type, scope_id = parsed
     await state.set_state(CopySetup.waiting_for_threads_stopwords)
     await state.update_data(threads_scope_type=scope_type, threads_scope_id=scope_id)
@@ -934,8 +968,8 @@ async def threads_ask_stopwords(callback: types.CallbackQuery, state: FSMContext
         "Або <code>-</code> щоб очистити.\n"
         "<i>приклад: реклама, розыгрыш, giveaway</i>",
         parse_mode="HTML",
+        reply_markup=_threads_prompt_cancel_kb(scope_type, scope_id),
     )
-    await callback.answer()
 
 
 @router.message(CopySetup.waiting_for_threads_stopwords, F.text)
@@ -992,6 +1026,7 @@ async def threads_fetch_now(callback: types.CallbackQuery, state: FSMContext):
             scope_type=scope_type,
             scope_id=scope_id,
         )
+        await _show_threads_screen(callback, state, scope_type, scope_id)
         if n:
             await callback.message.answer(
                 f"🧵 На апрув: <b>{n}</b>",
@@ -1000,6 +1035,81 @@ async def threads_fetch_now(callback: types.CallbackQuery, state: FSMContext):
     except Exception:
         logger.exception("Threads fetch now failed")
         await callback.message.answer("❌ Не вдалося зібрати Threads зараз.")
+
+
+@router.message(
+    CopySetup.waiting_for_rss_chat,
+    F.text.in_([CopyBtn.chat_pick_back, "⬅️ Назад", "Назад"]),
+)
+async def rss_chat_back(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    scope_type = data.get("rss_scope_type")
+    scope_id = data.get("rss_scope_id")
+    strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
+    try:
+        await strip.delete()
+    except Exception:
+        pass
+    if scope_type and scope_id is not None:
+        await state.set_state(CopySetup.rss_sources)
+        info = get_scope_rss(message.from_user.id, scope_type, int(scope_id))
+        sources = info["selected_sources"] if info else list(data.get("selected_rss_sources") or [])
+        await message.answer(
+            _rss_screen_text(message.from_user.id, scope_type, int(scope_id), sources),
+            parse_mode="HTML",
+            reply_markup=get_rss_sources_keyboard(
+                scope_type,
+                int(scope_id),
+                sources,
+                catalog=_catalog_sources(),
+                rss_active=bool(info and info.get("active")),
+                settings=_rss_conf(info),
+            ),
+        )
+        restore = await message.answer("·", reply_markup=get_start_keyboard(message.from_user.id))
+        try:
+            await restore.delete()
+        except Exception:
+            pass
+        return
+    await state.clear()
+    await message.answer("Скасовано.", reply_markup=get_start_keyboard(message.from_user.id))
+
+
+@router.message(
+    CopySetup.waiting_for_threads_chat,
+    F.text.in_([CopyBtn.chat_pick_back, "⬅️ Назад", "Назад"]),
+)
+async def threads_chat_back(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    scope_type = data.get("threads_scope_type")
+    scope_id = data.get("threads_scope_id")
+    strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
+    try:
+        await strip.delete()
+    except Exception:
+        pass
+    if scope_type and scope_id is not None:
+        await state.set_state(CopySetup.threads_config)
+        info = get_scope_threads(message.from_user.id, scope_type, int(scope_id))
+        await message.answer(
+            _threads_screen_text(message.from_user.id, scope_type, int(scope_id)),
+            parse_mode="HTML",
+            reply_markup=get_threads_settings_keyboard(
+                scope_type,
+                int(scope_id),
+                threads_active=bool(info and info.get("active")),
+                settings=_thr_conf(info),
+            ),
+        )
+        restore = await message.answer("·", reply_markup=get_start_keyboard(message.from_user.id))
+        try:
+            await restore.delete()
+        except Exception:
+            pass
+        return
+    await state.clear()
+    await message.answer("Скасовано.", reply_markup=get_start_keyboard(message.from_user.id))
 
 
 @router.message(
