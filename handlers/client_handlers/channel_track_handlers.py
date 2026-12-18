@@ -144,7 +144,8 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
             return
         user_role = "owner" if member.status == "creator" else "admin"
     except TelegramBadRequest as e:
-        if "member list is inaccessible" in str(e):
+        low = str(e).lower()
+        if "member list is inaccessible" in low or "chat_admin_required" in low:
             user_role = "admin"
         else:
             print(f"❌ Помилка перевірки прав: {e}")
@@ -239,10 +240,8 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
 <b>2.</b> Перейдіть в розділ "Адміністратори"
 <b>3.</b> Натисніть "Додати адміністратора"
 <b>4.</b> Знайдіть та оберіть бота <b>@{(await bot.get_me()).username}</b>
-<b>5.</b> Надайте боту наступні права:
-   • ✅ Публікувати повідомлення
-   • ✅ Редагувати повідомлення інших користувачів
-   • ✅ Видаляти повідомлення інших користувачів
+<b>5.</b> Увімкніть боту лише <b>Керувати повідомленнями</b>
+   (публікація, редагування, видалення)
 <b>6.</b> Збережіть зміни
 
 <i>⚠️ Після додавання бота адміністратором, канал автоматично з'явиться в вашому списку.</i>"""
@@ -251,10 +250,8 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
 
 {E.channel} {chat_type_ukr}: <a href="{chat_link}">{chat.title}</a>
 
-⚠️ Спочатку додайте бота як адміністратора з наступними правами:
-• Публікувати повідомлення
-• Редагувати повідомлення інших користувачів
-• Видаляти повідомлення інших користувачів
+⚠️ Спочатку додайте бота як адміністратора і увімкніть лише
+<b>Керувати повідомленнями</b> (публікація, редагування, видалення).
 
 Після цього спробуйте знову."""
             else:
@@ -283,6 +280,8 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
 async def handle_bot_permissions_changed(update: types.ChatMemberUpdated):
     chat = update.chat
     user_who_changed = update.from_user
+    if user_who_changed is None:
+        return
     chat_link = get_chat_link(chat)
 
     try:
@@ -290,6 +289,13 @@ async def handle_bot_permissions_changed(update: types.ChatMemberUpdated):
         if member.status not in ["administrator", "creator"]:
             return
         user_role = "owner" if member.status == "creator" else "admin"
+    except TelegramBadRequest as e:
+        low = str(e).lower()
+        if "member list is inaccessible" in low or "chat_admin_required" in low:
+            user_role = "admin"
+        else:
+            print(f"❌ Помилка перевірки прав: {e}")
+            return
     except Exception as e:
         print(f"❌ Помилка перевірки прав: {e}")
         return

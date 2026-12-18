@@ -180,6 +180,19 @@ async def on_startup(*_args) -> None:
     await ensure_referral_photo_file_id(bot)
 
     try:
+        from utils.client_functions import channel_bot_admin_rights, group_bot_admin_rights
+
+        await bot.set_my_default_administrator_rights(
+            rights=channel_bot_admin_rights(), for_channels=True
+        )
+        await bot.set_my_default_administrator_rights(
+            rights=group_bot_admin_rights(), for_channels=False
+        )
+        logger.info("Default admin rights set: channel post/edit/delete, group delete")
+    except Exception:
+        logger.exception("Failed to set default administrator rights")
+
+    try:
         await start_alerts_http_server()
         # Bootstrap з кешу/API — без блокування старту. 429 → лишаємо hydrate з БД.
         await bootstrap_ukraine_alarm_snapshot()

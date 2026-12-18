@@ -1,7 +1,86 @@
 from utils.ui_emoji import E
 from aiogram import Bot
-from aiogram.types import Chat
+from aiogram.types import Chat, ChatAdministratorRights
+import asyncio
 import re
+
+# Людські назви прав — у повідомленнях ніколи не показуємо сирі can_* ключі.
+_PERM_LABELS_UK = {
+    "can_post_messages": "Публікувати повідомлення",
+    "can_edit_messages": "Редагувати повідомлення",
+    "can_delete_messages": "Видаляти повідомлення",
+}
+
+
+def channel_bot_admin_rights() -> ChatAdministratorRights:
+    """Мінімум для каналу: лише «Керувати повідомленнями» (пост / ред. / вид.)."""
+    return ChatAdministratorRights(
+        is_anonymous=False,
+        can_manage_chat=True,
+        can_delete_messages=True,
+        can_manage_video_chats=False,
+        can_restrict_members=False,
+        can_promote_members=False,
+        can_change_info=False,
+        can_invite_users=False,
+        can_post_stories=False,
+        can_edit_stories=False,
+        can_delete_stories=False,
+        can_post_messages=True,
+        can_edit_messages=True,
+    )
+
+
+def group_bot_admin_rights() -> ChatAdministratorRights:
+    """Мінімум для групи: адмін + видалення (редагування/постинг своїх повідомлень)."""
+    return ChatAdministratorRights(
+        is_anonymous=False,
+        can_manage_chat=True,
+        can_delete_messages=True,
+        can_manage_video_chats=False,
+        can_restrict_members=False,
+        can_promote_members=False,
+        can_change_info=False,
+        can_invite_users=False,
+        can_post_stories=False,
+        can_edit_stories=False,
+        can_delete_stories=False,
+        can_pin_messages=False,
+    )
+
+
+def channel_user_admin_rights() -> ChatAdministratorRights:
+    """Користувач має бути адміном каналу з правом призначати бота."""
+    rights = channel_bot_admin_rights()
+    return rights.model_copy(update={"can_promote_members": True, "can_invite_users": True})
+
+
+def group_user_admin_rights() -> ChatAdministratorRights:
+    rights = group_bot_admin_rights()
+    return rights.model_copy(update={"can_promote_members": True, "can_invite_users": True})
+
+
+def _member_status(member) -> str:
+    return str(getattr(member, "status", "") or "")
+
+
+def _perm_explicitly_denied(member, name: str) -> bool:
+    """True лише якщо Telegram явно повернув False. None = поле не застосовується."""
+    return getattr(member, name, None) is False
+
+
+def _missing_rights_for_chat(chat_type: str, member) -> list[str]:
+    missing: list[str] = []
+    if chat_type == "channel":
+        for perm in ("can_post_messages", "can_edit_messages", "can_delete_messages"):
+            if _perm_explicitly_denied(member, perm):
+                missing.append(_PERM_LABELS_UK[perm])
+    else:
+        # У групах can_post/can_edit не існують (завжди None) — не вимагаємо їх.
+        if _perm_explicitly_denied(member, "can_delete_messages"):
+            missing.append(_PERM_LABELS_UK["can_delete_messages"])
+    return missing
+
 
 async def check_bot_permissions(bot: Bot, chat_id: int) -> dict:
     """
@@ -9,77 +88,85 @@ async def check_bot_permissions(bot: Bot, chat_id: int) -> dict:
     Повертає словник з інформацією про права
     """
     from aiogram.exceptions import TelegramBadRequest
-    
-    try:
-        chat = await bot.get_chat(chat_id)
-        bot_member = await bot.get_chat_member(chat_id, bot.id)
-        
-        required_permissions = {
-            'can_post_messages': True,
-            'can_edit_messages': True,
-            'can_delete_messages': True,
-        }
-        
-        missing_permissions = []
-        has_all = True
-        
-        # Якщо бот не адміністратор
-        if bot_member.status not in ['administrator', 'creator']:
+
+    last_error: dict | None = None
+    # Після додавання бота Telegram інколи ще віддає старі (усі False) дефолтні права.
+    for attempt in range(3):
+        try:
+            chat = await bot.get_chat(chat_id)
+            bot_member = await bot.get_chat_member(chat_id, bot.id)
+            status = _member_status(bot_member)
+
+            if status not in ("administrator", "creator"):
+                return {
+                    "has_all_permissions": False,
+                    "missing_permissions": ["Бот не є адміністратором"],
+                    "is_admin": False,
+                }
+
+            missing_permissions = _missing_rights_for_chat(chat.type, bot_member)
+            if missing_permissions and attempt < 2:
+                await asyncio.sleep(0.7)
+                continue
+
             return {
-                'has_all_permissions': False,
-                'missing_permissions': ['Бот не є адміністратором'],
-                'is_admin': False
+                "has_all_permissions": not missing_permissions,
+                "missing_permissions": missing_permissions,
+                "is_admin": True,
             }
-        
-        # Перевіряємо кожне право
-        for perm, required in required_permissions.items():
-            bot_has = getattr(bot_member, perm, False)
-            if required and not bot_has:
-                missing_permissions.append(perm)
-                has_all = False
-        
-        return {
-            'has_all_permissions': has_all,
-            'missing_permissions': missing_permissions,
-            'is_admin': True
-        }
-    
-    except TelegramBadRequest as e:
-        error_message = str(e)
-        print(f"❌ Помилка перевірки прав: {error_message}")
-        
-        if "member list is inaccessible" in error_message:
-            # Бот не має доступу до списку учасників - найімовірніше не є адміністратором
-            return {
-                'has_all_permissions': False,
-                'missing_permissions': ['Бот не є адміністратором або не має доступу до списку учасників'],
-                'is_admin': False,
-                'error_type': 'member_list_inaccessible'
+
+        except TelegramBadRequest as e:
+            error_message = str(e)
+            print(f"❌ Помилка перевірки прав: {error_message}")
+            low = error_message.lower()
+
+            if "member list is inaccessible" in low or "chat_admin_required" in low:
+                last_error = {
+                    "has_all_permissions": False,
+                    "missing_permissions": [
+                        "Бот не є адміністратором або не має доступу до списку учасників"
+                    ],
+                    "is_admin": False,
+                    "error_type": "member_list_inaccessible",
+                }
+            elif "chat not found" in low:
+                last_error = {
+                    "has_all_permissions": False,
+                    "missing_permissions": ["Канал не знайдено"],
+                    "is_admin": False,
+                    "error_type": "chat_not_found",
+                }
+            else:
+                last_error = {
+                    "has_all_permissions": False,
+                    "missing_permissions": [f"Помилка перевірки прав: {error_message}"],
+                    "is_admin": False,
+                    "error_type": "unknown",
+                }
+            if attempt < 2:
+                await asyncio.sleep(0.7)
+                continue
+            return last_error
+
+        except Exception as e:
+            print(f"❌ Помилка перевірки прав бота: {e}")
+            last_error = {
+                "has_all_permissions": False,
+                "missing_permissions": ["Помилка перевірки прав"],
+                "is_admin": False,
+                "error_type": "unknown",
             }
-        elif "chat not found" in error_message:
-            # Канал не знайдено
-            return {
-                'has_all_permissions': False,
-                'missing_permissions': ['Канал не знайдено'],
-                'is_admin': False,
-                'error_type': 'chat_not_found'
-            }
-        else:
-            return {
-                'has_all_permissions': False,
-                'missing_permissions': [f'Помилка перевірки прав: {error_message}'],
-                'is_admin': False,
-                'error_type': 'unknown'
-            }
-        
-    except Exception as e:
-        print(f"❌ Помилка перевірки прав бота: {e}")
-        return {
-            'has_all_permissions': False,
-            'missing_permissions': ['Помилка перевірки прав'],
-            'is_admin': False,
-            'error_type': 'unknown'
-        }
+            if attempt < 2:
+                await asyncio.sleep(0.7)
+                continue
+            return last_error
+
+    return last_error or {
+        "has_all_permissions": False,
+        "missing_permissions": ["Помилка перевірки прав"],
+        "is_admin": False,
+        "error_type": "unknown",
+    }
 
 
 async def get_bot_username_for_tme(bot: Bot) -> str | None:
@@ -114,10 +201,8 @@ def get_permission_check_message(chat_title: str, chat_link: str,
         return (
             f"❌ <b>Бот не є адміністратором!</b>\n\n"
             f"📺 Канал: <a href=\"{chat_link}\">{chat_title}</a>\n\n"
-            f"⚠️ Додайте бота як адміністратора з наступними правами:\n"
-            f"• Публікувати повідомлення\n"
-            f"• Редагувати повідомлення\n"
-            f"• Видаляти повідомлення"
+            f"⚠️ Додайте бота як адміністратора і увімкніть лише:\n"
+            f"• Керувати повідомленнями (публікація, редагування, видалення)"
         )
     else:
         missing = permission_result['missing_permissions']
