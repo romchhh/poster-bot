@@ -18,6 +18,7 @@ from database_functions.channels_db import (
     get_channel_by_id,
     add_channel,
     auto_detect_discussion_group,
+    remove_channel,
 )
 from database_functions.folders_db import (
     get_user_folders,
@@ -28,6 +29,15 @@ from database_functions.folders_db import (
 from states.client_states import AddChannelStates
 
 router = Router()
+
+_ADD_CHANNEL_REQUEST_IDS = {1, 2}
+
+
+async def _bot_ready_to_save(chat_id: int, chat_title: str, chat_link: str) -> tuple[bool, str | None]:
+    permission_result = await check_bot_permissions(bot, chat_id)
+    if permission_result.get("has_all_permissions"):
+        return True, None
+    return False, get_permission_check_message(chat_title or "", chat_link or "", permission_result)
 
 
 @router.message(F.text == Main.add_channel)
@@ -75,6 +85,10 @@ async def process_chat_shared(message: types.Message, state: FSMContext):
         from handlers.client_handlers.copy_feeds_handlers import threads_chat_shared
 
         await threads_chat_shared(message, state)
+        return
+
+    request_id = int(getattr(message.chat_shared, "request_id", 0) or 0)
+    if request_id not in _ADD_CHANNEL_REQUEST_IDS:
         return
 
     chat_id = message.chat_shared.chat_id
@@ -271,6 +285,17 @@ async def select_folder_callback(callback: types.CallbackQuery, state: FSMContex
     channel_username = data.get('channel_username')
     channel_link = data.get('channel_link')
     chat_type = data.get('chat_type')
+
+    ready, error_text = await _bot_ready_to_save(channel_id, channel_title, channel_link)
+    if not ready:
+        await state.clear()
+        await callback.message.edit_text(
+            error_text,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+        await callback.answer("❌ Бот не є адміністратором", show_alert=True)
+        return
     
     from database_functions.billing_db import ChannelLimitError
 
@@ -402,6 +427,16 @@ async def process_new_folder_name(message: types.Message, state: FSMContext):
         channel_username = data.get('channel_username')
         channel_link = data.get('channel_link')
         chat_type = data.get('chat_type')
+
+        ready, error_text = await _bot_ready_to_save(channel_id, channel_title, channel_link)
+        if not ready:
+            await state.clear()
+            await message.answer(
+                error_text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            return
         
         # Додаємо канал з новою папкою
         from database_functions.billing_db import ChannelLimitError
@@ -461,6 +496,21 @@ async def add_without_folder_callback(callback: types.CallbackQuery, state: FSMC
     channel_username = data.get('channel_username')
     channel_link = data.get('channel_link')
     chat_type = data.get('chat_type')
+
+    if not channel_id:
+        await callback.answer("⚠️ Дані каналу не знайдено. Спробуйте ще раз.")
+        return
+
+    ready, error_text = await _bot_ready_to_save(channel_id, channel_title, channel_link)
+    if not ready:
+        await state.clear()
+        await callback.message.edit_text(
+            error_text,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+        await callback.answer("❌ Бот не є адміністратором", show_alert=True)
+        return
     
     from database_functions.billing_db import ChannelLimitError
 
@@ -579,6 +629,16 @@ async def skip_folder_callback(callback: types.CallbackQuery):
     if channel_info:
         channel_title = channel_info[2]
         channel_link = channel_info[4]
+        ready, error_text = await _bot_ready_to_save(channel_id, channel_title, channel_link)
+        if not ready:
+            remove_channel(channel_id)
+            await callback.message.edit_text(
+                error_text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            await callback.answer("❌ Бот не є адміністратором", show_alert=True)
+            return
         
         await callback.message.edit_text(
             text=f"""✅ <b>Канал додано!</b>

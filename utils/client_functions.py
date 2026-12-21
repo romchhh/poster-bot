@@ -75,26 +75,46 @@ def group_user_admin_rights() -> ChatAdministratorRights:
     return rights.model_copy(update={"can_promote_members": True, "can_invite_users": True})
 
 
+def _enum_value(value) -> str:
+    if value is None:
+        return ""
+    return str(getattr(value, "value", value) or "")
+
+
 def _member_status(member) -> str:
-    return str(getattr(member, "status", "") or "")
+    return _enum_value(getattr(member, "status", ""))
 
 
-def _perm_explicitly_denied(member, name: str) -> bool:
-    """True лише якщо Telegram явно повернув False. None = поле не застосовується."""
-    return getattr(member, name, None) is False
+def _chat_type_value(chat_or_type) -> str:
+    raw = getattr(chat_or_type, "type", chat_or_type)
+    return _enum_value(raw)
+
+
+def _right_granted(member, name: str) -> bool:
+    """Право зараховується лише коли Telegram явно повернув True."""
+    return getattr(member, name, None) is True
 
 
 def _missing_rights_for_chat(chat_type: str, member) -> list[str]:
+    if _member_status(member) == "creator":
+        return []
     missing: list[str] = []
-    if chat_type == "channel":
-        for perm in ("can_post_messages", "can_edit_messages", "can_delete_messages"):
-            if _perm_explicitly_denied(member, perm):
-                missing.append(_PERM_LABELS_UK[perm])
+    if _chat_type_value(chat_type) == "channel":
+        needed = ("can_post_messages", "can_edit_messages", "can_delete_messages")
     else:
-        # У групах can_post/can_edit не існують (завжди None) — не вимагаємо їх.
-        if _perm_explicitly_denied(member, "can_delete_messages"):
-            missing.append(_PERM_LABELS_UK["can_delete_messages"])
+        # У групах can_post/can_edit не застосовуються — потрібне видалення повідомлень.
+        needed = ("can_delete_messages",)
+    for perm in needed:
+        if not _right_granted(member, perm):
+            missing.append(_PERM_LABELS_UK[perm])
     return missing
+
+
+async def _bot_user_id(bot: Bot) -> int:
+    if getattr(bot, "id", None):
+        return int(bot.id)
+    me = await bot.get_me()
+    return int(me.id)
 
 
 async def check_bot_permissions(bot: Bot, chat_id: int) -> dict:
@@ -105,23 +125,28 @@ async def check_bot_permissions(bot: Bot, chat_id: int) -> dict:
     from aiogram.exceptions import TelegramBadRequest
 
     last_error: dict | None = None
-    # Після додавання бота Telegram інколи ще віддає старі (усі False) дефолтні права.
-    for attempt in range(3):
+    bot_id = await _bot_user_id(bot)
+    # Після вибору чату Telegram інколи ще не встигає видати адмінку / права.
+    for attempt in range(4):
         try:
             chat = await bot.get_chat(chat_id)
-            bot_member = await bot.get_chat_member(chat_id, bot.id)
+            bot_member = await bot.get_chat_member(chat_id, bot_id)
             status = _member_status(bot_member)
 
             if status not in ("administrator", "creator"):
-                return {
+                last_error = {
                     "has_all_permissions": False,
                     "missing_permissions": ["Бот не є адміністратором"],
                     "is_admin": False,
                 }
+                if attempt < 3:
+                    await asyncio.sleep(0.6)
+                    continue
+                return last_error
 
             missing_permissions = _missing_rights_for_chat(chat.type, bot_member)
-            if missing_permissions and attempt < 2:
-                await asyncio.sleep(0.7)
+            if missing_permissions and attempt < 3:
+                await asyncio.sleep(0.6)
                 continue
 
             return {
@@ -158,8 +183,8 @@ async def check_bot_permissions(bot: Bot, chat_id: int) -> dict:
                     "is_admin": False,
                     "error_type": "unknown",
                 }
-            if attempt < 2:
-                await asyncio.sleep(0.7)
+            if attempt < 3:
+                await asyncio.sleep(0.6)
                 continue
             return last_error
 
@@ -171,8 +196,8 @@ async def check_bot_permissions(bot: Bot, chat_id: int) -> dict:
                 "is_admin": False,
                 "error_type": "unknown",
             }
-            if attempt < 2:
-                await asyncio.sleep(0.7)
+            if attempt < 3:
+                await asyncio.sleep(0.6)
                 continue
             return last_error
 

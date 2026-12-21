@@ -23,7 +23,12 @@ from utils.channel_post_utils import (
     channel_post_media_type,
     channel_post_text,
 )
-from utils.client_functions import check_bot_permissions, get_chat_link
+from utils.client_functions import (
+    _chat_type_value,
+    _member_status,
+    check_bot_permissions,
+    get_chat_link,
+)
 
 router = Router()
 
@@ -90,11 +95,12 @@ async def track_external_channel_post(message: types.Message):
 
 @router.my_chat_member()
 async def bot_chat_member_updated(update: types.ChatMemberUpdated):
-    if update.chat.type not in ["channel", "supergroup", "group"]:
+    chat_type = _chat_type_value(update.chat)
+    if chat_type not in ("channel", "supergroup", "group"):
         return
 
-    old_status = update.old_chat_member.status if update.old_chat_member else "left"
-    new_status = update.new_chat_member.status
+    old_status = _member_status(update.old_chat_member) if update.old_chat_member else "left"
+    new_status = _member_status(update.new_chat_member)
 
     # Бот вилучений з чату
     if new_status in ("left", "kicked"):
@@ -112,7 +118,7 @@ async def bot_chat_member_updated(update: types.ChatMemberUpdated):
 
     # Канал: бота зняли з адмінів — лишився підписником
     if (
-        update.chat.type == "channel"
+        chat_type == "channel"
         and old_status == "administrator"
         and new_status == "member"
     ):
@@ -140,9 +146,9 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
 
     try:
         member = await bot.get_chat_member(chat.id, user_who_added.id)
-        if member.status not in ["administrator", "creator"]:
+        if _member_status(member) not in ("administrator", "creator"):
             return
-        user_role = "owner" if member.status == "creator" else "admin"
+        user_role = "owner" if _member_status(member) == "creator" else "admin"
     except TelegramBadRequest as e:
         low = str(e).lower()
         if "member list is inaccessible" in low or "chat_admin_required" in low:
@@ -157,7 +163,7 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
     from database_functions.copy_mirror_db import is_copy_destination_chat
 
     # Чат апруву копіювання — не реєструємо як звичайний канал SkyPost
-    if chat.type in ("group", "supergroup") and is_copy_destination_chat(chat.id):
+    if _chat_type_value(chat) in ("group", "supergroup") and is_copy_destination_chat(chat.id):
         try:
             await bot.send_message(
                 chat_id=user_who_added.id,
@@ -177,7 +183,7 @@ async def handle_bot_added(update: types.ChatMemberUpdated):
 
     try:
         if permission_result["has_all_permissions"]:
-            if chat.type == "channel":
+            if _chat_type_value(chat) == "channel":
                 await auto_detect_discussion_group(bot, chat.id)
 
             from database_functions.billing_db import ChannelLimitError
@@ -286,9 +292,9 @@ async def handle_bot_permissions_changed(update: types.ChatMemberUpdated):
 
     try:
         member = await bot.get_chat_member(chat.id, user_who_changed.id)
-        if member.status not in ["administrator", "creator"]:
+        if _member_status(member) not in ("administrator", "creator"):
             return
-        user_role = "owner" if member.status == "creator" else "admin"
+        user_role = "owner" if _member_status(member) == "creator" else "admin"
     except TelegramBadRequest as e:
         low = str(e).lower()
         if "member list is inaccessible" in low or "chat_admin_required" in low:
@@ -302,12 +308,17 @@ async def handle_bot_permissions_changed(update: types.ChatMemberUpdated):
 
     from database_functions.copy_mirror_db import is_copy_destination_chat
 
-    if chat.type in ("group", "supergroup") and is_copy_destination_chat(chat.id):
+    if _chat_type_value(chat) in ("group", "supergroup") and is_copy_destination_chat(chat.id):
         return
 
     permission_result = await check_bot_permissions(bot, chat.id)
 
     try:
+        if not permission_result["has_all_permissions"]:
+            if get_channel_by_id(chat.id):
+                await handle_bot_removed(update)
+            return
+
         if permission_result["has_all_permissions"]:
             from database_functions.billing_db import ChannelLimitError
 
@@ -325,11 +336,11 @@ async def handle_bot_permissions_changed(update: types.ChatMemberUpdated):
                 await bot.send_message(user_who_changed.id, str(exc))
                 return
 
-            if chat.type == "channel":
+            if _chat_type_value(chat) == "channel":
                 await auto_detect_discussion_group(bot, chat.id)
 
             if is_new:
-                if chat.type == "channel":
+                if _chat_type_value(chat) == "channel":
                     text = f"""✅ <b>Канал успішно додано!</b>
 
 {E.channel} Канал: <a href="{chat_link}">{chat.title}</a>
