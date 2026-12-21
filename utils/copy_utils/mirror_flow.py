@@ -589,34 +589,58 @@ async def short_summary_uk_async(plain: str) -> str:
 
 
 def search_blob(summary: str) -> str:
-    words = [w.lower() for w in re.findall(r"[A-Za-zА-Яа-яЇїІіЄєҐґ0-9]+", summary)]
-    words = sorted({w for w in words if len(w) >= 2})
-    return " ".join(words[:80])
+    from database_functions.image_library_db import build_search_blob
+
+    return build_search_blob(summary)
 
 
 async def store_mirror_ai_media(
     *,
     uid: int,
     pk: int,
-    tg_msg: types.Message,
+    tg_msg: types.Message | None = None,
     caption_plain_hint: str,
     source_key: str,
+    file_id: str | None = None,
+    file_unique_id: str | None = None,
+    description: str | None = None,
 ) -> None:
-    photo = tg_msg.photo[-1] if getattr(tg_msg, "photo", None) else None
-    fid = getattr(photo, "file_id", None) if photo else None
-    unique = getattr(photo, "file_unique_id", None) if photo else None
+    """Save photo into shared image library (+ legacy mirror table)."""
+    from utils.image_library import photo_ids_from_message, save_photo_file
+
+    fid = file_id
+    unique = file_unique_id
+    if tg_msg is not None and not fid:
+        fid, unique = photo_ids_from_message(tg_msg)
     if not fid:
         return
-    summary = await short_summary_uk_async(caption_plain_hint or "")
-    insert_copy_mirror_ai_image(
+
+    hint = (caption_plain_hint or "").strip()
+    summary = (description or "").strip()
+    if not summary:
+        summary = await short_summary_uk_async(hint)
+    blob = search_blob(f"{summary} {hint}")
+
+    save_photo_file(
+        file_id=fid,
+        file_unique_id=unique,
+        description=summary or hint[:400],
         user_id=uid,
-        pending_publish_id=pk,
-        telegram_file_id=fid,
-        telegram_file_unique_id=unique,
-        summary_text=summary,
-        search_blob=search_blob(summary + " " + caption_plain_hint),
         source=source_key,
+        query_text=hint[:400] or None,
     )
+    try:
+        insert_copy_mirror_ai_image(
+            user_id=uid,
+            pending_publish_id=pk,
+            telegram_file_id=fid,
+            telegram_file_unique_id=unique,
+            summary_text=summary or hint[:400],
+            search_blob=blob,
+            source=source_key,
+        )
+    except Exception:
+        logger.exception("legacy insert_copy_mirror_ai_image")
 
 
 async def mirror_refresh_ui_kb(
@@ -1396,11 +1420,31 @@ async def mirror_ai_store_generated(
     *,
     owner_uid: int,
     pk: int,
-    img_bytes: bytes,
+    img_bytes: bytes | None = None,
     caption_plain: str,
     source: str,
+    file_id: str | None = None,
+    file_unique_id: str | None = None,
+    description: str | None = None,
 ) -> None:
+    """Persist generated/searched photo to the library.
+
+    Prefer existing Telegram file_id (no re-upload). Fallback: upload privately once.
+    """
     try:
+        if file_id:
+            await store_mirror_ai_media(
+                uid=owner_uid,
+                pk=pk,
+                caption_plain_hint=caption_plain,
+                source_key=source,
+                file_id=file_id,
+                file_unique_id=file_unique_id,
+                description=description,
+            )
+            return
+        if not img_bytes:
+            return
         msg_st = await bot.send_photo(
             owner_uid,
             photo=BufferedInputFile(img_bytes, filename="ai_gen.png"),
@@ -1411,6 +1455,7 @@ async def mirror_ai_store_generated(
             tg_msg=msg_st,
             caption_plain_hint=caption_plain,
             source_key=source,
+            description=description,
         )
         await bot.delete_message(owner_uid, msg_st.message_id)
     except Exception:

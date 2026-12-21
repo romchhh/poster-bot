@@ -848,7 +848,11 @@ async def mirror_image_search_start(callback: types.CallbackQuery, state: FSMCon
         return
     await state.set_state(MirrorApproveExtras.waiting_image_query)
     await state.update_data(mirror_extras_pk=pk)
-    prompt = "🔍 Надішліть пошуковий запит (3–5 зображень, <b>0.3</b> токена)."
+    prompt = (
+        "🔍 Надішліть пошуковий запит.\n"
+        "Спочатку шукаємо у <b>бібліотеці</b> вже згенерованих/знайдених фото, "
+        "потім в інтернеті (3–5 варіантів, <b>0.3</b> токена)."
+    )
     try:
         await callback.message.edit_text(
             prompt,
@@ -888,7 +892,8 @@ async def mirror_image_search_start(callback: types.CallbackQuery, state: FSMCon
 @router.message(MirrorApproveExtras.waiting_image_query, F.text)
 async def mirror_image_search_run(message: types.Message, state: FSMContext):
     from database_functions.billing_db import refund_tokens, spend_tokens
-    from utils.image_search import download_image_bytes, search_images
+    from utils.image_library import search_images_smart
+    from utils.image_search import download_image_bytes
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
     data = await state.get_data()
@@ -907,8 +912,8 @@ async def mirror_image_search_run(message: types.Message, state: FSMContext):
         await message.answer(f"❌ {err}")
         await state.clear()
         return
-    wait = await message.answer("Шукаю зображення…")
-    results = await search_images(query, limit=5)
+    wait = await message.answer("Шукаю в бібліотеці та в інтернеті…")
+    results = await search_images_smart(query, limit=5, user_id=owner_uid)
     if not results:
         refund_tokens(owner_uid, "image_search")
         await wait.edit_text(
@@ -919,18 +924,25 @@ async def mirror_image_search_run(message: types.Message, state: FSMContext):
         return
     await state.update_data(
         mirror_img_results=results,
+        mirror_img_query=query,
         mirror_extras_pk=int(pk),
         mirror_img_spent=True,
         mirror_img_applied=False,
     )
-    lines = [f"Знайдено <b>{len(results)}</b> варіантів. Оберіть:"]
+    lib_n = sum(1 for r in results if r.get("from_library"))
+    lines = [
+        f"Знайдено <b>{len(results)}</b> варіантів"
+        + (f" (з бібліотеки: {lib_n})" if lib_n else "")
+        + ". Оберіть:"
+    ]
     rows_kb: list[list[InlineKeyboardButton]] = []
     for i, item in enumerate(results):
-        title = (item.get("title") or f"Варіант {i + 1}")[:40]
+        prefix = "📚 " if item.get("from_library") else ""
+        title = (item.get("title") or f"Варіант {i + 1}")[:36]
         rows_kb.append(
             [
                 InlineKeyboardButton(
-                    text=f"{i + 1}. {title}",
+                    text=f"{prefix}{i + 1}. {title}",
                     callback_data=f"cpymimgsel_{pk}_{i}",
                 )
             ]
@@ -938,15 +950,21 @@ async def mirror_image_search_run(message: types.Message, state: FSMContext):
     rows_kb.append(
         [InlineKeyboardButton(text="✕ Скасувати", callback_data=f"cpymimgx_{pk}")]
     )
-    # Preview first image if downloadable
-    first = await download_image_bytes(results[0]["url"])
+    first = results[0]
+    preview_photo = None
+    if first.get("file_id"):
+        preview_photo = first["file_id"]
+    elif first.get("url"):
+        preview_photo = await download_image_bytes(first["url"])
+        if preview_photo:
+            preview_photo = BufferedInputFile(preview_photo, filename="search.jpg")
     try:
         await wait.delete()
     except Exception:
         pass
-    if first:
+    if preview_photo:
         await message.answer_photo(
-            photo=BufferedInputFile(first, filename="search.jpg"),
+            photo=preview_photo,
             caption="\n".join(lines),
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb),
@@ -1010,26 +1028,47 @@ async def mirror_image_search_select(callback: types.CallbackQuery, state: FSMCo
     if not row or str(row[8]) != "pending":
         await callback.answer("Недійсно.", show_alert=True)
         return
-    url = results[idx]["url"]
-    await callback.answer("Завантажую…")
-    img_bytes = await download_image_bytes(url)
-    if not img_bytes:
-        await callback.message.answer("❌ Не вдалося завантажити зображення.")
-        return
+    item = results[idx]
+    query = (data.get("mirror_img_query") or "").strip()
     owner_uid = int(row[1])
     news = await mirror_ai_news_context(row)
+    await callback.answer("Застосовую…")
+
+    img_bytes = None
+    file_id = item.get("file_id")
+    description = (
+        item.get("description")
+        or item.get("title")
+        or query
+        or (news or "")[:400]
+    )
+    if not file_id:
+        url = item.get("url")
+        if not url:
+            await callback.message.answer("❌ Немає посилання на зображення.")
+            return
+        img_bytes = await download_image_bytes(url)
+        if not img_bytes:
+            await callback.message.answer("❌ Не вдалося завантажити зображення.")
+            return
+
     await state.update_data(mirror_img_applied=True)
-    # photo_mid=None → нове фото; _apply відновить повний апрув під ним
+    # description/query go into the shared library via _apply → mirror_ai_store_generated
+    desc_for_lib = description
+    if query and query.lower() not in (description or "").lower():
+        desc_for_lib = f"{description}. {query}".strip(". ")
     await _apply_mirror_replaced_photo(
         pk=pk,
         chat_id=int(row[7]),
         img_bytes=img_bytes,
         owner_uid=owner_uid,
-        news=news or "",
-        source="image_search",
+        news=news or query or "",
+        source="image_search" if not item.get("from_library") else "library",
         photo_mid=_safe_int(
             (get_copy_mirror_pending_extras(pk) or {}).get("preview_photo_message_id")
         ),
+        file_id=file_id,
+        description=desc_for_lib,
     )
     try:
         await callback.message.delete()
@@ -1039,7 +1078,6 @@ async def mirror_image_search_select(callback: types.CallbackQuery, state: FSMCo
         except Exception:
             pass
     await state.clear()
-
 
 @router.message(MirrorApproveExtras.waiting_url_buttons, F.text)
 async def mirror_url_save(message: types.Message, state: FSMContext):
@@ -1301,11 +1339,13 @@ async def _apply_mirror_replaced_photo(
     *,
     pk: int,
     chat_id: int,
-    img_bytes: bytes,
+    img_bytes: bytes | None,
     owner_uid: int,
     news: str,
     source: str,
     photo_mid: int | None,
+    file_id: str | None = None,
+    description: str | None = None,
 ) -> int | None:
     """Оновлює превʼю в групі і зберігає file_id для публікації. Повертає message_id фото."""
     from utils.copy_utils.external_news_deliver import fit_news_caption
@@ -1313,10 +1353,17 @@ async def _apply_mirror_replaced_photo(
     extras = get_copy_mirror_pending_extras(pk)
     target_mid = photo_mid or extras.get("preview_photo_message_id")
     new_mid: int | None = None
-    file_id: str | None = None
+    resolved_file_id: str | None = file_id
+    file_unique_id: str | None = None
     caption_html = fit_news_caption(
         str(extras.get("replaced_text_html") or extras.get("news_text") or news or "")
     )
+    media_ref = resolved_file_id or (
+        BufferedInputFile(img_bytes, filename="ai.png") if img_bytes else None
+    )
+    if media_ref is None:
+        logger.error("mirror replace: no media pk=%s", pk)
+        return None
 
     if target_mid:
         try:
@@ -1324,14 +1371,15 @@ async def _apply_mirror_replaced_photo(
                 chat_id=chat_id,
                 message_id=int(target_mid),
                 media=InputMediaPhoto(
-                    media=BufferedInputFile(img_bytes, filename="ai.png"),
+                    media=media_ref,
                     caption=caption_html or None,
                     parse_mode="HTML" if caption_html else None,
                 ),
             )
             new_mid = int(target_mid)
             if getattr(edited, "photo", None):
-                file_id = edited.photo[-1].file_id
+                resolved_file_id = edited.photo[-1].file_id
+                file_unique_id = getattr(edited.photo[-1], "file_unique_id", None)
         except TelegramBadRequest:
             target_mid = None
 
@@ -1339,32 +1387,35 @@ async def _apply_mirror_replaced_photo(
         cmid = extras.get("confirmation_message_id")
         sent = await bot.send_photo(
             chat_id=chat_id,
-            photo=BufferedInputFile(img_bytes, filename="ai.png"),
+            photo=media_ref,
             caption=caption_html or None,
             parse_mode="HTML" if caption_html else None,
             reply_to_message_id=int(cmid) if cmid else None,
         )
         new_mid = int(sent.message_id)
         if sent.photo:
-            file_id = sent.photo[-1].file_id
+            resolved_file_id = sent.photo[-1].file_id
+            file_unique_id = getattr(sent.photo[-1], "file_unique_id", None)
         prev = extras.get("preview_message_ids")
         prev_list = list(prev) if isinstance(prev, list) else []
         prev_list.append(new_mid)
         merge_copy_mirror_pending_extras(pk, {"preview_message_ids": prev_list})
 
-    if not file_id:
+    if not resolved_file_id and img_bytes:
         # Fallback: upload privately to get file_id
         try:
             tmp = await bot.send_photo(
                 owner_uid,
                 photo=BufferedInputFile(img_bytes, filename="ai.png"),
             )
-            file_id = tmp.photo[-1].file_id if tmp.photo else None
+            if tmp.photo:
+                resolved_file_id = tmp.photo[-1].file_id
+                file_unique_id = getattr(tmp.photo[-1], "file_unique_id", None)
             await bot.delete_message(owner_uid, tmp.message_id)
         except Exception:
             logger.exception("mirror replace: private upload for file_id")
 
-    if not file_id:
+    if not resolved_file_id:
         # Do not leave preview updated without a publishable file_id.
         logger.error("mirror replace: no file_id after upload pk=%s", pk)
         await mirror_restore_group_confirmation(bot, pk)
@@ -1373,15 +1424,18 @@ async def _apply_mirror_replaced_photo(
     patch = {
         "preview_photo_message_id": new_mid,
         "strip_media": False,
-        "replaced_photo_file_id": file_id,
+        "replaced_photo_file_id": resolved_file_id,
     }
     merge_copy_mirror_pending_extras(pk, patch)
     await mirror_ai_store_generated(
         owner_uid=owner_uid,
         pk=pk,
-        img_bytes=img_bytes,
+        img_bytes=None,
         caption_plain=news,
         source=source,
+        file_id=resolved_file_id,
+        file_unique_id=file_unique_id,
+        description=description,
     )
     # Як у Reposter: повна клавіатура апруву під новим фото
     await mirror_restore_group_confirmation(bot, pk)
@@ -1524,6 +1578,8 @@ async def mirror_replace_upload_photo(message: types.Message, state: FSMContext)
         news=news or "",
         source="user_upload",
         photo_mid=photo_mid,
+        file_id=file_id,
+        description=(news or "")[:400] or "user upload",
     )
     # Persist exact uploaded file_id (more reliable than re-upload)
     merge_copy_mirror_pending_extras(
@@ -1572,7 +1628,7 @@ async def mirror_ai_regenerate(callback: types.CallbackQuery, state: FSMContext)
         return
     await callback.answer("⏳ OpenAI…")
     try:
-        img_bytes = await Ai().generate_image_from_news(news)
+        generated = await Ai().generate_image_from_news(news)
     except Exception as e:
         refund_tokens(owner_id, "image")
         logger.exception("mirror AI regen")
@@ -1583,11 +1639,12 @@ async def mirror_ai_regenerate(callback: types.CallbackQuery, state: FSMContext)
     await _apply_mirror_replaced_photo(
         pk=pk,
         chat_id=chat_id,
-        img_bytes=img_bytes,
+        img_bytes=generated.bytes,
         owner_uid=int(row[1]),
         news=news,
         source="ai_regenerate",
         photo_mid=photo_mid,
+        description=generated.description,
     )
     await state.clear()
 
@@ -1621,7 +1678,7 @@ async def mirror_ai_generate(callback: types.CallbackQuery, state: FSMContext):
         return
     await callback.answer("⏳ OpenAI…")
     try:
-        img_bytes = await Ai().generate_image_from_news(news)
+        generated = await Ai().generate_image_from_news(news)
     except Exception as e:
         refund_tokens(owner_id, "image")
         logger.exception("mirror AI gen")
@@ -1632,14 +1689,14 @@ async def mirror_ai_generate(callback: types.CallbackQuery, state: FSMContext):
     await _apply_mirror_replaced_photo(
         pk=pk,
         chat_id=chat_id,
-        img_bytes=img_bytes,
+        img_bytes=generated.bytes,
         owner_uid=int(row[1]),
         news=news,
         source="ai_generate",
         photo_mid=None,
+        description=generated.description,
     )
     await state.clear()
-
 
 # ---------------------------------------------------------------------------
 # Post-publish manage menu (delete / edit text / media)

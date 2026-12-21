@@ -21,6 +21,7 @@ from database_functions.chatgpt_db import create_chatgpt_tables
 from database_functions.templates_db import create_templates_tables
 from database_functions.folder_editors_db import create_folder_editors_table
 from database_functions.alerts_db import create_alerts_tables
+from database_functions.image_library_db import create_image_library_tables
 from modules.autolink.db import create_autolink_tables
 from app.config import administrators
 
@@ -49,6 +50,7 @@ def create_dbs():
     create_templates_tables()
     create_folder_editors_table()
     create_alerts_tables()
+    create_image_library_tables()
 
     if administrators:
         superadmin_id = administrators[0]

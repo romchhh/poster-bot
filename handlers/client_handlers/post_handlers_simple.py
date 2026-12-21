@@ -1164,14 +1164,24 @@ async def _attach_generated_photo(
     status = await message.answer("Генерую зображення…")
     try:
         from utils.copy_utils.ai import Ai
+        from utils.image_library import save_photo_file
 
-        image_bytes = await Ai().generate_image_from_news(prompt)
+        generated = await Ai().generate_image_from_news(prompt)
         uploaded = await bot.send_photo(
             message.chat.id,
-            types.BufferedInputFile(image_bytes, filename="generated.jpg"),
+            types.BufferedInputFile(generated.bytes, filename="generated.jpg"),
             disable_notification=True,
         )
         file_id = uploaded.photo[-1].file_id
+        file_unique = getattr(uploaded.photo[-1], "file_unique_id", None)
+        save_photo_file(
+            file_id=file_id,
+            file_unique_id=file_unique,
+            description=generated.description or prompt,
+            user_id=payer_id,
+            source="ai_generate",
+            query_text=prompt,
+        )
         try:
             await uploaded.delete()
         except Exception:

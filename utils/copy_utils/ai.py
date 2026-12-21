@@ -29,13 +29,29 @@ from config import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_MEDIA_STYLE_PROMPT = """Create images for news and current events. Style guidelines:
-- Clean, professional look; suitable for news and editorial use.
-- Prefer clear composition: one main subject or idea per image.
-- Use realistic or semi-realistic style; avoid cartoon or fantasy unless the news topic clearly suggests it.
-- For maps or locations: simple, readable layout; neutral colors; no decorative clutter.
-- Good contrast and readability; avoid overly dark or noisy backgrounds.
-- Neutral, informative tone; no sensational or dramatic exaggeration.
-- Output image prompts in English, max 30 words, descriptive and concrete."""
+- Clean editorial / press-photo look; suitable for Telegram news channels.
+- One clear main subject; concrete objects, people, places, or scenes from the news.
+- Realistic or semi-realistic; avoid cartoon, anime, fantasy, text overlays, watermarks, logos.
+- Natural lighting, good contrast, uncluttered background.
+- If the topic is a place/map: simple readable map or landmark, no decorative clutter.
+- Neutral informative tone; no sensational or dramatic exaggeration.
+- Output image prompts in English only, max 35 words, concrete and visual."""
+
+
+class GeneratedImage:
+    """Result of OpenAI image generation with searchable prompt text."""
+
+    __slots__ = ("bytes", "prompt", "source_text")
+
+    def __init__(self, data: bytes, prompt: str, source_text: str = "") -> None:
+        self.bytes = data
+        self.prompt = (prompt or "").strip()
+        self.source_text = (source_text or "").strip()
+
+    @property
+    def description(self) -> str:
+        """Best text to store in the image library."""
+        return self.prompt or self.source_text[:400]
 
 
 def _is_openai_invalid_image_model_error(exc: BaseException) -> bool:
@@ -170,20 +186,22 @@ class Ai:
         donor_id: Optional[str] = None,
         channel_id: Optional[str] = None,
         style_prompt: Optional[str] = None,
-    ) -> bytes:
+    ) -> GeneratedImage:
         """Генерація зображення через OpenAI images.generate (як у ReposterBot)."""
         _ = (folder_id, donor_id, channel_id)
+        news = (news_text or "").strip()
         style_source = (style_prompt or "").strip() or DEFAULT_MEDIA_STYLE_PROMPT
         system_content = (
             "Style and context for the image (follow these guidelines):\n"
             f"{style_source}\n\n"
-            "You are a helpful assistant that creates concise image generation prompts. "
-            "Based on the news and the style above, write ONE short descriptive English "
-            "prompt for AI image generation. Max 30 words. Output only the prompt, no explanation."
+            "You write ONE short English image-generation prompt for a news channel photo. "
+            "Focus on the main visual subject from the news. Max 35 words. "
+            "No quotes, no hashtags, no camera brand names, no text-in-image requests. "
+            "Output only the prompt."
         )
         prompt_instruction = (
-            "Based on this news, write ONE short descriptive English prompt for AI "
-            f"image generation. Max 30 words. News: {news_text}"
+            "Write ONE short descriptive English prompt for AI image generation "
+            f"(max 35 words). News:\n{news[:2500]}"
         )
         prompt_response = await self.async_openai_client.chat.completions.create(
             model=DEFAULT_OPENAI_MODEL,
@@ -258,7 +276,9 @@ class Ai:
         item = result.data[0]
         b64_data = getattr(item, "b64_json", None)
         if b64_data:
-            return base64.b64decode(b64_data)
+            return GeneratedImage(
+                base64.b64decode(b64_data), clean_prompt, news
+            )
 
         image_url = getattr(item, "url", None)
         if not image_url:
@@ -272,4 +292,4 @@ class Ai:
                 raise RuntimeError(
                     f"Помилка завантаження зображення OpenAI: {img_response.status_code}"
                 )
-            return img_response.content
+            return GeneratedImage(img_response.content, clean_prompt, news)
