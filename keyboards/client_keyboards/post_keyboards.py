@@ -349,7 +349,7 @@ def get_post_editing_keyboard(post_data=None) -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 text=Post.add_buttons,
                 callback_data="edit_url_buttons",
-                icon_custom_emoji_id=Plus.plus,
+                icon_custom_emoji_id=Icon.link,
             )
         )
     link_row.append(
