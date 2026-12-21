@@ -190,18 +190,10 @@ def get_copy_manage_keyboard(
 
 def _approve_chat_admin_rights() -> ChatAdministratorRights:
     """Мінімальні права адміна: Telegram покаже лише групи, де ви і бот — адміни."""
-    return ChatAdministratorRights(
-        is_anonymous=False,
-        can_manage_chat=False,
-        can_delete_messages=False,
-        can_manage_video_chats=False,
-        can_restrict_members=False,
-        can_promote_members=False,
-        can_change_info=False,
+    from utils.client_functions import chat_admin_rights
+
+    return chat_admin_rights(
         can_invite_users=True,
-        can_post_stories=False,
-        can_edit_stories=False,
-        can_delete_stories=False,
         can_send_welcome_messages=False,
         can_pin_messages=False,
     )

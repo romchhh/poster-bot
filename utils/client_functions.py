@@ -12,40 +12,55 @@ _PERM_LABELS_UK = {
 }
 
 
+def chat_admin_rights(**overrides) -> ChatAdministratorRights:
+    """Зібрати ChatAdministratorRights сумісно з різними версіями Bot API / aiogram.
+
+    У aiogram 3.34+ обовʼязкове поле ``can_send_welcome_messages``; нові обовʼязкові
+    прапорці теж заповнюємо False, щоб меню додавання каналу не падало.
+    """
+    data = {
+        "is_anonymous": False,
+        "can_manage_chat": False,
+        "can_delete_messages": False,
+        "can_manage_video_chats": False,
+        "can_restrict_members": False,
+        "can_promote_members": False,
+        "can_change_info": False,
+        "can_invite_users": False,
+        "can_post_stories": False,
+        "can_edit_stories": False,
+        "can_delete_stories": False,
+        "can_send_welcome_messages": False,
+    }
+    data.update(overrides)
+    fields = getattr(ChatAdministratorRights, "model_fields", {}) or {}
+    payload = {}
+    for name, field in fields.items():
+        if name in data:
+            payload[name] = data[name]
+        elif field.is_required():
+            payload[name] = False
+    return ChatAdministratorRights(**payload)
+
+
 def channel_bot_admin_rights() -> ChatAdministratorRights:
     """Мінімум для каналу: лише «Керувати повідомленнями» (пост / ред. / вид.)."""
-    return ChatAdministratorRights(
-        is_anonymous=False,
+    return chat_admin_rights(
         can_manage_chat=True,
         can_delete_messages=True,
-        can_manage_video_chats=False,
-        can_restrict_members=False,
-        can_promote_members=False,
-        can_change_info=False,
-        can_invite_users=False,
-        can_post_stories=False,
-        can_edit_stories=False,
-        can_delete_stories=False,
         can_post_messages=True,
         can_edit_messages=True,
+        can_send_welcome_messages=False,
     )
 
 
 def group_bot_admin_rights() -> ChatAdministratorRights:
     """Мінімум для групи: адмін + видалення (редагування/постинг своїх повідомлень)."""
-    return ChatAdministratorRights(
-        is_anonymous=False,
+    return chat_admin_rights(
         can_manage_chat=True,
         can_delete_messages=True,
-        can_manage_video_chats=False,
-        can_restrict_members=False,
-        can_promote_members=False,
-        can_change_info=False,
-        can_invite_users=False,
-        can_post_stories=False,
-        can_edit_stories=False,
-        can_delete_stories=False,
         can_pin_messages=False,
+        can_send_welcome_messages=False,
     )
 
 
