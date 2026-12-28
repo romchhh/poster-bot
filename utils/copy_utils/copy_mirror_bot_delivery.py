@@ -9,6 +9,12 @@ from html.parser import HTMLParser
 from io import BytesIO
 
 from aiogram import Bot
+from aiogram.exceptions import (
+    TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramUnauthorizedError,
+)
 from aiogram.types import (
     BufferedInputFile,
     InlineKeyboardButton,
@@ -22,6 +28,7 @@ from telethon.extensions import html as tl_html
 from telethon.tl.types import (
     ReplyInlineMarkup,
     DocumentAttributeFilename,
+    DocumentAttributeVideo,
 )
 
 # Telethon <1.45: KeyboardButtonUrl; >=1.45: KeyboardInlineButton + InlineButtonTypeUrl
@@ -38,7 +45,33 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_CAPTION_HTML_MAX = 1024
 TELEGRAM_MESSAGE_HTML_MAX = 4096
+TELEGRAM_BOT_UPLOAD_LIMIT = 50 * 1024 * 1024
+VIDEO_SEND_TIMEOUT = 180
 TAG_RE = re.compile(r"<[^>]+>")
+_OVERSIZE_VIDEO_NOTE = (
+    "⚠️ Відео більше 50 МБ — Telegram Bot API не дозволяє його надіслати."
+)
+_DEST_FAIL_MARKERS = (
+    "chat not found",
+    "bot was kicked",
+    "not enough rights",
+    "need administrator",
+    "chat_write_forbidden",
+    "have no rights",
+    "group chat was upgraded",
+    "peer_id_invalid",
+    "bot is not a member",
+    "forbidden",
+    "retry after",
+    "unauthorized",
+)
+_CAPTION_FAIL_MARKERS = (
+    "can't parse",
+    "can’t parse",
+    "parse entities",
+    "caption is too long",
+    "message is too long",
+)
 
 
 def utf16_len(s: str) -> int:
@@ -252,6 +285,262 @@ async def download_bytes(client, message) -> tuple[bytes, str]:
     return buf.getvalue(), name
 
 
+def bot_media_filename(fn: str | None, default: str = "video.mp4") -> str:
+    name = str(fn or default).strip() or default
+    name = name.replace("/", "_").replace("\\", "_")
+    return name[-64:] if len(name) > 64 else name
+
+
+def video_upload_filename(fn: str | None) -> str:
+    name = bot_media_filename(fn, "video.mp4")
+    if not name.lower().endswith((".mp4", ".mov", ".m4v", ".mkv", ".webm")):
+        return "video.mp4"
+    return name
+
+
+def telethon_is_video_note(message) -> bool:
+    return bool(getattr(message, "video_note", None))
+
+
+def telethon_is_plain_video(message) -> bool:
+    return bool(getattr(message, "video", None)) and not telethon_is_video_note(message)
+
+
+def telethon_video_meta(message) -> dict[str, int]:
+    """Duration / width / height from Telethon DocumentAttributeVideo."""
+    doc = getattr(message, "video_note", None) or getattr(message, "video", None)
+    doc = doc or getattr(message, "document", None)
+    meta: dict[str, int] = {}
+    for attr in getattr(doc, "attributes", None) or []:
+        if not isinstance(attr, DocumentAttributeVideo):
+            continue
+        duration = int(getattr(attr, "duration", 0) or 0)
+        width = int(getattr(attr, "w", 0) or 0)
+        height = int(getattr(attr, "h", 0) or 0)
+        if duration > 0:
+            meta["duration"] = duration
+        if width > 0:
+            meta["width"] = width
+        if height > 0:
+            meta["height"] = height
+        break
+    return meta
+
+
+def _exc_text(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}".lower()
+
+
+def _is_dest_or_caption_error(exc: BaseException) -> bool:
+    if isinstance(
+        exc,
+        (TelegramForbiddenError, TelegramUnauthorizedError, TelegramRetryAfter),
+    ):
+        return True
+    text = _exc_text(exc)
+    return any(m in text for m in _DEST_FAIL_MARKERS) or any(
+        m in text for m in _CAPTION_FAIL_MARKERS
+    )
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    if _is_upload_too_large(exc):
+        return False
+    if isinstance(exc, TelegramNetworkError):
+        return True
+    return "timeout" in _exc_text(exc)
+
+
+def _is_upload_too_large(exc: BaseException) -> bool:
+    text = _exc_text(exc)
+    return (
+        "entitytoolarge" in text
+        or "too large" in text
+        or "too big" in text
+        or "request entity too large" in text
+    )
+
+
+async def _send_oversize_video_notice(
+    bot: Bot,
+    chat_id: int,
+    *,
+    caption: str | None,
+    parse_mode: str | None,
+    reply_markup=None,
+    send_kwargs: dict | None = None,
+) -> Message:
+    extra = dict(send_kwargs or {})
+    extra.pop("has_spoiler", None)
+    body = (caption or "").strip()
+    text = f"{body}\n\n{_OVERSIZE_VIDEO_NOTE}" if body else _OVERSIZE_VIDEO_NOTE
+    text = fit_telegram_html(text, TELEGRAM_MESSAGE_HTML_MAX)
+    return await bot.send_message(
+        chat_id=chat_id,
+        text=text,
+        parse_mode=parse_mode if body else None,
+        reply_markup=reply_markup,
+        disable_web_page_preview=True,
+        **extra,
+    )
+
+
+async def send_video_resilient(
+    bot: Bot,
+    chat_id: int,
+    raw: bytes,
+    filename: str | None,
+    *,
+    caption: str | None = None,
+    parse_mode: str | None = None,
+    reply_markup=None,
+    source_message=None,
+    send_kwargs: dict | None = None,
+) -> Message:
+    """Upload a Telethon video via Bot API with timeout, size guard and document fallback."""
+    extra = dict(send_kwargs or {})
+    size = len(raw or b"")
+    fn = video_upload_filename(filename)
+    if size <= 0:
+        raise RuntimeError(f"mirror video download empty filename={fn}")
+    if size > TELEGRAM_BOT_UPLOAD_LIMIT:
+        logger.warning(
+            "mirror video too large chat=%s size=%s filename=%s",
+            chat_id,
+            size,
+            fn,
+        )
+        return await _send_oversize_video_notice(
+            bot,
+            chat_id,
+            caption=caption,
+            parse_mode=parse_mode,
+            reply_markup=reply_markup,
+            send_kwargs=extra,
+        )
+
+    meta = telethon_video_meta(source_message) if source_message is not None else {}
+    video_kw = {
+        "chat_id": chat_id,
+        "video": BufferedInputFile(raw, filename=fn),
+        "caption": caption if caption else None,
+        "parse_mode": parse_mode if caption else None,
+        "reply_markup": reply_markup,
+        "supports_streaming": True,
+        "request_timeout": VIDEO_SEND_TIMEOUT,
+        **meta,
+        **extra,
+    }
+    try:
+        return await bot.send_video(**video_kw)
+    except Exception as exc:
+        if _is_dest_or_caption_error(exc) or _is_transient_network_error(exc):
+            raise
+        if _is_upload_too_large(exc):
+            logger.warning(
+                "mirror send_video too large chat=%s size=%s filename=%s err=%s",
+                chat_id,
+                size,
+                fn,
+                exc,
+            )
+            return await _send_oversize_video_notice(
+                bot,
+                chat_id,
+                caption=caption,
+                parse_mode=parse_mode,
+                reply_markup=reply_markup,
+                send_kwargs=extra,
+            )
+        logger.warning(
+            "mirror send_video failed chat=%s size=%s filename=%s err=%s; fallback document",
+            chat_id,
+            size,
+            fn,
+            exc,
+        )
+        doc_kw = dict(extra)
+        try:
+            return await bot.send_document(
+                chat_id=chat_id,
+                document=BufferedInputFile(raw, filename=fn),
+                caption=caption if caption else None,
+                parse_mode=parse_mode if caption else None,
+                reply_markup=reply_markup,
+                request_timeout=VIDEO_SEND_TIMEOUT,
+                **doc_kw,
+            )
+        except Exception as doc_exc:
+            if _is_upload_too_large(doc_exc):
+                return await _send_oversize_video_notice(
+                    bot,
+                    chat_id,
+                    caption=caption,
+                    parse_mode=parse_mode,
+                    reply_markup=reply_markup,
+                    send_kwargs=extra,
+                )
+            raise
+
+
+async def send_video_note_resilient(
+    bot: Bot,
+    chat_id: int,
+    raw: bytes,
+    *,
+    reply_markup=None,
+    source_message=None,
+    send_kwargs: dict | None = None,
+) -> Message:
+    extra = dict(send_kwargs or {})
+    extra.pop("has_spoiler", None)
+    size = len(raw or b"")
+    if size <= 0:
+        raise RuntimeError("mirror video_note download empty")
+    if size > TELEGRAM_BOT_UPLOAD_LIMIT:
+        return await _send_oversize_video_notice(
+            bot,
+            chat_id,
+            caption=None,
+            parse_mode=None,
+            reply_markup=reply_markup,
+            send_kwargs=extra,
+        )
+    meta = telethon_video_meta(source_message) if source_message is not None else {}
+    note_kw = {
+        "chat_id": chat_id,
+        "video_note": BufferedInputFile(raw, filename="videonote.mp4"),
+        "reply_markup": reply_markup,
+        "request_timeout": VIDEO_SEND_TIMEOUT,
+        **extra,
+    }
+    if meta.get("duration"):
+        note_kw["duration"] = meta["duration"]
+    length = meta.get("width") or meta.get("height")
+    if length:
+        note_kw["length"] = length
+    try:
+        return await bot.send_video_note(**note_kw)
+    except Exception as exc:
+        if _is_dest_or_caption_error(exc) or _is_transient_network_error(exc):
+            raise
+        logger.warning(
+            "mirror send_video_note failed chat=%s size=%s err=%s; fallback video",
+            chat_id,
+            size,
+            exc,
+        )
+        return await send_video_resilient(
+            bot,
+            chat_id,
+            raw,
+            "videonote.mp4",
+            reply_markup=reply_markup,
+            source_message=source_message,
+            send_kwargs=extra,
+        )
+
+
 class MirrorBotDelivery:
     """Telethon message → Bot API re-upload into a destination chat."""
 
@@ -295,7 +584,7 @@ class MirrorBotDelivery:
         )
 
         all_photo = msgs and all(getattr(x, "photo", None) for x in msgs)
-        all_video = msgs and all(getattr(x, "video", None) for x in msgs)
+        all_video = msgs and all(telethon_is_plain_video(x) for x in msgs)
 
         def _spoiler_for(m, media_type: str) -> dict:
             flag = (
@@ -408,27 +697,70 @@ class MirrorBotDelivery:
         if len(msgs) > 1 and all_video:
             imgs: list[InputMediaVideo] = []
             album_cap = _album_first_caption()
+            album_ok = True
             for i, m in enumerate(msgs):
                 raw, fn = await download_bytes(self.client, m)
                 raw = await _wm_video(raw)
-                if not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
-                    fn = "clip.mp4"
-                inp = BufferedInputFile(raw, filename=fn)
+                if not raw or len(raw) > TELEGRAM_BOT_UPLOAD_LIMIT:
+                    album_ok = False
+                    break
+                inp = BufferedInputFile(raw, filename=video_upload_filename(fn))
                 skw = _spoiler_for(m, "video")
+                meta = telethon_video_meta(m)
                 if i == 0 and album_cap:
                     imgs.append(
                         InputMediaVideo(
                             media=inp,
                             caption=fit_telegram_html(album_cap, TELEGRAM_CAPTION_HTML_MAX),
                             parse_mode="HTML",
+                            supports_streaming=True,
+                            **meta,
                             **skw,
                         )
                     )
                 else:
-                    imgs.append(InputMediaVideo(media=inp, **skw))
-            grp = await self.bot.send_media_group(chat_id=dest_chat_id, media=imgs)
-            sent.extend(grp if isinstance(grp, list) else [grp])
-            await _send_actions_bar()
+                    imgs.append(
+                        InputMediaVideo(
+                            media=inp,
+                            supports_streaming=True,
+                            **meta,
+                            **skw,
+                        )
+                    )
+            if album_ok:
+                try:
+                    grp = await self.bot.send_media_group(
+                        chat_id=dest_chat_id,
+                        media=imgs,
+                        request_timeout=VIDEO_SEND_TIMEOUT,
+                    )
+                    sent.extend(grp if isinstance(grp, list) else [grp])
+                    await _send_actions_bar()
+                    return sent
+                except Exception as album_exc:
+                    if _is_dest_or_caption_error(album_exc) or (
+                        _is_transient_network_error(album_exc)
+                    ):
+                        raise
+                    logger.warning(
+                        "mirror album video send_media_group failed dest=%s; sequential fallback",
+                        dest_chat_id,
+                        exc_info=True,
+                    )
+            for i, m in enumerate(msgs):
+                tail = i == len(msgs) - 1
+                sub = await self.deliver(
+                    dest_chat_id=dest_chat_id,
+                    messages=[m],
+                    extra_markup=extra_markup if tail else None,
+                    attach_markup_to_media=attach_markup_to_media if tail else True,
+                    has_spoiler=has_spoiler,
+                    first_caption_html=album_cap if i == 0 else None,
+                    wm_owner_id=wm_owner_id,
+                    wm_channel_id=wm_channel_id,
+                    wm_extras=wm_extras,
+                )
+                sent.extend(sub)
             return sent
 
         if len(msgs) > 1:
@@ -470,18 +802,39 @@ class MirrorBotDelivery:
             await _send_actions_bar()
             return sent
 
-        if getattr(m, "video", None):
+        if telethon_is_video_note(m):
+            raw, fn = await download_bytes(self.client, m)
+            msg_out = await send_video_note_resilient(
+                self.bot,
+                dest_chat_id,
+                raw,
+                reply_markup=inline_on_media,
+                source_message=m,
+            )
+            sent.append(msg_out)
+            if cap_text:
+                txt = await self.bot.send_message(
+                    chat_id=dest_chat_id,
+                    text=cap_text,
+                    parse_mode="HTML",
+                )
+                sent.append(txt)
+            await _send_actions_bar()
+            return sent
+
+        if telethon_is_plain_video(m):
             raw, fn = await download_bytes(self.client, m)
             raw = await _wm_video(raw)
-            if not fn.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
-                fn = "video.mp4"
-            msg_out = await self.bot.send_video(
-                chat_id=dest_chat_id,
-                video=BufferedInputFile(raw, filename=fn),
+            msg_out = await send_video_resilient(
+                self.bot,
+                dest_chat_id,
+                raw,
+                fn,
                 caption=cap_photo if cap_photo else None,
                 parse_mode="HTML" if cap_photo else None,
                 reply_markup=inline_on_media,
-                **_spoiler_for(m, "video"),
+                source_message=m,
+                send_kwargs=_spoiler_for(m, "video"),
             )
             sent.append(msg_out)
             await _send_actions_bar()
@@ -537,24 +890,6 @@ class MirrorBotDelivery:
                 reply_markup=inline_on_media,
             )
             sent.append(msg_out)
-            await _send_actions_bar()
-            return sent
-
-        if getattr(m, "video_note", None):
-            raw, fn = await download_bytes(self.client, m)
-            msg_out = await self.bot.send_video_note(
-                chat_id=dest_chat_id,
-                video_note=BufferedInputFile(raw, filename="videonote.mp4"),
-                reply_markup=inline_on_media,
-            )
-            sent.append(msg_out)
-            if cap_text:
-                txt = await self.bot.send_message(
-                    chat_id=dest_chat_id,
-                    text=cap_text,
-                    parse_mode="HTML",
-                )
-                sent.append(txt)
             await _send_actions_bar()
             return sent
 

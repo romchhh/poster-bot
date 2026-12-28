@@ -338,7 +338,14 @@ class NewsPool:
         emitted: list[Article] = []
         for (source, e), br in zip(survivors, built):
             if isinstance(br, BaseException):
-                log.error("build failed %s: %r", e.url, br)
+                name = type(br).__name__
+                permanent = name in {"InvalidURL", "UnsupportedProtocol", "ValueError"}
+                log.warning("build failed %s: %r", e.url, br)
+                retries = self._retries.get(e.canonical_url, 0) + 1
+                self._retries[e.canonical_url] = retries
+                if permanent or retries >= 2:
+                    marks.append((e.canonical_url, source.id, "build_failed"))
+                    self._retries.pop(e.canonical_url, None)
                 continue
             a = br.article
             if br.transient_failure and self._retries.get(e.canonical_url, 0) < 2:

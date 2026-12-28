@@ -12,7 +12,7 @@ from typing import Mapping, Optional
 import httpx
 
 from .settings import PoolSettings
-from .urls import host_of
+from .urls import host_of, is_http_url, sanitize_url
 
 log = logging.getLogger("news_pool.http")
 
@@ -37,6 +37,9 @@ class FetchResult:
     @property
     def transient(self) -> bool:
         """Помилка, яку має сенс повторити пізніше."""
+        err = (self.error or "").lower()
+        if err.startswith(("invalidurl", "invalid_url", "unsupportedprotocol")):
+            return False
         return self.status == 0 or self.status in _RETRY_STATUS
 
 
@@ -75,6 +78,9 @@ class Fetcher:
         etag: str | None = None, last_modified: str | None = None,
         accept: str | None = None, retries: int | None = None,
     ) -> FetchResult:
+        url = sanitize_url(url)
+        if not is_http_url(url):
+            return FetchResult(url=url, final_url=url, error="invalid_url")
         h: dict[str, str] = dict(headers or {})
         if accept:
             h["Accept"] = accept
@@ -123,5 +129,7 @@ class Fetcher:
                                    error=err, truncated=truncated)
         except httpx.TimeoutException:
             return FetchResult(url, url, 0, error="timeout")
+        except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
+            return FetchResult(url, url, 0, error=f"{type(e).__name__}: {e}")
         except httpx.HTTPError as e:
             return FetchResult(url, url, 0, error=f"{type(e).__name__}: {e}")

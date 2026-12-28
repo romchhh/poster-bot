@@ -18,12 +18,22 @@ from utils.watermark_utils import (
 )
 
 from .copy_mirror_bot_delivery import (
+    TELEGRAM_BOT_UPLOAD_LIMIT,
     TELEGRAM_CAPTION_HTML_MAX,
     TELEGRAM_MESSAGE_HTML_MAX,
+    VIDEO_SEND_TIMEOUT,
+    _is_dest_or_caption_error,
+    _is_transient_network_error,
     caption_html,
     donor_markup_only,
     download_bytes,
     fit_telegram_html,
+    send_video_note_resilient,
+    send_video_resilient,
+    telethon_is_plain_video,
+    telethon_is_video_note,
+    telethon_video_meta,
+    video_upload_filename,
 )
 
 logger = logging.getLogger(__name__)
@@ -583,7 +593,7 @@ async def publish_mirror_messages_to_targets(
     all_video = (
         tl_msgs
         and len(tl_msgs) > 1
-        and all(getattr(x, "video", None) for x in tl_msgs)
+        and all(telethon_is_plain_video(x) for x in tl_msgs)
     )
 
     replaced_raw_by_fid: dict[str, bytes] = {}
@@ -607,7 +617,8 @@ async def publish_mirror_messages_to_targets(
             m0 = tl_msgs[0]
             prefetch = bool(
                 getattr(m0, "photo", None)
-                or getattr(m0, "video", None)
+                or telethon_is_plain_video(m0)
+                or telethon_is_video_note(m0)
                 or getattr(m0, "document", None)
             )
         elif all_photo or all_video:
@@ -740,10 +751,43 @@ async def publish_mirror_messages_to_targets(
                             media_type_fallback="photo",
                         )
                         return None, None
-                    if getattr(m, "video", None):
+                    if telethon_is_video_note(m):
+                        raw, _fn = await _tl_raw(m)
+                        cap_photo = (
+                            fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
+                        )
+                        msg_out = await send_video_note_resilient(
+                            bot,
+                            int(channel_id),
+                            raw,
+                            reply_markup=None if cap_photo else markup_pub,
+                            source_message=m,
+                            send_kwargs=reply_kw,
+                        )
+                        if cap_photo:
+                            cap_msg = await bot.send_message(
+                                int(channel_id),
+                                cap_photo,
+                                parse_mode="HTML",
+                                reply_markup=markup_pub,
+                                **reply_kw,
+                            )
+                            await _record_async(int(channel_id), cap_msg,
+                                post_text_fallback=cap_photo,
+                                media_type_fallback=None,
+                                message_ids=[
+                                    int(msg_out.message_id),
+                                    int(cap_msg.message_id),
+                                ],
+                            )
+                            return None, None
+                        await _record_async(int(channel_id), msg_out,
+                            post_text_fallback=cap_photo,
+                            media_type_fallback="video_note",
+                        )
+                        return None, None
+                    if telethon_is_plain_video(m):
                         raw, fn = await _tl_raw(m)
-                        if not str(fn).lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
-                            fn = "clip.mp4"
                         out_v = await _watermarked_video_for_channel(
                             channel_id,
                             _telethon_media_key(m),
@@ -756,14 +800,16 @@ async def publish_mirror_messages_to_targets(
                         cap_photo = (
                             fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
                         )
-                        msg_out = await bot.send_video(
+                        msg_out = await send_video_resilient(
+                            bot,
                             int(channel_id),
-                            video=BufferedInputFile(out_v, filename=fn[-64:] or "video.mp4"),
+                            out_v,
+                            fn,
                             caption=cap_photo if cap_photo else None,
                             parse_mode="HTML" if cap_photo else None,
                             reply_markup=markup_pub,
-                            **reply_kw,
-                            **spoiler_video,
+                            source_message=m,
+                            send_kwargs={**reply_kw, **spoiler_video},
                         )
                         await _record_async(int(channel_id), msg_out,
                             post_text_fallback=cap_photo,
@@ -821,10 +867,6 @@ async def publish_mirror_messages_to_targets(
                             media_kw = dict(spoiler_photo)
                             ctor = InputMediaPhoto
                         else:
-                            if not str(fn).lower().endswith(
-                                (".mp4", ".mov", ".mkv", ".webm")
-                            ):
-                                fn = "clip.mp4"
                             out_bytes = await _watermarked_video_for_channel(
                                 channel_id,
                                 mkey,
@@ -835,9 +877,11 @@ async def publish_mirror_messages_to_targets(
                                 wm_lock=wm_lock,
                             )
                             inp = BufferedInputFile(
-                                out_bytes, filename=(fn[-64:] if fn else f"v{i}.mp4")
+                                out_bytes, filename=video_upload_filename(fn) or f"v{i}.mp4"
                             )
                             media_kw = dict(spoiler_video)
+                            media_kw.update(telethon_video_meta(m))
+                            media_kw["supports_streaming"] = True
                             ctor = InputMediaVideo
                         if i == 0:
                             media_items.append(
@@ -862,25 +906,50 @@ async def publish_mirror_messages_to_targets(
                             )
                         else:
                             imgs.append(ctor(media=inp, **media_kw))
-                    grp = await bot.send_media_group(int(channel_id), media=imgs, **reply_kw)
-                    album_mids = [int(m.message_id) for m in (grp or [])]
-                    if markup_pub:
-                        btn_msg = await bot.send_message(
+                    try:
+                        if all_video and any(
+                            len(getattr(item[1], "data", b"") or b"")
+                            > TELEGRAM_BOT_UPLOAD_LIMIT
+                            or not getattr(item[1], "data", b"")
+                            for item in media_items
+                        ):
+                            raise RuntimeError("mirror album video exceeds Bot API limit")
+                        grp = await bot.send_media_group(
                             int(channel_id),
-                            "🔗 Кнопки:",
-                            reply_markup=markup_pub,
+                            media=imgs,
+                            request_timeout=VIDEO_SEND_TIMEOUT,
                             **reply_kw,
                         )
-                        album_mids.append(int(btn_msg.message_id))
-                    if grp:
-                        await _record_async(
-                            int(channel_id),
-                            grp[0],
-                            post_text_fallback=cap_first_log,
-                            media_type_fallback="video" if all_video else "photo",
-                            message_ids=album_mids,
+                    except Exception as album_exc:
+                        if _is_dest_or_caption_error(
+                            album_exc
+                        ) or _is_transient_network_error(album_exc):
+                            raise
+                        logger.warning(
+                            "publish album send_media_group failed ch=%s; sequential fallback",
+                            channel_id,
+                            exc_info=True,
                         )
-                    return None, None
+                        grp = None
+                    else:
+                        album_mids = [int(m.message_id) for m in (grp or [])]
+                        if markup_pub:
+                            btn_msg = await bot.send_message(
+                                int(channel_id),
+                                "🔗 Кнопки:",
+                                reply_markup=markup_pub,
+                                **reply_kw,
+                            )
+                            album_mids.append(int(btn_msg.message_id))
+                        if grp:
+                            await _record_async(
+                                int(channel_id),
+                                grp[0],
+                                post_text_fallback=cap_first_log,
+                                media_type_fallback="video" if all_video else "photo",
+                                message_ids=album_mids,
+                            )
+                        return None, None
                 from .copy_mirror_bot_delivery import MirrorBotDelivery
 
                 sent_list = await MirrorBotDelivery(bot, tl).deliver(

@@ -7,6 +7,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import feedparser
 from bs4 import BeautifulSoup
@@ -14,7 +15,7 @@ from bs4 import BeautifulSoup
 from .models import FeedEntry, MediaItem, utcnow
 from .sources import FeedSpec, Source
 from .text import html_to_text, normalize_ws
-from .urls import absolutize, canonical_url
+from .urls import absolutize, canonical_url, is_http_url, sanitize_url
 
 log = logging.getLogger("news_pool.feeds")
 
@@ -94,10 +95,11 @@ def parse_feed(content: bytes, source: Source, spec: FeedSpec, feed_url: str,
         raise ValueError(f"невалідний фід: {getattr(parsed, 'bozo_exception', 'unknown')}")
     now = utcnow()
     entries: list[FeedEntry] = []
+    prefer_host = urlsplit(source.home or feed_url).netloc
     for e in parsed.entries[:max_entries]:
-        link = (e.get("link") or "").strip()
+        link = sanitize_url(e.get("link") or "", prefer_host=prefer_host)
         title = normalize_ws(html_to_text(e.get("title", "")))
-        if not link or not title:
+        if not link or not title or not is_http_url(link):
             continue
         is_gn = spec.kind == "google_news" or "news.google.com" in link
         if is_gn:

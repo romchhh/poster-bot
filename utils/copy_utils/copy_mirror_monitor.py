@@ -148,7 +148,13 @@ class CopyMirrorMonitor:
                     attach_markup_to_media=False,
                 )
             except Exception as exc:
-                logger.exception("deliver mirror preview pending_id=%s", pk)
+                logger.exception(
+                    "deliver mirror preview pending_id=%s dest=%s err=%s: %s",
+                    pk,
+                    dest_gid,
+                    type(exc).__name__,
+                    exc,
+                )
                 if is_mirror_dest_unreachable(exc):
                     await notify_mirror_destination_unreachable(
                         bot,

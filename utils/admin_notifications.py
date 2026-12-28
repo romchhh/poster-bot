@@ -243,12 +243,23 @@ async def notify_critical_error(source: str, exc: Exception) -> int:
     return await notify_admins(text, alert_key=alert_key, cooldown_seconds=1800)
 
 
+def _clip_alert_text(message: str, limit: int = 3500) -> str:
+    """Keep both the log header and the exception tail (Telegram 4096 cap)."""
+    text = message or ""
+    if len(text) <= limit:
+        return text
+    head = 900
+    tail = max(200, limit - head - 5)
+    return text[:head] + "\n…\n" + text[-tail:]
+
+
 async def notify_log_error(logger_name: str, level: str, message: str) -> int:
     """З logging.Handler — великі ERROR/CRITICAL у чат."""
     alert_key = f"log_{level.lower()}_{logger_name}"
+    body = _clip_alert_text(_escape(message))
     text = (
         f"🧨 <b>SkyPost {_escape(level)}</b>\n"
         f"<i>{_escape(logger_name)}</i>\n\n"
-        f"<code>{_escape(message[:1200])}</code>"
+        f"<code>{body}</code>"
     )
     return await notify_admins(text, alert_key=alert_key, cooldown_seconds=900)
