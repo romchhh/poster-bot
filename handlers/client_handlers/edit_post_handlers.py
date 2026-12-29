@@ -24,6 +24,7 @@ from utils.entity_parser import convert_entities_to_html
 from utils.message_html import safe_truncate_html
 from texts.messages.post import URL_BUTTONS_INSTRUCTION
 from utils.album import album_to_post_parts, clear_url_buttons, take_album
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
 from utils.post_utils import (
     MAX_URL_BUTTONS,
     apply_palette_style,
@@ -830,7 +831,7 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
                 text=text,
                 parse_mode="HTML",
                 reply_markup=reply_markup,
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
 
         published_post_id = post_data.get("published_post_id")

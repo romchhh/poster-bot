@@ -37,6 +37,7 @@ from database_functions.copy_mirror_db import (
 )
 from database_functions.posts_db import add_scheduled_post
 from keyboards.client_keyboards.copy_mirror_keyboards import get_mirror_pending_ui_keyboard
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
 from keyboards.client_keyboards.post_keyboards import (
     get_post_editing_keyboard,
     get_schedule_calendar_keyboard,
@@ -451,7 +452,7 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
                 text=text,
                 parse_mode="HTML",
                 reply_markup=kb,
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
             return
         except TelegramBadRequest as e:
@@ -485,7 +486,7 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
                 parse_mode="HTML",
                 reply_markup=kb,
                 reply_to_message_id=int(pm),
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
             merge_copy_mirror_pending_extras(
                 pk, {"confirmation_message_id": int(ui.message_id)}
@@ -556,7 +557,7 @@ async def mirror_update_approve_preview(
                 message_id=int(preview_ids[0]),
                 text=caption or "·",
                 parse_mode="HTML",
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
             updated = True
     except Exception:
@@ -733,7 +734,7 @@ async def mirror_refresh_ui_kb(
                 text=text_override,
                 parse_mode="HTML",
                 reply_markup=kb,
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
         else:
             await bot.edit_message_reply_markup(
@@ -750,7 +751,7 @@ async def mirror_refresh_ui_kb(
                     parse_mode="HTML",
                     reply_markup=kb,
                     reply_to_message_id=int(pm),
-                    disable_web_page_preview=True,
+                    link_preview_options=LINK_PREVIEW_DISABLED,
                 )
                 merge_copy_mirror_pending_extras(
                     pk, {"confirmation_message_id": int(ui.message_id)}
@@ -835,7 +836,7 @@ async def _show_published_manage_ui(
                 text=summary,
                 parse_mode="HTML",
                 reply_markup=manage_kb,
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
         except TelegramBadRequest:
             pass
@@ -2172,7 +2173,7 @@ async def mirror_finish_editor_pending(
                 text=text,
                 parse_mode="HTML",
                 reply_markup=None,
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
         except TelegramBadRequest:
             pass

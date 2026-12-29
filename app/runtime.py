@@ -13,7 +13,11 @@ _settings = get_settings()
 
 bot = Bot(
     token=_settings.token,
-    default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    default=DefaultBotProperties(
+        parse_mode=ParseMode.HTML,
+        # Bot API більше не приймає disable_web_page_preview — лише link_preview_options.
+        link_preview_is_disabled=True,
+    ),
 )
 storage = MemoryStorage()
 dp = Dispatcher(storage=storage)

@@ -14,6 +14,7 @@ from database_functions.auto_signatures_db import (
     is_manual_autosign_enabled,
 )
 from utils.channel_post_utils import channel_post_media_type, channel_post_text
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,7 @@ async def maybe_autosign_external_channel_post(bot: Bot, message: Message) -> bo
                 message_id=message.message_id,
                 text=new_html,
                 parse_mode="HTML",
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
         logger.info(
             "autosign applied ch=%s mid=%s",

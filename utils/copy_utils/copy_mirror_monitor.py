@@ -18,6 +18,8 @@ from database_functions.copy_mirror_db import (
 )
 from keyboards.client_keyboards.copy_mirror_keyboards import get_mirror_pending_ui_keyboard
 
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
+
 from .copy_mirror_bot_delivery import MirrorBotDelivery
 from .mirror_flow import mirror_confirmation_html
 from .mirror_owner_notify import (
@@ -226,7 +228,7 @@ class CopyMirrorMonitor:
                         original_message_id=first_mid,
                     ),
                     parse_mode="HTML",
-                    disable_web_page_preview=True,
+                    link_preview_options=LINK_PREVIEW_DISABLED,
                     reply_markup=kb,
                     **(
                         {"reply_to_message_id": int(content_mid)}

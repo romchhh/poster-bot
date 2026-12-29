@@ -22,6 +22,7 @@ from database_functions.copy_mirror_news_db import (
 )
 from keyboards.client_keyboards.copy_mirror_keyboards import get_mirror_pending_ui_keyboard
 from utils.copy_utils.mirror_flow import mirror_confirmation_html
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
 from utils.news_api import (
     NEWS_API_PSEUDO_DONOR_CHAT_ID,
     ODB_NEWS_FETCH_LIMIT,
@@ -114,7 +115,7 @@ async def deliver_news_item_to_chat(
                     chat_id=int(news_chat_id),
                     text=text,
                     parse_mode="HTML",
-                    disable_web_page_preview=True,
+                    link_preview_options=LINK_PREVIEW_DISABLED,
                 )
                 preview_ids.append(int(sent.message_id))
         else:
@@ -122,7 +123,7 @@ async def deliver_news_item_to_chat(
                 chat_id=int(news_chat_id),
                 text=text,
                 parse_mode="HTML",
-                disable_web_page_preview=True,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
             preview_ids.append(int(sent.message_id))
     except Exception:
@@ -158,7 +159,7 @@ async def deliver_news_item_to_chat(
                 news_kind="geo",
             ),
             parse_mode="HTML",
-            disable_web_page_preview=True,
+            link_preview_options=LINK_PREVIEW_DISABLED,
             reply_markup=kb,
             **(
                 {"reply_to_message_id": int(content_mid)}

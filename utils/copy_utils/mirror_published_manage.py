@@ -17,6 +17,7 @@ from aiogram.types import (
 )
 
 from database_functions.channels_db import get_channel_by_id
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
 from database_functions.copy_mirror_db import (
     get_copy_mirror_pending_extras,
     get_copy_mirror_pending_publish,
@@ -207,7 +208,7 @@ async def apply_text_to_batch(
                     message_id=mid,
                     text=body or "‎",
                     parse_mode="HTML" if body else None,
-                    disable_web_page_preview=True,
+                    link_preview_options=LINK_PREVIEW_DISABLED,
                 )
             ok += 1
         except TelegramBadRequest as exc:

@@ -3,6 +3,8 @@ from typing import Optional
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
+
 from utils.media_meta import SPOILER_MEDIA_TYPES, coerce_has_spoiler, spoiler_send_kwargs
 
 from texts.messages.post import URL_BUTTONS_INSTRUCTION as URL_BUTTONS_INSTRUCTION_HTML
@@ -563,6 +565,7 @@ async def _send_album(
             chat_id=chat_id,
             text=caption_left,
             parse_mode="HTML",
+            link_preview_options=LINK_PREVIEW_DISABLED,
             disable_notification=disable_notification,
             protect_content=protect_content,
             **_reply_kw(),
@@ -853,7 +856,7 @@ async def send_post_preview(
             text=text or "Порожній пост",
             parse_mode="HTML",
             reply_markup=reply_markup,
-            disable_web_page_preview=True,
+            link_preview_options=LINK_PREVIEW_DISABLED,
             disable_notification=disable_notification,
             protect_content=protect_content,
             **reply_kw,

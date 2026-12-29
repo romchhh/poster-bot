@@ -9,6 +9,8 @@ import re
 from aiogram import Bot
 from aiogram.types import BufferedInputFile, InputMediaPhoto, InputMediaVideo, Message
 
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
+
 from database_functions.auto_signatures_db import get_auto_signature
 from database_functions.channel_start_emoji_db import pick_channel_start_emojis
 from utils.watermark_utils import (
@@ -722,7 +724,7 @@ async def publish_mirror_messages_to_targets(
                         int(channel_id),
                         body_fit,
                         parse_mode="HTML",
-                        disable_web_page_preview=True,
+                        link_preview_options=LINK_PREVIEW_DISABLED,
                         reply_markup=markup_pub,
                         **reply_kw,
                     )
@@ -806,6 +808,7 @@ async def publish_mirror_messages_to_targets(
                                 int(channel_id),
                                 cap_photo,
                                 parse_mode="HTML",
+                                link_preview_options=LINK_PREVIEW_DISABLED,
                                 reply_markup=markup_pub,
                                 **reply_kw,
                             )
@@ -1156,7 +1159,7 @@ async def publish_news_api_to_targets(
                         int(channel_id),
                         body_fit,
                         parse_mode="HTML",
-                        disable_web_page_preview=True,
+                        link_preview_options=LINK_PREVIEW_DISABLED,
                         reply_markup=reply_markup,
                         **reply_kw,
                     )
@@ -1239,7 +1242,7 @@ async def publish_news_api_to_targets(
                         int(channel_id),
                         body_fit,
                         parse_mode="HTML",
-                        disable_web_page_preview=True,
+                        link_preview_options=LINK_PREVIEW_DISABLED,
                         reply_markup=reply_markup,
                         **reply_kw,
                     )

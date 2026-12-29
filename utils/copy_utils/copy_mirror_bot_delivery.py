@@ -23,6 +23,7 @@ from aiogram.types import (
     InputMediaVideo,
     Message,
 )
+from utils.telegram_link_preview import LINK_PREVIEW_DISABLED
 
 from telethon.extensions import html as tl_html
 from telethon.tl.types import (
@@ -380,7 +381,7 @@ async def _send_oversize_video_notice(
         text=text,
         parse_mode=parse_mode if body else None,
         reply_markup=reply_markup,
-        disable_web_page_preview=True,
+        link_preview_options=LINK_PREVIEW_DISABLED,
         **extra,
     )
 
@@ -819,6 +820,7 @@ class MirrorBotDelivery:
                     chat_id=dest_chat_id,
                     text=cap_text,
                     parse_mode="HTML",
+                    link_preview_options=LINK_PREVIEW_DISABLED,
                 )
                 sent.append(txt)
             await _send_actions_bar()
@@ -921,6 +923,7 @@ class MirrorBotDelivery:
                 text=cap_text,
                 parse_mode="HTML",
                 reply_markup=inline_on_media,
+                link_preview_options=LINK_PREVIEW_DISABLED,
             )
             sent.append(msg_out)
             await _send_actions_bar()
