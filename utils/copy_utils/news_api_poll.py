@@ -94,18 +94,42 @@ async def deliver_news_item_to_chat(
     preview_ids: list[int] = []
     photo_mid = None
     news_photo_file_id = None
+    preview_rich = False
+    preview_rich_media = []
     try:
         if image_url and isinstance(image_url, str) and image_url.startswith("http"):
             raw = await _download_image(image_url)
+            preview_rich = False
+            preview_rich_media = []
             if raw:
                 from utils.copy_utils.external_news_deliver import fit_news_caption
-
-                sent = await bot.send_photo(
-                    chat_id=int(news_chat_id),
-                    photo=BufferedInputFile(raw, filename="news.jpg"),
-                    caption=fit_news_caption(text),
-                    parse_mode="HTML",
+                from utils.rich_message import caption_needs_rich
+                from utils.telegram_rich_send import (
+                    buffered_item,
+                    rich_refs_from_message,
+                    send_rich_media_post,
                 )
+
+                sent = None
+                if caption_needs_rich(text, has_media=True):
+                    sent = await send_rich_media_post(
+                        bot,
+                        int(news_chat_id),
+                        text_html=text,
+                        items=[buffered_item("photo", raw, "news.jpg")],
+                    )
+                    if sent is not None:
+                        preview_rich = True
+                        preview_rich_media = rich_refs_from_message(sent)
+                        if preview_rich_media:
+                            news_photo_file_id = preview_rich_media[0].get("file_id")
+                if sent is None:
+                    sent = await bot.send_photo(
+                        chat_id=int(news_chat_id),
+                        photo=BufferedInputFile(raw, filename="news.jpg"),
+                        caption=fit_news_caption(text),
+                        parse_mode="HTML",
+                    )
                 preview_ids.append(int(sent.message_id))
                 photo_mid = int(sent.message_id)
                 if getattr(sent, "photo", None):
@@ -178,6 +202,8 @@ async def deliver_news_item_to_chat(
                 "news_text": text,
                 "news_image_url": image_url if isinstance(image_url, str) else None,
                 "news_photo_file_id": news_photo_file_id,
+                "preview_rich": preview_rich,
+                "preview_rich_media": preview_rich_media,
                 "news_donor_id": formatted.get("donor_id"),
                 "news_api_data": formatted.get("news_api_data"),
                 "news_source_name": source_name,

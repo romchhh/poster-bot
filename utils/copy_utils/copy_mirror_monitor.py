@@ -311,6 +311,8 @@ class CopyMirrorMonitor:
             photo_mid = (
                 self._first_sent_photo_message_id(sent) if has_photo_single else None
             )
+            if has_photo_single and photo_mid is None and sent:
+                photo_mid = int(getattr(sent[0], "message_id", 0) or 0) or None
             from utils.media_meta import message_has_media_spoiler
 
             donor_spoiler = any(message_has_media_spoiler(m) for m in tl_msgs)
@@ -352,6 +354,13 @@ class CopyMirrorMonitor:
                         else {}
                     ),
                 )
+                from utils.telegram_rich_send import (
+                    message_was_sent_rich,
+                    rich_refs_from_messages,
+                )
+
+                rich_refs = rich_refs_from_messages(sent)
+                preview_rich = any(message_was_sent_rich(item) for item in sent)
                 merge_copy_mirror_pending_extras(
                     pk,
                     {
@@ -360,6 +369,8 @@ class CopyMirrorMonitor:
                         "is_media_group_preview": is_album,
                         "preview_message_ids": preview_ids,
                         "has_spoiler": donor_spoiler,
+                        "preview_rich": preview_rich,
+                        "preview_rich_media": rich_refs if preview_rich else [],
                     },
                 )
             except Exception as exc:

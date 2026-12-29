@@ -527,13 +527,36 @@ async def mirror_update_approve_preview(
     full = (html_text or "").strip()
     photo_mid = extras.get("preview_photo_message_id")
     preview_ids = extras.get("preview_message_ids") or []
-    caption = fit_news_caption(full) if photo_mid else fit_telegram_html(
-        full, TELEGRAM_MESSAGE_HTML_MAX
-    )
+    from utils.rich_message import caption_needs_rich
+    from utils.telegram_rich_send import edit_rich_media_post
+
+    rich_refs = extras.get("preview_rich_media") or []
+    rich_mid = photo_mid or (preview_ids[0] if preview_ids else None)
+    use_rich = bool(extras.get("preview_rich") and rich_refs and rich_mid)
+    if use_rich or (
+        rich_refs
+        and rich_mid
+        and caption_needs_rich(full, has_media=True)
+    ):
+        caption = full
+    else:
+        caption = fit_news_caption(full) if photo_mid else fit_telegram_html(
+            full, TELEGRAM_MESSAGE_HTML_MAX
+        )
 
     updated = False
     try:
-        if photo_mid:
+        if use_rich or (
+            rich_refs and rich_mid and caption_needs_rich(full, has_media=True)
+        ):
+            updated = await edit_rich_media_post(
+                bot,
+                dest,
+                int(rich_mid),
+                text_html=full,
+                media_refs=list(rich_refs),
+            )
+        elif photo_mid:
             try:
                 await bot.edit_message_caption(
                     chat_id=dest,
@@ -2060,9 +2083,11 @@ async def mirror_open_editor_from_pending_start(
 
     raw_text = str(pdata.get("text") or "")
     media_files = list(pdata.get("media_files") or [])
-    # Fit like approve delivery so rich preview never hits caption-too-long.
+    # Довгий підпис лишається цілим: send_post_preview шле його rich-повідомленням.
     if media_files:
-        fitted_text = fit_telegram_html(raw_text, TELEGRAM_CAPTION_HTML_MAX)
+        from utils.rich_message import TELEGRAM_RICH_TEXT_LIMIT
+
+        fitted_text = fit_telegram_html(raw_text, TELEGRAM_RICH_TEXT_LIMIT)
     else:
         fitted_text = fit_telegram_html(raw_text, TELEGRAM_MESSAGE_HTML_MAX)
 

@@ -256,34 +256,41 @@ async def deliver_external_news_to_approve(
 
     # Always one content message: photo+caption together, or text alone.
     caption = fit_news_caption(text, title=title or "")
+    preview_rich = False
+    preview_rich_media: list = []
 
     try:
         if raw:
-            try:
-                sent = await bot.send_photo(
-                    chat_id=int(news_chat_id),
-                    photo=BufferedInputFile(raw, filename="news.jpg"),
-                    caption=caption,
-                    parse_mode="HTML",
+            from utils.rich_message import caption_needs_rich
+            from utils.telegram_rich_send import (
+                buffered_item,
+                rich_refs_from_message,
+                send_rich_media_post,
+            )
+
+            if caption_needs_rich(text, has_media=True):
+                rich = await send_rich_media_post(
+                    bot,
+                    int(news_chat_id),
+                    text_html=text,
+                    items=[buffered_item("photo", raw, "news.jpg")],
                 )
-                preview_ids.append(int(sent.message_id))
-                photo_mid = int(sent.message_id)
-                if getattr(sent, "photo", None):
-                    news_photo_file_id = sent.photo[-1].file_id
-            except Exception:
-                logger.warning(
-                    "photo+caption failed pending_id=%s — retry plain caption",
-                    pk,
-                    exc_info=True,
-                )
+                if rich is not None:
+                    sent = rich
+                    preview_ids.append(int(sent.message_id))
+                    photo_mid = int(sent.message_id)
+                    preview_rich = True
+                    preview_rich_media = rich_refs_from_message(sent)
+                    if preview_rich_media:
+                        news_photo_file_id = preview_rich_media[0].get("file_id")
+                    raw = raw  # keep photo path from falling through
+            if not preview_rich:
                 try:
-                    plain_cap = truncate_html_plain(
-                        re.sub(r"<[^>]+>", "", caption), _CAPTION_LIMIT
-                    )
                     sent = await bot.send_photo(
                         chat_id=int(news_chat_id),
                         photo=BufferedInputFile(raw, filename="news.jpg"),
-                        caption=plain_cap or None,
+                        caption=caption,
+                        parse_mode="HTML",
                     )
                     preview_ids.append(int(sent.message_id))
                     photo_mid = int(sent.message_id)
@@ -291,13 +298,32 @@ async def deliver_external_news_to_approve(
                         news_photo_file_id = sent.photo[-1].file_id
                 except Exception:
                     logger.warning(
-                        "photo deliver failed pending_id=%s — fallback to text",
+                        "photo+caption failed pending_id=%s — retry plain caption",
                         pk,
                         exc_info=True,
                     )
-                    raw = None
+                    try:
+                        plain_cap = truncate_html_plain(
+                            re.sub(r"<[^>]+>", "", caption), _CAPTION_LIMIT
+                        )
+                        sent = await bot.send_photo(
+                            chat_id=int(news_chat_id),
+                            photo=BufferedInputFile(raw, filename="news.jpg"),
+                            caption=plain_cap or None,
+                        )
+                        preview_ids.append(int(sent.message_id))
+                        photo_mid = int(sent.message_id)
+                        if getattr(sent, "photo", None):
+                            news_photo_file_id = sent.photo[-1].file_id
+                    except Exception:
+                        logger.warning(
+                            "photo deliver failed pending_id=%s — fallback to text",
+                            pk,
+                            exc_info=True,
+                        )
+                        raw = None
 
-        if not raw:
+        if not raw and not preview_rich:
             sent = await bot.send_message(
                 chat_id=int(news_chat_id),
                 text=text,
@@ -366,6 +392,8 @@ async def deliver_external_news_to_approve(
                 "news_article_url": str(article_url) if article_url else None,
                 "news_source_kind": kind,
                 "news_is_partial": is_partial,
+                "preview_rich": preview_rich,
+                "preview_rich_media": preview_rich_media,
             }
         )
         merge_copy_mirror_pending_extras(pk, payload)

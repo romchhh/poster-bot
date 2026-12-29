@@ -62,6 +62,7 @@ def load_published_destinations(pk: int) -> list[dict[str, Any]]:
                 "message_ids": mids,
                 "post_id": item.get("post_id"),
                 "media_type": item.get("media_type"),
+                "rich_media": item.get("rich_media") or [],
             }
         )
     return out
@@ -186,16 +187,40 @@ async def apply_text_to_batch(
     text_html: str,
 ) -> tuple[int, int]:
     """Edit caption/text on primary message of each destination. Returns (ok, errors)."""
+    from utils.rich_message import caption_needs_rich
+    from utils.telegram_rich_send import edit_rich_media_post
+
     ok = err = 0
     body = (text_html or "").strip()
     for dest in destinations:
         channel_id = int(dest["channel_id"])
         mid = int(dest["message_id"])
         mt = (dest.get("media_type") or "").lower()
+        rich_refs = dest.get("rich_media") or []
         try:
+            if rich_refs:
+                if await edit_rich_media_post(
+                    bot,
+                    channel_id,
+                    mid,
+                    text_html=body,
+                    media_refs=list(rich_refs),
+                ):
+                    ok += 1
+                else:
+                    err += 1
+                continue
             if mt in {"photo", "video", "document", "animation"} or len(
                 dest.get("message_ids") or []
             ) > 1:
+                if caption_needs_rich(body, has_media=True):
+                    logger.info(
+                        "edit text skipped long caption without rich refs ch=%s mid=%s",
+                        channel_id,
+                        mid,
+                    )
+                    err += 1
+                    continue
                 await bot.edit_message_caption(
                     chat_id=channel_id,
                     message_id=mid,

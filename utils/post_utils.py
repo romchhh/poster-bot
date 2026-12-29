@@ -462,6 +462,52 @@ async def _send_album(
     pending_kind = None
     reply_used = False
 
+    from utils.rich_message import caption_needs_rich
+    from utils.telegram_rich_send import file_id_item, send_rich_media_post
+
+    visual = [
+        item
+        for item in (media_files or [])
+        if (item.get("type") or "") in {"photo", "video", "animation", "document"}
+        and item.get("file_id")
+    ]
+    if (
+        len(visual) == len(media_files or [])
+        and len(visual) >= 2
+        and (
+            all((item.get("type") or "") == "document" for item in visual)
+            or all((item.get("type") or "") != "document" for item in visual)
+        )
+        and caption_needs_rich(caption_left, has_media=True)
+    ):
+        rich = await send_rich_media_post(
+            bot,
+            chat_id,
+            text_html=caption_left,
+            items=[
+                file_id_item(
+                    item.get("type") or "photo",
+                    item["file_id"],
+                    has_spoiler=_item_has_spoiler(post_data or {}, item),
+                )
+                for item in visual
+            ],
+            disable_notification=disable_notification,
+            reply_to_message_id=reply_to_message_id,
+            protect_content=protect_content,
+        )
+        if rich is not None:
+            return [rich]
+        try:
+            from utils.copy_utils.copy_mirror_bot_delivery import (
+                TELEGRAM_CAPTION_HTML_MAX,
+                fit_telegram_html,
+            )
+
+            caption_left = fit_telegram_html(caption_left, TELEGRAM_CAPTION_HTML_MAX)
+        except Exception:
+            caption_left = (caption_left or "")[:1024]
+
     def _reply_kw() -> dict:
         nonlocal reply_used
         if reply_to_message_id is None or reply_used:
@@ -608,14 +654,19 @@ async def send_post_preview(
             )
 
             has_media = bool(media_files) or bool(media_file_id)
-            if text:
-                text = fit_telegram_html(
-                    text,
-                    TELEGRAM_CAPTION_HTML_MAX if has_media else TELEGRAM_MESSAGE_HTML_MAX,
+            if text and not has_media:
+                text = fit_telegram_html(text, TELEGRAM_MESSAGE_HTML_MAX)
+            elif text and has_media:
+                from utils.rich_message import (
+                    TELEGRAM_RICH_TEXT_LIMIT,
+                    caption_needs_rich,
                 )
+
+                if caption_needs_rich(text, has_media=True):
+                    text = fit_telegram_html(text, TELEGRAM_RICH_TEXT_LIMIT)
         except Exception:
-            if text and (media_files or media_file_id) and len(text) > 1024:
-                text = text[:1024]
+            if text and not (media_files or media_file_id) and len(text) > 4096:
+                text = text[:4096]
         # Reply only when publishing to a channel/group (not private preview draft chat)
         reply_mid = None
         if isinstance(chat_id, int) and chat_id < 0:
@@ -671,6 +722,41 @@ async def send_post_preview(
             spoiler_kw = spoiler_send_kwargs(
                 media.get("type"), _item_has_spoiler(post_data, media)
             )
+            from utils.rich_message import caption_needs_rich
+            from utils.telegram_rich_send import file_id_item, send_rich_media_post
+
+            if (
+                media.get("type") in {"photo", "video", "animation", "document"}
+                and media.get("file_id")
+                and caption_needs_rich(text or "", has_media=True)
+            ):
+                rich = await send_rich_media_post(
+                    bot,
+                    chat_id,
+                    text_html=text or "",
+                    items=[
+                        file_id_item(
+                            media.get("type") or "photo",
+                            media["file_id"],
+                            has_spoiler=_item_has_spoiler(post_data, media),
+                        )
+                    ],
+                    reply_markup=reply_markup,
+                    disable_notification=disable_notification,
+                    reply_to_message_id=reply_mid,
+                    protect_content=protect_content,
+                )
+                if rich is not None:
+                    if preview_message_ids is not None:
+                        preview_message_ids.append(rich.message_id)
+                    await _try_pin(rich)
+                    return rich
+                from utils.copy_utils.copy_mirror_bot_delivery import (
+                    TELEGRAM_CAPTION_HTML_MAX,
+                    fit_telegram_html,
+                )
+
+                text = fit_telegram_html(text or "", TELEGRAM_CAPTION_HTML_MAX)
             if media['type'] == 'photo':
                 msg = await bot.send_photo(
                     chat_id=chat_id,
@@ -782,6 +868,40 @@ async def send_post_preview(
             spoiler_kw = spoiler_send_kwargs(
                 media_type, _item_has_spoiler(post_data or {})
             )
+            from utils.rich_message import caption_needs_rich
+            from utils.telegram_rich_send import file_id_item, send_rich_media_post
+
+            if (
+                media_type in {"photo", "video", "animation", "document"}
+                and caption_needs_rich(text or "", has_media=True)
+            ):
+                rich = await send_rich_media_post(
+                    bot,
+                    chat_id,
+                    text_html=text or "",
+                    items=[
+                        file_id_item(
+                            media_type,
+                            media_file_id,
+                            has_spoiler=_item_has_spoiler(post_data or {}),
+                        )
+                    ],
+                    reply_markup=reply_markup,
+                    disable_notification=disable_notification,
+                    reply_to_message_id=reply_mid,
+                    protect_content=protect_content,
+                )
+                if rich is not None:
+                    if preview_message_ids is not None:
+                        preview_message_ids.append(rich.message_id)
+                    await _try_pin(rich)
+                    return rich
+                from utils.copy_utils.copy_mirror_bot_delivery import (
+                    TELEGRAM_CAPTION_HTML_MAX,
+                    fit_telegram_html,
+                )
+
+                text = fit_telegram_html(text or "", TELEGRAM_CAPTION_HTML_MAX)
             if media_type == 'photo':
                 msg = await bot.send_photo(
                     chat_id=chat_id,

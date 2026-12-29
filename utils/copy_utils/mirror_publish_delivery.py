@@ -236,6 +236,11 @@ def _message_media_type(msg: Message) -> str | None:
         return "document"
     if getattr(msg, "animation", None):
         return "animation"
+    from utils.telegram_rich_send import rich_refs_from_message
+
+    refs = rich_refs_from_message(msg)
+    if refs:
+        return str(refs[0].get("type") or "photo")
     return None
 
 
@@ -300,6 +305,11 @@ def _log_copy_mirror_published(
     settings: dict = {"message_ids": mids}
     if mirror_pending_id is not None:
         settings["mirror_pending_id"] = int(mirror_pending_id)
+    from utils.telegram_rich_send import message_was_sent_rich, rich_refs_from_message
+
+    rich_refs = rich_refs_from_message(primary) if message_was_sent_rich(primary) else []
+    if rich_refs:
+        settings["rich_media"] = rich_refs
     try:
         post_id = add_published_post(
             user_id=owner_user_id,
@@ -321,6 +331,7 @@ def _log_copy_mirror_published(
             "message_ids": mids,
             "post_id": None,
             "media_type": mt,
+            "rich_media": rich_refs or None,
         }
         if mirror_pending_id is not None:
             _persist_pending_publish_progress(int(mirror_pending_id), dest)
@@ -331,6 +342,7 @@ def _log_copy_mirror_published(
         "message_ids": mids,
         "post_id": int(post_id) if post_id else None,
         "media_type": mt,
+        "rich_media": rich_refs or None,
     }
     if mirror_pending_id is not None:
         _persist_pending_publish_progress(int(mirror_pending_id), dest)
@@ -342,6 +354,10 @@ def _pick_primary_mirror_message(sent: list[Message]) -> Message | None:
         return None
     for m in sent:
         if m.photo or m.video or m.document or m.animation or m.audio or m.voice:
+            return m
+        from utils.telegram_rich_send import rich_refs_from_message
+
+        if rich_refs_from_message(m):
             return m
         tx = (m.text or m.caption or "").strip()
         if tx and tx not in ("🔗 Кнопки:", "Дії для поста вище:", "⚙️ Додаткові опції:"):
@@ -626,14 +642,15 @@ async def publish_mirror_messages_to_targets(
             if (getattr(x, "message", "") or getattr(x, "raw_text", ""))
         ]
 
-    all_photo = (
-        tl_msgs and len(tl_msgs) > 1 and all(getattr(x, "photo", None) for x in tl_msgs)
-    )
-    all_video = (
+    album_visual = (
         tl_msgs
         and len(tl_msgs) > 1
-        and all(telethon_is_plain_video(x) for x in tl_msgs)
+        and all(
+            getattr(x, "photo", None) or telethon_is_plain_video(x) for x in tl_msgs
+        )
     )
+    all_photo = bool(album_visual) and all(getattr(x, "photo", None) for x in tl_msgs)
+    all_video = bool(album_visual) and all(telethon_is_plain_video(x) for x in tl_msgs)
 
     replaced_raw_by_fid: dict[str, bytes] = {}
 
@@ -660,7 +677,7 @@ async def publish_mirror_messages_to_targets(
                 or telethon_is_video_note(m0)
                 or getattr(m0, "document", None)
             )
-        elif all_photo or all_video:
+        elif album_visual:
             prefetch = True
         if prefetch:
             async def _prefetch_one(m):
@@ -743,6 +760,35 @@ async def publish_mirror_messages_to_targets(
                         wm_cache=wm_cache,
                         wm_lock=wm_lock,
                     )
+                    from utils.telegram_rich_send import (
+                        buffered_item,
+                        send_rich_if_caption_long,
+                    )
+
+                    rich = await send_rich_if_caption_long(
+                        bot,
+                        int(channel_id),
+                        text_html=cap0 or "",
+                        items=[
+                            buffered_item(
+                                "photo",
+                                out_bytes,
+                                "photo.jpg",
+                                has_spoiler=has_spoiler_flag,
+                            )
+                        ],
+                        reply_markup=markup_pub,
+                        disable_notification=reply_kw.get("disable_notification"),
+                        reply_to_message_id=reply_kw.get("reply_to_message_id"),
+                    )
+                    if rich is not None:
+                        await _record_async(
+                            int(channel_id),
+                            rich,
+                            post_text_fallback=cap0 or "",
+                            media_type_fallback="photo",
+                        )
+                        return None, None
                     cap_photo = (
                         fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
                     )
@@ -773,6 +819,35 @@ async def publish_mirror_messages_to_targets(
                             wm_cache=wm_cache,
                         wm_lock=wm_lock,
                         )
+                        from utils.telegram_rich_send import (
+                            buffered_item,
+                            send_rich_if_caption_long,
+                        )
+
+                        rich = await send_rich_if_caption_long(
+                            bot,
+                            int(channel_id),
+                            text_html=cap0 or "",
+                            items=[
+                                buffered_item(
+                                    "photo",
+                                    out_bytes,
+                                    "photo.jpg",
+                                    has_spoiler=has_spoiler_flag,
+                                )
+                            ],
+                            reply_markup=markup_pub,
+                            disable_notification=reply_kw.get("disable_notification"),
+                            reply_to_message_id=reply_kw.get("reply_to_message_id"),
+                        )
+                        if rich is not None:
+                            await _record_async(
+                                int(channel_id),
+                                rich,
+                                post_text_fallback=cap0 or "",
+                                media_type_fallback="photo",
+                            )
+                            return None, None
                         cap_photo = (
                             fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
                         )
@@ -837,6 +912,35 @@ async def publish_mirror_messages_to_targets(
                             wm_cache=wm_cache,
                         wm_lock=wm_lock,
                         )
+                        from utils.telegram_rich_send import (
+                            buffered_item,
+                            send_rich_if_caption_long,
+                        )
+
+                        rich = await send_rich_if_caption_long(
+                            bot,
+                            int(channel_id),
+                            text_html=cap0 or "",
+                            items=[
+                                buffered_item(
+                                    "video",
+                                    out_v,
+                                    video_upload_filename(fn) or "video.mp4",
+                                    has_spoiler=has_spoiler_flag,
+                                )
+                            ],
+                            reply_markup=markup_pub,
+                            disable_notification=reply_kw.get("disable_notification"),
+                            reply_to_message_id=reply_kw.get("reply_to_message_id"),
+                        )
+                        if rich is not None:
+                            await _record_async(
+                                int(channel_id),
+                                rich,
+                                post_text_fallback=cap0 or "",
+                                media_type_fallback="video",
+                            )
+                            return None, None
                         cap_photo = (
                             fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
                         )
@@ -858,6 +962,32 @@ async def publish_mirror_messages_to_targets(
                         return None, None
                     if getattr(m, "document", None):
                         raw, fn = await _tl_raw(m)
+                        from utils.telegram_rich_send import (
+                            buffered_item,
+                            send_rich_if_caption_long,
+                        )
+
+                        rich = await send_rich_if_caption_long(
+                            bot,
+                            int(channel_id),
+                            text_html=cap0 or "",
+                            items=[
+                                buffered_item(
+                                    "document", raw, fn[-64:] or "file.bin"
+                                )
+                            ],
+                            reply_markup=markup_pub,
+                            disable_notification=reply_kw.get("disable_notification"),
+                            reply_to_message_id=reply_kw.get("reply_to_message_id"),
+                        )
+                        if rich is not None:
+                            await _record_async(
+                                int(channel_id),
+                                rich,
+                                post_text_fallback=cap0 or "",
+                                media_type_fallback="document",
+                            )
+                            return None, None
                         cap_photo = (
                             fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
                         )
@@ -874,7 +1004,7 @@ async def publish_mirror_messages_to_targets(
                             media_type_fallback="document",
                         )
                         return None, None
-                if all_photo or all_video:
+                if album_visual:
                     album_extras = [
                         caption_html(m)
                         for m in tl_msgs[1:]
@@ -889,11 +1019,13 @@ async def publish_mirror_messages_to_targets(
                         extras=extras,
                     )
                     media_items = []
+                    rich_items = []
                     cap_first_log = ""
                     for i, m in enumerate(tl_msgs):
                         raw, fn = await _tl_raw(m)
                         mkey = _telethon_media_key(m)
-                        if all_photo:
+                        is_photo = bool(getattr(m, "photo", None))
+                        if is_photo:
                             out_bytes = await _watermarked_photo_for_channel(
                                 channel_id,
                                 mkey,
@@ -903,9 +1035,18 @@ async def publish_mirror_messages_to_targets(
                                 wm_cache=wm_cache,
                                 wm_lock=wm_lock,
                             )
-                            inp = BufferedInputFile(out_bytes, filename=f"p{i}.jpg")
+                            filename = f"p{i}.jpg"
+                            inp = BufferedInputFile(out_bytes, filename=filename)
                             media_kw = dict(spoiler_photo)
                             ctor = InputMediaPhoto
+                            rich_items.append(
+                                {
+                                    "media_type": "photo",
+                                    "data": out_bytes,
+                                    "filename": filename,
+                                    "has_spoiler": has_spoiler_flag and i == 0,
+                                }
+                            )
                         else:
                             out_bytes = await _watermarked_video_for_channel(
                                 channel_id,
@@ -916,13 +1057,20 @@ async def publish_mirror_messages_to_targets(
                                 wm_cache=wm_cache,
                                 wm_lock=wm_lock,
                             )
-                            inp = BufferedInputFile(
-                                out_bytes, filename=video_upload_filename(fn) or f"v{i}.mp4"
-                            )
+                            filename = video_upload_filename(fn) or f"v{i}.mp4"
+                            inp = BufferedInputFile(out_bytes, filename=filename)
                             media_kw = dict(spoiler_video)
                             media_kw.update(telethon_video_meta(m))
                             media_kw["supports_streaming"] = True
                             ctor = InputMediaVideo
+                            rich_items.append(
+                                {
+                                    "media_type": "video",
+                                    "data": out_bytes,
+                                    "filename": filename,
+                                    "has_spoiler": has_spoiler_flag and i == 0,
+                                }
+                            )
                         if i == 0:
                             media_items.append(
                                 (ctor, inp, media_kw, True, album_cap or "")
@@ -931,6 +1079,36 @@ async def publish_mirror_messages_to_targets(
                             media_items.append((ctor, inp, media_kw, False, ""))
 
                     first_body = media_items[0][4] if media_items else ""
+                    from utils.telegram_rich_send import send_rich_if_caption_long
+
+                    rich = await send_rich_if_caption_long(
+                        bot,
+                        int(channel_id),
+                        text_html=first_body,
+                        items=rich_items,
+                        disable_notification=reply_kw.get("disable_notification"),
+                        reply_to_message_id=reply_kw.get("reply_to_message_id"),
+                    )
+                    if rich is not None:
+                        album_mids = [int(rich.message_id)]
+                        if markup_pub:
+                            btn_msg = await bot.send_message(
+                                int(channel_id),
+                                "🔗 Кнопки:",
+                                reply_markup=markup_pub,
+                                **reply_kw,
+                            )
+                            album_mids.append(int(btn_msg.message_id))
+                        await _record_async(
+                            int(channel_id),
+                            rich,
+                            post_text_fallback=first_body,
+                            media_type_fallback=(
+                                "video" if all_video else "photo"
+                            ),
+                            message_ids=album_mids,
+                        )
+                        return None, None
                     imgs = []
                     for i, (ctor, inp, media_kw, is_first, _body) in enumerate(media_items):
                         if is_first and first_body:
@@ -947,11 +1125,14 @@ async def publish_mirror_messages_to_targets(
                         else:
                             imgs.append(ctor(media=inp, **media_kw))
                     try:
-                        if all_video and any(
-                            len(getattr(item[1], "data", b"") or b"")
-                            > TELEGRAM_BOT_UPLOAD_LIMIT
-                            or not getattr(item[1], "data", b"")
-                            for item in media_items
+                        if any(
+                            (not item.get("data"))
+                            or (
+                                item.get("media_type") == "video"
+                                and len(item.get("data") or b"")
+                                > TELEGRAM_BOT_UPLOAD_LIMIT
+                            )
+                            for item in rich_items
                         ):
                             raise RuntimeError("mirror album video exceeds Bot API limit")
                         grp = await bot.send_media_group(
@@ -986,7 +1167,11 @@ async def publish_mirror_messages_to_targets(
                                 int(channel_id),
                                 grp[0],
                                 post_text_fallback=cap_first_log,
-                                media_type_fallback="video" if all_video else "photo",
+                                media_type_fallback=(
+                                    "video"
+                                    if all_video
+                                    else ("photo" if all_photo else "photo")
+                                ),
                                 message_ids=album_mids,
                             )
                         return None, None
@@ -1011,7 +1196,7 @@ async def publish_mirror_messages_to_targets(
                     await _record_async(
                         int(channel_id),
                         primary,
-                        post_text_fallback=cap_log,
+                        post_text_fallback=cap0 or cap_log,
                         message_ids=[int(m.message_id) for m in sent_list if m],
                     )
                 return None, None
@@ -1171,12 +1356,68 @@ async def publish_news_api_to_targets(
                     )
                     return None
 
-                cap_photo = (
-                    fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
-                )
                 raw = await _raw_for_fid(str(ch_photo)) if ch_photo else None
                 if raw is None:
                     raw = photo_bytes
+                if raw or ch_photo:
+                    from utils.rich_message import caption_needs_rich
+                    from utils.telegram_rich_send import (
+                        buffered_item,
+                        file_id_item,
+                        send_rich_media_post,
+                    )
+
+                    if caption_needs_rich(cap0 or "", has_media=True):
+                        news_bytes = raw
+                        if news_bytes:
+                            news_bytes = await _watermarked_photo_for_channel(
+                                channel_id,
+                                f"news:{ch_photo or 'bytes'}",
+                                news_bytes,
+                                owner_user_id=owner_user_id,
+                                extras=extras,
+                                wm_cache=wm_cache,
+                                wm_lock=wm_lock,
+                            )
+                        rich_items = (
+                            [
+                                buffered_item(
+                                    "photo",
+                                    news_bytes,
+                                    "news.jpg",
+                                    has_spoiler=has_spoiler_flag,
+                                )
+                            ]
+                            if news_bytes
+                            else [
+                                file_id_item(
+                                    "photo",
+                                    str(ch_photo),
+                                    has_spoiler=has_spoiler_flag,
+                                )
+                            ]
+                        )
+                        rich = await send_rich_media_post(
+                            bot,
+                            int(channel_id),
+                            text_html=cap0 or "",
+                            items=rich_items,
+                            reply_markup=reply_markup,
+                            disable_notification=reply_kw.get("disable_notification"),
+                            reply_to_message_id=reply_kw.get("reply_to_message_id"),
+                        )
+                        if rich is not None:
+                            await _record_async(
+                                int(channel_id),
+                                rich,
+                                post_text_fallback=cap0 or "",
+                                media_type_fallback="photo",
+                            )
+                            return None
+
+                cap_photo = (
+                    fit_telegram_html(cap0, TELEGRAM_CAPTION_HTML_MAX) if cap0 else ""
+                )
                 if raw:
                     news_key = (
                         f"news:{ch_photo or 'bytes'}" if ch_photo else "news:bytes"

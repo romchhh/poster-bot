@@ -19,6 +19,7 @@ from aiogram.types import (
     BufferedInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaDocument,
     InputMediaPhoto,
     InputMediaVideo,
     Message,
@@ -584,8 +585,12 @@ class MirrorBotDelivery:
             else None
         )
 
-        all_photo = msgs and all(getattr(x, "photo", None) for x in msgs)
-        all_video = msgs and all(telethon_is_plain_video(x) for x in msgs)
+        album_visual = (
+            len(msgs) > 1
+            and all(
+                getattr(x, "photo", None) or telethon_is_plain_video(x) for x in msgs
+            )
+        )
 
         def _spoiler_for(m, media_type: str) -> dict:
             flag = (
@@ -672,65 +677,80 @@ class MirrorBotDelivery:
                 return f"{first}\n\n{joined}"
             return joined
 
-        if len(msgs) > 1 and all_photo:
-            imgs: list[InputMediaPhoto] = []
-            album_cap = _album_first_caption()
-            for i, m in enumerate(msgs):
-                raw, _ = await download_bytes(self.client, m)
-                raw = await _wm_photo(raw)
-                fn = f"photo{i}.jpg"
-                inp = BufferedInputFile(raw, filename=fn)
-                skw = _spoiler_for(m, "photo")
-                if i == 0 and album_cap:
-                    imgs.append(
-                        InputMediaPhoto(
-                            media=inp,
-                            caption=fit_telegram_html(album_cap, TELEGRAM_CAPTION_HTML_MAX),
-                            parse_mode="HTML",
-                            **skw,
-                        )
-                    )
-                else:
-                    imgs.append(InputMediaPhoto(media=inp, **skw))
-            grp = await self.bot.send_media_group(chat_id=dest_chat_id, media=imgs)
-            sent.extend(grp if isinstance(grp, list) else [grp])
-            await _send_actions_bar()
-            return sent
+        if album_visual:
+            from utils.rich_message import caption_needs_rich
+            from utils.telegram_rich_send import buffered_item, send_rich_media_post
 
-        if len(msgs) > 1 and all_video:
-            imgs: list[InputMediaVideo] = []
             album_cap = _album_first_caption()
+            rich_items = []
+            media_items = []
             album_ok = True
             for i, m in enumerate(msgs):
+                is_photo = bool(getattr(m, "photo", None))
                 raw, fn = await download_bytes(self.client, m)
-                raw = await _wm_video(raw)
-                if not raw or len(raw) > TELEGRAM_BOT_UPLOAD_LIMIT:
+                if is_photo:
+                    raw = await _wm_photo(raw)
+                    filename = f"photo{i}.jpg"
+                    media_type = "photo"
+                else:
+                    raw = await _wm_video(raw)
+                    filename = video_upload_filename(fn) or f"video{i}.mp4"
+                    media_type = "video"
+                if not raw or (media_type == "video" and len(raw) > TELEGRAM_BOT_UPLOAD_LIMIT):
                     album_ok = False
                     break
-                inp = BufferedInputFile(raw, filename=video_upload_filename(fn))
-                skw = _spoiler_for(m, "video")
-                meta = telethon_video_meta(m)
-                if i == 0 and album_cap:
-                    imgs.append(
-                        InputMediaVideo(
-                            media=inp,
-                            caption=fit_telegram_html(album_cap, TELEGRAM_CAPTION_HTML_MAX),
-                            parse_mode="HTML",
-                            supports_streaming=True,
-                            **meta,
-                            **skw,
-                        )
-                    )
+                spoiler = bool(_spoiler_for(m, media_type))
+                rich_items.append(
+                    buffered_item(media_type, raw, filename, has_spoiler=spoiler)
+                )
+                inp = BufferedInputFile(raw, filename=filename)
+                if media_type == "photo":
+                    media_items.append(("photo", inp, _spoiler_for(m, "photo"), {}))
                 else:
-                    imgs.append(
-                        InputMediaVideo(
-                            media=inp,
-                            supports_streaming=True,
-                            **meta,
-                            **skw,
+                    media_items.append(
+                        (
+                            "video",
+                            inp,
+                            _spoiler_for(m, "video"),
+                            telethon_video_meta(m),
                         )
                     )
+            if album_ok and caption_needs_rich(album_cap, has_media=True):
+                rich = await send_rich_media_post(
+                    self.bot,
+                    int(dest_chat_id),
+                    text_html=album_cap,
+                    items=rich_items,
+                )
+                if rich is not None:
+                    sent.append(rich)
+                    await _send_actions_bar()
+                    return sent
             if album_ok:
+                imgs = []
+                for i, (media_type, inp, spoiler_kw, meta) in enumerate(media_items):
+                    caption_kw = {}
+                    if i == 0 and album_cap:
+                        caption_kw = {
+                            "caption": fit_telegram_html(
+                                album_cap, TELEGRAM_CAPTION_HTML_MAX
+                            ),
+                            "parse_mode": "HTML",
+                        }
+                    if media_type == "photo":
+                        imgs.append(
+                            InputMediaPhoto(media=inp, **caption_kw, **spoiler_kw)
+                        )
+                    else:
+                        imgs.append(
+                            InputMediaVideo(
+                                media=inp,
+                                supports_streaming=True,
+                                **meta,
+                                **caption_kw,
+                                **spoiler_kw,
+                            )
+                        )
                 try:
                     grp = await self.bot.send_media_group(
                         chat_id=dest_chat_id,
@@ -746,7 +766,7 @@ class MirrorBotDelivery:
                     ):
                         raise
                     logger.warning(
-                        "mirror album video send_media_group failed dest=%s; sequential fallback",
+                        "mirror album send_media_group failed dest=%s; sequential fallback",
                         dest_chat_id,
                         exc_info=True,
                     )
@@ -765,6 +785,72 @@ class MirrorBotDelivery:
                 )
                 sent.extend(sub)
             return sent
+
+        album_docs = (
+            len(msgs) > 1
+            and all(
+                getattr(x, "document", None)
+                and not getattr(x, "photo", None)
+                and not telethon_is_plain_video(x)
+                and not getattr(x, "animation", None)
+                for x in msgs
+            )
+        )
+        if album_docs:
+            from utils.telegram_rich_send import buffered_item, send_rich_if_caption_long
+
+            album_cap = _album_first_caption()
+            rich_items = []
+            docs = []
+            album_ok = True
+            for i, m in enumerate(msgs):
+                raw, fn = await download_bytes(self.client, m)
+                if not raw:
+                    album_ok = False
+                    break
+                filename = (fn or f"file{i}.bin")[-64:]
+                rich_items.append(buffered_item("document", raw, filename))
+                docs.append((BufferedInputFile(raw, filename=filename), filename))
+            if album_ok:
+                rich = await send_rich_if_caption_long(
+                    self.bot,
+                    int(dest_chat_id),
+                    text_html=album_cap,
+                    items=rich_items,
+                )
+                if rich is not None:
+                    sent.append(rich)
+                    await _send_actions_bar()
+                    return sent
+                media = []
+                for i, (inp, _filename) in enumerate(docs):
+                    caption_kw = {}
+                    if i == 0 and album_cap:
+                        caption_kw = {
+                            "caption": fit_telegram_html(
+                                album_cap, TELEGRAM_CAPTION_HTML_MAX
+                            ),
+                            "parse_mode": "HTML",
+                        }
+                    media.append(InputMediaDocument(media=inp, **caption_kw))
+                try:
+                    grp = await self.bot.send_media_group(
+                        chat_id=dest_chat_id,
+                        media=media,
+                    )
+                    sent.extend(grp if isinstance(grp, list) else [grp])
+                    await _send_actions_bar()
+                    return sent
+                except Exception as album_exc:
+                    if _is_dest_or_caption_error(album_exc) or (
+                        _is_transient_network_error(album_exc)
+                    ):
+                        raise
+                    logger.warning(
+                        "mirror document album failed dest=%s; sequential fallback",
+                        dest_chat_id,
+                        exc_info=True,
+                    )
 
         if len(msgs) > 1:
             for i, m in enumerate(msgs):
@@ -793,6 +879,26 @@ class MirrorBotDelivery:
         if getattr(m, "photo", None):
             raw, _ = await download_bytes(self.client, m)
             raw = await _wm_photo(raw)
+            from utils.telegram_rich_send import buffered_item, send_rich_if_caption_long
+
+            rich = await send_rich_if_caption_long(
+                self.bot,
+                int(dest_chat_id),
+                text_html=cap,
+                items=[
+                    buffered_item(
+                        "photo",
+                        raw,
+                        "photo.jpg",
+                        has_spoiler=bool(_spoiler_for(m, "photo")),
+                    )
+                ],
+                reply_markup=inline_on_media if len(msgs) == 1 else None,
+            )
+            if rich is not None:
+                sent.append(rich)
+                await _send_actions_bar()
+                return sent
             msg_out = await self.bot.send_photo(
                 chat_id=dest_chat_id,
                 photo=BufferedInputFile(raw, filename="photo.jpg"),
@@ -829,6 +935,26 @@ class MirrorBotDelivery:
         if telethon_is_plain_video(m):
             raw, fn = await download_bytes(self.client, m)
             raw = await _wm_video(raw)
+            from utils.telegram_rich_send import buffered_item, send_rich_if_caption_long
+
+            rich = await send_rich_if_caption_long(
+                self.bot,
+                int(dest_chat_id),
+                text_html=cap,
+                items=[
+                    buffered_item(
+                        "video",
+                        raw,
+                        video_upload_filename(fn) or "video.mp4",
+                        has_spoiler=bool(_spoiler_for(m, "video")),
+                    )
+                ],
+                reply_markup=inline_on_media,
+            )
+            if rich is not None:
+                sent.append(rich)
+                await _send_actions_bar()
+                return sent
             msg_out = await send_video_resilient(
                 self.bot,
                 dest_chat_id,
@@ -846,6 +972,21 @@ class MirrorBotDelivery:
 
         if getattr(m, "document", None):
             raw, fn = await download_bytes(self.client, m)
+            from utils.telegram_rich_send import buffered_item, send_rich_if_caption_long
+
+            rich = await send_rich_if_caption_long(
+                self.bot,
+                int(dest_chat_id),
+                text_html=cap,
+                items=[
+                    buffered_item("document", raw, fn[-64:] or "file.bin")
+                ],
+                reply_markup=inline_on_media,
+            )
+            if rich is not None:
+                sent.append(rich)
+                await _send_actions_bar()
+                return sent
             msg_out = await self.bot.send_document(
                 chat_id=dest_chat_id,
                 document=BufferedInputFile(raw, filename=fn[-64:] or "file.bin"),
@@ -860,6 +1001,26 @@ class MirrorBotDelivery:
         if getattr(m, "animation", None):
             raw, fn = await download_bytes(self.client, m)
             raw = await _wm_video(raw)
+            from utils.telegram_rich_send import buffered_item, send_rich_if_caption_long
+
+            rich = await send_rich_if_caption_long(
+                self.bot,
+                int(dest_chat_id),
+                text_html=cap,
+                items=[
+                    buffered_item(
+                        "animation",
+                        raw,
+                        fn[-64:] or "anim.mp4",
+                        has_spoiler=bool(_spoiler_for(m, "animation")),
+                    )
+                ],
+                reply_markup=inline_on_media,
+            )
+            if rich is not None:
+                sent.append(rich)
+                await _send_actions_bar()
+                return sent
             msg_out = await self.bot.send_animation(
                 chat_id=dest_chat_id,
                 animation=BufferedInputFile(raw, filename=fn[-64:] or "anim.mp4"),
