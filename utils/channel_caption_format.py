@@ -37,6 +37,11 @@ _TG_EMOJI_LEADING = re.compile(
     r"^<tg-emoji[^>]*>[^<]{0,64}</tg-emoji>\s*",
     flags=re.IGNORECASE,
 )
+_TG_EMOJI_HTML_RE = re.compile(
+    r"<tg-emoji\b[^>]*>.*?</tg-emoji>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_PREMIUM_EMOJI_CANONICAL_RE = re.compile(r"([^\s<(]+)\((\d{10,})\)")
 _OPEN_INLINE_TAG = re.compile(
     r"^(<(b|strong|i|em|u|s|strike|code)>)",
     re.IGNORECASE,
@@ -116,6 +121,12 @@ def strip_leading_emojis_from_html(
         if tag:
             open_tag = tag.group(1)
             inner = work[len(open_tag) :]
+            inner_lead = inner.lstrip("\u00a0 ")
+            tg_inner = _TG_EMOJI_LEADING.match(inner_lead)
+            if tg_inner:
+                result = open_tag + inner_lead[tg_inner.end() :]
+                if result != before:
+                    continue
             inner_stripped = _strip_one_leading_emoji_run(inner)
             if inner_stripped != inner:
                 result = open_tag + inner_stripped
@@ -159,6 +170,21 @@ def normalize_caption_html(html: str) -> str:
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WORD_RE = re.compile(r"\w", re.UNICODE)
+
+
+def strip_foreign_premium_emoji_html(html: str) -> str:
+    """Прибирає преміум-емодзі донора. Емодзі каналу і підпис додаються пізніше."""
+    text = html or ""
+    if not text:
+        return ""
+    text = _TG_EMOJI_HTML_RE.sub("", text)
+    text = re.sub(r"</?tg-emoji\b[^>]*>", "", text, flags=re.IGNORECASE)
+    text = _PREMIUM_EMOJI_CANONICAL_RE.sub("", text)
+    text = remove_empty_markup(text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    return text.strip()
 
 
 def drop_trailing_symbol_only_lines(html: str) -> str:

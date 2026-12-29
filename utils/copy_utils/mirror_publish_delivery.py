@@ -87,6 +87,8 @@ def mirror_strip_merge_captions(
     donor_id = None
     if extras:
         donor_id = extras.get("_donor_channel_id") or extras.get("donor_channel_id")
+    from utils.channel_caption_format import strip_foreign_premium_emoji_html
+
     body = strip_copy_blacklist_html(
         uid,
         cid,
@@ -95,6 +97,7 @@ def mirror_strip_merge_captions(
         scope_id=scope_id,
         donor_channel_id=donor_id,
     )
+    body = strip_foreign_premium_emoji_html(body)
     for extra_html in extra_htmls or []:
         cleaned = strip_copy_blacklist_html(
             uid,
@@ -104,6 +107,7 @@ def mirror_strip_merge_captions(
             scope_id=scope_id,
             donor_channel_id=donor_id,
         )
+        cleaned = strip_foreign_premium_emoji_html(cleaned)
         plain = mirror_plain_text_from_caption_html(cleaned)
         if plain:
             esc = html_lib.escape(plain)
@@ -1339,7 +1343,14 @@ def build_news_schedule_payload(
                 base, channel_id, int(owner_user_id), extras=extras
             )
     else:
-        cap0 = mirror_format_caption_html(base, channel_id) if format_channel else (base or "")
+        if format_channel:
+            from utils.channel_caption_format import strip_foreign_premium_emoji_html
+
+            cap0 = mirror_format_caption_html(
+                strip_foreign_premium_emoji_html(base or ""), channel_id
+            )
+        else:
+            cap0 = base or ""
         if format_channel:
             settings["skip_channel_format"] = True
     if strip_media or not photo_file_id:
