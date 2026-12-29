@@ -23,6 +23,36 @@ def create_channels_table():
     conn.commit()
     create_channel_memberships_table()
     migrate_existing_channel_memberships()
+    ensure_folder_channels_table()
+
+
+def ensure_folder_channels_table():
+    cursor.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS folder_channels (
+            folder_id INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            PRIMARY KEY (folder_id, channel_id)
+        )
+        '''
+    )
+    cursor.execute(
+        '''
+        INSERT OR IGNORE INTO folder_channels (folder_id, channel_id)
+        SELECT folder_id, channel_id FROM channels
+        WHERE folder_id IS NOT NULL
+        '''
+    )
+    conn.commit()
+
+
+def link_channel_to_folder(folder_id: int, channel_id: int) -> None:
+    ensure_folder_channels_table()
+    cursor.execute(
+        "INSERT OR IGNORE INTO folder_channels (folder_id, channel_id) VALUES (?, ?)",
+        (int(folder_id), int(channel_id)),
+    )
+    conn.commit()
 
 
 def create_channel_memberships_table():
@@ -98,6 +128,7 @@ def add_channel(channel_id: int, channel_title: str, channel_username: str,
     conn.commit()
 
     if folder_id:
+        link_channel_to_folder(int(folder_id), int(channel_id))
         from database_functions.folders_db import update_channels_count
         update_channels_count(folder_id)
 
@@ -202,32 +233,68 @@ async def auto_detect_discussion_group(bot, channel_id: int):
 
 
 def set_channel_folder(channel_id: int, folder_id: int = None):
+    ensure_folder_channels_table()
+    cursor.execute(
+        "SELECT folder_id FROM channels WHERE channel_id = ?",
+        (channel_id,),
+    )
+    prev = cursor.fetchone()
+    prev_folder_id = int(prev[0]) if prev and prev[0] is not None else None
     cursor.execute(
         "UPDATE channels SET folder_id = ? WHERE channel_id = ?",
         (folder_id, channel_id)
     )
+    if folder_id is None:
+        cursor.execute("DELETE FROM folder_channels WHERE channel_id = ?", (channel_id,))
+    else:
+        if prev_folder_id and prev_folder_id != int(folder_id):
+            cursor.execute(
+                "DELETE FROM folder_channels WHERE channel_id = ? AND folder_id = ?",
+                (channel_id, prev_folder_id),
+            )
+        cursor.execute(
+            "INSERT OR IGNORE INTO folder_channels (folder_id, channel_id) VALUES (?, ?)",
+            (int(folder_id), int(channel_id)),
+        )
     conn.commit()
-    
+
+    from database_functions.folders_db import update_channels_count
+    if prev_folder_id:
+        update_channels_count(prev_folder_id)
     if folder_id:
-        from database_functions.folders_db import update_channels_count
         update_channels_count(folder_id)
 
 
 def get_channels_by_folder(folder_id: int, only_active: bool = True):
+    ensure_folder_channels_table()
     if only_active:
         cursor.execute(
-            "SELECT * FROM channels WHERE folder_id = ? AND is_active = 1 ORDER BY added_date DESC",
-            (folder_id,)
+            '''
+            SELECT * FROM channels
+            WHERE is_active = 1
+              AND (
+                folder_id = ?
+                OR channel_id IN (SELECT channel_id FROM folder_channels WHERE folder_id = ?)
+              )
+            ORDER BY added_date DESC
+            ''',
+            (folder_id, folder_id)
         )
     else:
         cursor.execute(
-            "SELECT * FROM channels WHERE folder_id = ? ORDER BY added_date DESC",
-            (folder_id,)
+            '''
+            SELECT * FROM channels
+            WHERE folder_id = ?
+               OR channel_id IN (SELECT channel_id FROM folder_channels WHERE folder_id = ?)
+            ORDER BY added_date DESC
+            ''',
+            (folder_id, folder_id)
         )
     return cursor.fetchall()
 
 
 def get_channels_without_folder(user_id: int, only_active: bool = True):
+    ensure_folder_channels_table()
     if only_active:
         cursor.execute(
             '''
@@ -235,6 +302,7 @@ def get_channels_without_folder(user_id: int, only_active: bool = True):
             FROM channels c
             INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
             WHERE cm.user_id = ? AND c.folder_id IS NULL AND c.is_active = 1
+              AND c.channel_id NOT IN (SELECT channel_id FROM folder_channels)
             ORDER BY c.added_date DESC
             ''',
             (user_id,)
@@ -246,6 +314,7 @@ def get_channels_without_folder(user_id: int, only_active: bool = True):
             FROM channels c
             INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
             WHERE cm.user_id = ? AND c.folder_id IS NULL
+              AND c.channel_id NOT IN (SELECT channel_id FROM folder_channels)
             ORDER BY c.added_date DESC
             ''',
             (user_id,)
@@ -254,12 +323,33 @@ def get_channels_without_folder(user_id: int, only_active: bool = True):
 
 
 def remove_channels_from_folder(folder_id: int):
+    ensure_folder_channels_table()
+    cursor.execute(
+        "SELECT channel_id FROM folder_channels WHERE folder_id = ?",
+        (folder_id,),
+    )
+    linked = [int(r[0]) for r in cursor.fetchall()]
+    cursor.execute(
+        "DELETE FROM folder_channels WHERE folder_id = ?",
+        (folder_id,),
+    )
     cursor.execute(
         "UPDATE channels SET folder_id = NULL WHERE folder_id = ?",
         (folder_id,)
     )
+    for channel_id in linked:
+        cursor.execute(
+            "SELECT folder_id FROM folder_channels WHERE channel_id = ? ORDER BY folder_id LIMIT 1",
+            (channel_id,),
+        )
+        row = cursor.fetchone()
+        if row:
+            cursor.execute(
+                "UPDATE channels SET folder_id = ? WHERE channel_id = ? AND folder_id IS NULL",
+                (int(row[0]), channel_id),
+            )
     conn.commit()
-    return cursor.rowcount > 0
+    return True
 
 
 def get_user_channel_role(user_id: int, channel_id: int):
@@ -315,14 +405,19 @@ def get_mirror_publish_target_channel_ids(
         row = cursor.fetchone()
         return [int(row[0])] if row else []
     if scope_type == "folder":
+        ensure_folder_channels_table()
         cursor.execute(
             """
             SELECT c.channel_id FROM channels c
             INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
-            WHERE c.folder_id = ? AND cm.user_id = ? AND c.is_active = 1
+            WHERE cm.user_id = ? AND c.is_active = 1
+              AND (
+                c.folder_id = ?
+                OR c.channel_id IN (SELECT channel_id FROM folder_channels WHERE folder_id = ?)
+              )
             ORDER BY c.added_date ASC
             """,
-            (scope_id, owner_user_id),
+            (owner_user_id, scope_id, scope_id),
         )
         return [int(r[0]) for r in cursor.fetchall()]
     return []

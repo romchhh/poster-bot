@@ -70,15 +70,22 @@ def delete_folder(folder_id: int):
 
 
 def update_channels_count(folder_id: int):
+    from database_functions.channels_db import ensure_folder_channels_table
+
+    ensure_folder_channels_table()
     cursor.execute('''
         UPDATE folders 
         SET channels_count = (
-            SELECT COUNT(*) 
-            FROM channels 
-            WHERE folder_id = ? AND is_active = 1
+            SELECT COUNT(*)
+            FROM channels
+            WHERE is_active = 1
+              AND (
+                folder_id = ?
+                OR channel_id IN (SELECT channel_id FROM folder_channels WHERE folder_id = ?)
+              )
         )
         WHERE id = ?
-    ''', (folder_id, folder_id))
+    ''', (folder_id, folder_id, folder_id))
     conn.commit()
 
 

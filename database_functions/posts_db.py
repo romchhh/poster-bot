@@ -502,7 +502,8 @@ def search_published_posts(
         sql += " AND p.channel_id = ?"
         params.append(channel_id)
     if folder_id:
-        sql += " AND c.folder_id = ?"
+        sql += " AND (c.folder_id = ? OR c.channel_id IN (SELECT channel_id FROM folder_channels WHERE folder_id = ?))"
+        params.append(folder_id)
         params.append(folder_id)
     if since:
         sql += " AND p.published_date >= ?"
