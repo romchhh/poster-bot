@@ -26,7 +26,7 @@ from database_functions.auto_signatures_db import (
     get_auto_signatures,
 )
 from texts import Btn, Settings as SettingsText
-from database_functions.channel_start_emoji_db import get_channel_start_emoji
+from database_functions.channel_start_emoji_db import pick_channel_start_emojis
 from keyboards.client_keyboards.post_keyboards import (
     get_ai_variants_keyboard,
     get_post_ai_keyboard,
@@ -1797,7 +1797,7 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
 
     from utils.autosign_channel_posts import append_signature_html
 
-    ei, et = get_channel_start_emoji(channel_id)
+    emoji_items = pick_channel_start_emojis(channel_id, text or "")
     settings = post_data.get("settings") or {}
     apply_sig = settings.get("autosign") is not False
     sig_id = settings.get("autosign_id")
@@ -1816,12 +1816,19 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
     )
 
     text = normalize_caption_html(text or "")
-    if ei and et:
-        text = strip_leading_emojis_from_html(text, channel_emoji=et)
+    if emoji_items:
+        ei, et = emoji_items[0]
+        hint = "".join(item_text for _item_id, item_text in emoji_items) or et
+        text = strip_leading_emojis_from_html(text, channel_emoji=hint)
         body = (text or "").lstrip()
-        if not (body.startswith("<tg-emoji") and f'emoji-id="{ei}"' in body[:120]):
+        already = body.startswith("<tg-emoji") and f'emoji-id="{ei}"' in body[:160]
+        if not already:
+            prefix = "".join(
+                f'<tg-emoji emoji-id="{item_id}">{item_text}</tg-emoji>'
+                for item_id, item_text in emoji_items
+            )
             spacing = "" if body.startswith("<") else " "
-            text = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji>{spacing}{body}'
+            text = f"{prefix}{spacing}{body}"
     if manual_sig.strip():
         text = append_signature_html(text or "", manual_sig)
 

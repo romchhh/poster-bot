@@ -316,6 +316,7 @@ class Settings:
     folder_editors = "Редактори папки"
     transfer_tokens = "Передати токени"
     templates = "Template Media"
+    start_emoji = "Емодзі на початку"
     delete_channel = "Видалити канал"
     delete_last_post = "Видалити останній пост"
     delete_last_folder = "Видалити останній пост з усіх каналів"

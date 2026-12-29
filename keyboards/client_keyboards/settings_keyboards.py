@@ -367,6 +367,7 @@ def get_channel_settings_keyboard(
     is_channel: bool,
     *,
     channel_in_folder: bool = False,
+    emoji_configured: bool = False,
 ) -> InlineKeyboardMarkup:
     del_text = Settings.delete_channel if is_channel else Settings.delete_group
     if is_channel:
@@ -401,6 +402,13 @@ def get_channel_settings_keyboard(
                 text=Settings.channel_settings,
                 icon_custom_emoji_id=Icon.settings,
                 callback_data=f"cpy_stg:c:{channel_id}:chs",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=Settings.start_emoji,
+                icon_custom_emoji_id=Icon.ok if emoji_configured else Icon.art,
+                callback_data=f"cse|m|{channel_id}",
             )
         ],
         [
@@ -528,11 +536,37 @@ def get_channel_admins_list_keyboard(
 
 
 def get_channel_start_emoji_keyboard(
-    channel_id: int, has_emoji: bool, *, from_copy_manage: bool = False
+    channel_id: int,
+    has_emoji: bool,
+    *,
+    from_copy_manage: bool = False,
+    pool_rows: list[tuple[int, str, str]] | None = None,
+    mode: str = "random",
 ) -> InlineKeyboardMarkup:
+    from database_functions.channel_start_emoji_db import (
+        START_EMOJI_MODE_LABELS,
+        START_EMOJI_MODES,
+    )
+
     hub_cd = channel_hub_callback_data(channel_id, from_copy_branch=from_copy_manage)
     suf = "|cpy" if from_copy_manage else ""
-    rows = [
+    rows: list[list[InlineKeyboardButton]] = []
+    entries = pool_rows or []
+    if entries:
+        for entry_id, _emoji_id, emoji_text in entries:
+            label = (emoji_text or "емодзі").strip() or "емодзі"
+            if len(label) > 12:
+                label = label[:12] + "…"
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"Прибрати {label}",
+                        callback_data=f"cse|d|{channel_id}|{entry_id}{suf}",
+                        icon_custom_emoji_id=Icon.trash,
+                    )
+                ]
+            )
+    rows.append(
         [
             InlineKeyboardButton(
                 text=Settings.add_premium_emoji,
@@ -540,8 +574,8 @@ def get_channel_start_emoji_keyboard(
                 icon_custom_emoji_id=Icon.add,
             )
         ]
-    ]
-    if has_emoji:
+    )
+    if has_emoji or entries:
         rows.append(
             [
                 InlineKeyboardButton(
@@ -551,6 +585,17 @@ def get_channel_start_emoji_keyboard(
                 ),
             ]
         )
+        mode_buttons = []
+        for item in START_EMOJI_MODES:
+            mode_buttons.append(
+                InlineKeyboardButton(
+                    text=START_EMOJI_MODE_LABELS.get(item, item),
+                    callback_data=f"cse|o|{channel_id}|{item}{suf}",
+                    icon_custom_emoji_id=Icon.ok if item == mode else Icon.spark,
+                )
+            )
+        rows.append(mode_buttons[:2])
+        rows.append(mode_buttons[2:])
     rows.append(
         [
             InlineKeyboardButton(

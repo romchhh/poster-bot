@@ -10,7 +10,7 @@ from aiogram import Bot
 from aiogram.types import BufferedInputFile, InputMediaPhoto, InputMediaVideo, Message
 
 from database_functions.auto_signatures_db import get_auto_signature
-from database_functions.channel_start_emoji_db import pick_channel_start_emoji
+from database_functions.channel_start_emoji_db import pick_channel_start_emojis
 from utils.watermark_utils import (
     apply_watermark_to_image_async,
     apply_watermark_to_video_async,
@@ -151,18 +151,25 @@ def mirror_format_caption_html(
 
     cid = int(channel_id)
     text = normalize_caption_html(base_caption_html or "")
-    ei, et = pick_channel_start_emoji(cid, mode="random")
+    emoji_items = pick_channel_start_emojis(cid, text)
     manual_sig = ""
     if apply_signature:
         sig_row = get_auto_signature(cid, signature_id=signature_id)
         manual_sig = (sig_row[3] if sig_row else "") or ""
 
-    if ei and et:
-        text = strip_leading_emojis_from_html(text, channel_emoji=et)
+    if emoji_items:
+        ei, et = emoji_items[0]
+        hint = "".join(item_text for _item_id, item_text in emoji_items) or et
+        text = strip_leading_emojis_from_html(text, channel_emoji=hint)
         body = (text or "").lstrip()
-        if not (body.startswith("<tg-emoji") and f'emoji-id="{ei}"' in body[:120]):
+        already = body.startswith("<tg-emoji") and f'emoji-id="{ei}"' in body[:160]
+        if not already:
+            prefix = "".join(
+                f'<tg-emoji emoji-id="{item_id}">{item_text}</tg-emoji>'
+                for item_id, item_text in emoji_items
+            )
             spacing = "" if body.startswith("<") else " "
-            text = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji>{spacing}{body}'
+            text = f"{prefix}{spacing}{body}"
     if manual_sig.strip():
         text = append_signature_html(text, manual_sig)
     from modules.autolink.apply import apply_autolinks

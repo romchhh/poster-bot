@@ -36,11 +36,16 @@ from database_functions.channels_db import (
     set_channel_folder,
 )
 from database_functions.channel_start_emoji_db import (
+    START_EMOJI_MODE_LABELS,
+    START_EMOJI_MODES,
     count_channel_start_emoji_pool,
     get_channel_start_emoji,
-    list_channel_start_emoji_pool,
+    get_channel_start_emoji_mode,
+    list_channel_start_emoji_pool_rows,
     remove_channel_start_emoji,
+    remove_channel_start_emoji_entry,
     save_channel_start_emoji,
+    set_channel_start_emoji_mode,
 )
 from database_functions.folders_db import (
     add_folder,
@@ -690,9 +695,14 @@ async def _show_channel_settings_screen(
     else:
         auto_sig_status = "❌ Не налаштовано"
     emoji_id, emoji_text = get_channel_start_emoji(channel_id)
+    pool_n = count_channel_start_emoji_pool(channel_id)
     if emoji_id and emoji_text:
         emoji_disp = f'<tg-emoji emoji-id="{emoji_id}">{emoji_text}</tg-emoji>'
-        emoji_status = f"✅ {emoji_disp}"
+        mode_label = START_EMOJI_MODE_LABELS.get(
+            get_channel_start_emoji_mode(channel_id), "Випадково"
+        )
+        extra = f" · {pool_n} · {mode_label}" if pool_n > 1 else ""
+        emoji_status = f"✅ {emoji_disp}{extra}"
     else:
         emoji_status = "❌ Не налаштовано"
     settings_text = f"""{E.settings} <b>НАЛАШТУВАННЯ {('КАНАЛУ' if is_channel else 'ГРУПИ')}</b>\n\n{E.channel} {('Канал' if is_channel else 'Група')}: <a href="{channel_link}">{escaped_channel_title}</a>\n\n{E.settings} <b>Оберіть дію в меню нижче</b>\n\n{E.user} <b>Ваша роль:</b> {role_label}\n\n{E.art} <b>Емодзі на початку:</b> {emoji_status}\n\n{E.sign} <b>Автопідпис:</b> {auto_sig_status}"""
@@ -709,7 +719,10 @@ async def _show_channel_settings_screen(
         + "\n\n<i>⚙️ Налаштування каналу — звук, копії, ШІ, емодзі, автопідпис, список слів, вотермарки.</i>"
     )
     keyboard = get_channel_settings_keyboard(
-        channel_id, is_channel, channel_in_folder=bool(folder_id)
+        channel_id,
+        is_channel,
+        channel_in_folder=bool(folder_id),
+        emoji_configured=bool(emoji_id and emoji_text),
     )
     await message.edit_text(
         text=settings_text,
@@ -918,15 +931,107 @@ async def channel_watermark_open(callback: types.CallbackQuery, state: FSMContex
     await callback.answer()
 
 
+def _leading_custom_emojis(message: types.Message) -> list[tuple[str, str]]:
+    """Преміум-емодзі підряд на початку повідомлення."""
+    text = message.text or ""
+    if not text or not message.entities:
+        return []
+
+    def _utf16_len(value: str) -> int:
+        return len(value.encode("utf-16-le")) // 2
+
+    entities = [
+        entity
+        for entity in message.entities
+        if entity.type == "custom_emoji" and entity.custom_emoji_id
+    ]
+    entities.sort(key=lambda entity: entity.offset)
+    cursor_u16 = _utf16_len(text) - _utf16_len(text.lstrip())
+    items: list[tuple[str, str]] = []
+    for entity in entities:
+        if entity.offset != cursor_u16:
+            if items:
+                break
+            continue
+        chunk = entity.extract_from(text)
+        if not chunk:
+            break
+        items.append((str(entity.custom_emoji_id), chunk))
+        cursor_u16 = entity.offset + entity.length
+        encoded = text.encode("utf-16-le")
+        tail = encoded[cursor_u16 * 2 :].decode("utf-16-le")
+        skipped = len(tail) - len(tail.lstrip())
+        if skipped:
+            cursor_u16 += _utf16_len(tail[:skipped])
+    return items
+
+
+async def _show_start_emoji_menu(
+    message: types.Message,
+    user_id: int,
+    channel_id: int,
+    *,
+    from_copy: bool,
+) -> bool:
+    channel_info = get_channel_by_id(channel_id, user_id=user_id)
+    if not channel_info:
+        return False
+    from database_functions.billing_db import snapshot
+
+    channel_title = html.escape(channel_info[2])
+    channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
+    pool_rows = list_channel_start_emoji_pool_rows(channel_id)
+    pool_n = len(pool_rows)
+    mode = get_channel_start_emoji_mode(channel_id)
+    limit = int(snapshot(user_id).get("emoji_limit") or 0)
+    if pool_rows:
+        shown = "".join(
+            f"<tg-emoji emoji-id='{eid}'>{html.escape(et)}</tg-emoji>"
+            for _id, eid, et in pool_rows[:10]
+        )
+        body = (
+            f"{E.art} <b>Емодзі на початку</b>\n\n"
+            f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
+            f"У пулі: <b>{pool_n}</b> / {limit}\n"
+            f"Режим: <b>{START_EMOJI_MODE_LABELS.get(mode, mode)}</b>\n"
+            f"{shown}"
+        )
+    else:
+        body = (
+            f"{E.art} <b>Емодзі на початку</b>\n\n"
+            f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
+            f"❌ Пул порожній (ліміт тарифу: {limit})\n\n"
+            "Надішліть одне або кілька преміум-емодзі підряд. "
+            "При публікації бот поставить їх на початок поста за обраним режимом."
+        )
+    await message.edit_text(
+        text=body,
+        parse_mode="HTML",
+        reply_markup=get_channel_start_emoji_keyboard(
+            channel_id,
+            pool_n > 0,
+            from_copy_manage=from_copy,
+            pool_rows=pool_rows,
+            mode=mode,
+        ),
+        disable_web_page_preview=True,
+    )
+    return True
+
+
 @router.callback_query(F.data.startswith("cse|"))
 async def channel_start_emoji_menu(callback: types.CallbackQuery, state: FSMContext):
-    parts = callback.data.split("|")
+    parts = (callback.data or "").split("|")
     if len(parts) < 3:
         await callback.answer("❌ Помилка")
         return
-    op, channel_id_s = (parts[1], parts[2])
-    channel_id = int(channel_id_s)
-    from_copy = len(parts) > 3 and parts[3] == "cpy"
+    op, channel_id_s = parts[1], parts[2]
+    try:
+        channel_id = int(channel_id_s)
+    except ValueError:
+        await callback.answer("❌ Помилка")
+        return
+    from_copy = parts[-1] == "cpy"
     user_id = callback.from_user.id
     if op == "q":
         if from_copy:
@@ -948,37 +1053,12 @@ async def channel_start_emoji_menu(callback: types.CallbackQuery, state: FSMCont
         return
     channel_title = html.escape(channel_info[2])
     channel_link = channel_info[4] if len(channel_info) > 4 and channel_info[4] else "#"
-    pool = list_channel_start_emoji_pool(channel_id)
-    pool_n = len(pool)
     if op == "m":
-        from database_functions.billing_db import snapshot
-
-        limit = int(snapshot(user_id).get("emoji_limit") or 0)
-        if pool:
-            shown = " ".join(
-                f"<tg-emoji emoji-id='{eid}'>{html.escape(et)}</tg-emoji>"
-                for eid, et in pool[:10]
-            )
-            body = (
-                f"{E.art} <b>Пул premium-емодзі</b>\n\n"
-                f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
-                f"У пулі: <b>{pool_n}</b> / {limit} (рандом при публікації)\n{shown}"
-            )
-        else:
-            body = (
-                f"{E.art} <b>Пул premium-емодзі</b>\n\n"
-                f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
-                f"❌ Порожньо (ліміт тарифу: {limit})\n\n"
-                "Додавайте емодзі в пул — при пості бот обере випадкове."
-            )
-        await callback.message.edit_text(
-            text=body,
-            parse_mode="HTML",
-            reply_markup=get_channel_start_emoji_keyboard(
-                channel_id, pool_n > 0, from_copy_manage=from_copy
-            ),
-            disable_web_page_preview=True,
-        )
+        if not await _show_start_emoji_menu(
+            callback.message, user_id, channel_id, from_copy=from_copy
+        ):
+            await callback.answer("❌ Чат не знайдено")
+            return
         await callback.answer()
         return
     if op == "a" or op == "r":
@@ -988,10 +1068,11 @@ async def channel_start_emoji_menu(callback: types.CallbackQuery, state: FSMCont
             cse_action="add" if op == "a" else "replace",
             cse_from_copy=from_copy,
         )
-        verb = "Додавання" if op == "a" else "Заміна"
-        q_cb = f"cse|q|{channel_id}|cpy" if from_copy else f"cse|q|{channel_id}"
+        q_cb = f"cse|m|{channel_id}|cpy" if from_copy else f"cse|m|{channel_id}"
         await callback.message.edit_text(
-            f"🎭 <b>{verb} преміум емодзі</b>\n\n{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n📤 Надішліть <b>одне</b> преміум емодзі повідомленням:",
+            f"{E.art} <b>Додавання емодзі на початку</b>\n\n"
+            f"{E.channel} Канал: <a href='{channel_link}'>{channel_title}</a>\n\n"
+            "Надішліть одне або кілька преміум-емодзі підряд.",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -1007,15 +1088,41 @@ async def channel_start_emoji_menu(callback: types.CallbackQuery, state: FSMCont
         )
         await callback.answer()
         return
+    if op == "d":
+        if len(parts) < 4:
+            await callback.answer("❌ Помилка")
+            return
+        try:
+            entry_id = int(parts[3])
+        except ValueError:
+            await callback.answer("❌ Помилка")
+            return
+        removed_channel = remove_channel_start_emoji_entry(entry_id)
+        if removed_channel != channel_id:
+            await callback.answer("❌ Емодзі не знайдено")
+            return
+        await _show_start_emoji_menu(
+            callback.message, user_id, channel_id, from_copy=from_copy
+        )
+        await callback.answer("Прибрано з пулу")
+        return
+    if op == "o":
+        mode = parts[3] if len(parts) > 3 else ""
+        if mode not in START_EMOJI_MODES:
+            await callback.answer("❌ Невідомий режим")
+            return
+        set_channel_start_emoji_mode(channel_id, mode)
+        await _show_start_emoji_menu(
+            callback.message, user_id, channel_id, from_copy=from_copy
+        )
+        await callback.answer(START_EMOJI_MODE_LABELS.get(mode, mode))
+        return
     if op == "x":
         remove_channel_start_emoji(channel_id)
-        if from_copy:
-            await navigate_copy_unified_for_channel(
-                callback.message, user_id, channel_id
-            )
-        else:
-            await _show_channel_settings_screen(callback.message, user_id, channel_id)
-        await callback.answer("🗑 Емодзі видалено")
+        await _show_start_emoji_menu(
+            callback.message, user_id, channel_id, from_copy=from_copy
+        )
+        await callback.answer("Пул очищено")
         return
     await callback.answer("❌ Невідома дія")
 
@@ -1024,42 +1131,63 @@ async def channel_start_emoji_menu(callback: types.CallbackQuery, state: FSMCont
 async def channel_start_emoji_receive(message: types.Message, state: FSMContext):
     data = await state.get_data()
     channel_id = data.get("cse_channel_id")
-    action = data.get("cse_action", "add")
     from_copy = bool(data.get("cse_from_copy", False))
     if not channel_id:
         await message.answer("❌ Сесія закінчилась. Відкрийте налаштування знову.")
         await state.clear()
         return
-    if not message.entities:
-        await message.answer("❌ Надішліть повідомлення з преміум емодзі.")
+    if not get_channel_by_id(int(channel_id), user_id=message.from_user.id):
+        await message.answer("❌ Чат не знайдено")
+        await state.clear()
         return
-    custom_emoji = None
-    emoji_text = None
-    for entity in message.entities:
-        if entity.type == "custom_emoji":
-            custom_emoji = entity.custom_emoji_id
-            start = entity.offset
-            end = entity.offset + entity.length
-            emoji_text = message.text[start:end]
-            break
-    if not custom_emoji or not emoji_text:
-        await message.answer("❌ Не знайдено преміум емодзі.")
+    emoji_items = _leading_custom_emojis(message)
+    if not emoji_items:
+        await message.answer("❌ Надішліть одне або кілька преміум-емодзі підряд.")
+        return
+    tail = message.text or ""
+    for _eid, etxt in emoji_items:
+        if tail.startswith(etxt):
+            tail = tail[len(etxt) :]
+        else:
+            tail = tail.replace(etxt, "", 1)
+    if len(tail.strip()) > 12:
+        await message.answer(
+            "Це схоже на автопідпис, а не лише на емодзі на початку.\n\n"
+            "Для підпису відкрийте Автопідпис і надішліть те саме повідомлення там."
+        )
         return
     from database_functions.billing_db import can_save_emoji
 
-    emoji_error = can_save_emoji(message.from_user.id, int(channel_id))
-    if emoji_error:
-        await message.answer(emoji_error)
+    added = 0
+    last_error = None
+    for emoji_id, emoji_text in emoji_items:
+        emoji_error = can_save_emoji(message.from_user.id, int(channel_id))
+        if emoji_error:
+            last_error = emoji_error
+            break
+        before = count_channel_start_emoji_pool(int(channel_id))
+        save_channel_start_emoji(channel_id, emoji_id, emoji_text)
+        if count_channel_start_emoji_pool(int(channel_id)) > before:
+            added += 1
+    if added == 0:
+        await message.answer(last_error or "Ці емодзі вже є в пулі.")
         return
-    save_channel_start_emoji(channel_id, custom_emoji, emoji_text)
     await state.clear()
-    emoji_display = f"<tg-emoji emoji-id='{custom_emoji}'>{emoji_text}</tg-emoji>"
-    action_text = "додано" if action == "add" else "замінено"
+    pool_rows = list_channel_start_emoji_pool_rows(int(channel_id))
+    mode = get_channel_start_emoji_mode(int(channel_id))
+    shown = "".join(
+        f"<tg-emoji emoji-id='{eid}'>{html.escape(et)}</tg-emoji>"
+        for eid, et in emoji_items
+    )
     await message.answer(
-        f"✅ <b>Емодзі {action_text}!</b>\n\n🎭 {emoji_display}",
+        f"✅ <b>Додано: {added}</b>\n\n{shown}\nУ пулі: {len(pool_rows)}",
         parse_mode="HTML",
         reply_markup=get_channel_start_emoji_keyboard(
-            channel_id, True, from_copy_manage=from_copy
+            int(channel_id),
+            True,
+            from_copy_manage=from_copy,
+            pool_rows=pool_rows,
+            mode=mode,
         ),
     )
 
