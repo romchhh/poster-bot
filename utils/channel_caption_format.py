@@ -157,6 +157,23 @@ def normalize_caption_html(html: str) -> str:
     return text.strip()
 
 
+_TAG_RE = re.compile(r"<[^>]+>")
+_WORD_RE = re.compile(r"\w", re.UNICODE)
+
+
+def drop_trailing_symbol_only_lines(html: str) -> str:
+    """Прибирає хвіст рядків без літер і цифр: залишок підпису донора після чорного списку."""
+    import html as html_lib
+
+    lines = (html or "").split("\n")
+    while lines:
+        plain = html_lib.unescape(_TAG_RE.sub("", lines[-1])).replace("\xa0", " ").strip()
+        if plain and _WORD_RE.search(plain):
+            break
+        lines.pop()
+    return "\n".join(lines).rstrip()
+
+
 def trim_before_signature(html: str) -> str:
     """Лишає тіло без хвостових порожніх рядків перед автопідписом."""
     text = normalize_caption_html(html)

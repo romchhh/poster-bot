@@ -258,7 +258,8 @@ def _blacklist_phrase_re(phrase: str):
     """Одне слово — по межах слова; фраза з пробілами — точний підрядок."""
     import re
 
-    esc = re.escape(phrase)
+    parts = [part for part in re.split(r"\s+", phrase) if part]
+    esc = r"\s+".join(re.escape(part) for part in parts) or re.escape(phrase)
     if any(ch.isspace() for ch in phrase):
         return re.compile(esc, re.IGNORECASE)
     return re.compile(rf"(?<!\w){esc}(?!\w)", re.IGNORECASE)
@@ -359,13 +360,19 @@ def strip_copy_blacklist_html(
 
     result = "".join(parts)
     # Порожні inline-теги і якорі після вирізання підпису донора
-    from utils.channel_caption_format import normalize_caption_html, remove_empty_markup
+    from utils.channel_caption_format import (
+        drop_trailing_symbol_only_lines,
+        normalize_caption_html,
+        remove_empty_markup,
+    )
 
     result = remove_empty_markup(result)
     result = re.sub(r"[ \t]+\n", "\n", result)
     result = re.sub(r"\n{3,}", "\n\n", result)
     result = re.sub(r" {2,}", " ", result)
     result = re.sub(r" ?([,.;:!?])", r"\1", result)
+    # Після вирізання «Підписатися | @канал» лишаються чужі емодзі донора.
+    result = drop_trailing_symbol_only_lines(result)
     return normalize_caption_html(result)
 
 
