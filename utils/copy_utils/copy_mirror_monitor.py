@@ -12,6 +12,7 @@ from telethon import events, utils
 from database_functions.copy_mirror_db import (
     insert_copy_mirror_pending_publish,
     list_active_mirror_donor_channel_ids,
+    max_seen_mirror_message_id,
     merge_copy_mirror_pending_extras,
     mirror_routes_for_donor_channel,
     release_mirror_route_claim,
@@ -84,6 +85,20 @@ def group_recent_donor_posts(messages: list, cutoff: datetime) -> list[list]:
     if album:
         groups.append(album)
     return groups
+
+
+def _catchup_route_needs_post(donor_id: int, first_mid: int, routes: list[tuple]) -> bool:
+    """Підхоплювати лише пости новіші за вже бачений хвіст маршруту.
+
+    Маршрут без історії не відіграє старі пости: їх закриває realtime.
+    """
+    for owner_uid, sc_type, sc_id, _dest, _title in routes:
+        last_seen = max_seen_mirror_message_id(
+            donor_id, int(owner_uid), str(sc_type), int(sc_id)
+        )
+        if last_seen is not None and first_mid > last_seen:
+            return True
+    return False
 
 
 class CopyMirrorMonitor:
@@ -174,7 +189,11 @@ class CopyMirrorMonitor:
                     logger.exception("copy mirror catch-up read failed donor=%s", donor_id)
                     continue
                 messages = list(raw) if raw is not None else []
+                routes = mirror_routes_for_donor_channel(int(donor_id))
                 for group in group_recent_donor_posts(messages, cutoff):
+                    first_mid = min(int(msg.id) for msg in group)
+                    if not _catchup_route_needs_post(int(donor_id), first_mid, routes):
+                        continue
                     try:
                         await self._handle_incoming(bot, client, group)
                     except Exception:
