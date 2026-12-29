@@ -49,8 +49,10 @@ def signature_already_present(body_html: str, sig_html: str) -> bool:
 def append_signature_html(body_html: str, sig_html: str) -> str:
     from utils.channel_caption_format import trim_before_signature
 
+    from utils.premium_emoji_html import premium_emoji_canonical_to_html
+
     body = trim_before_signature(body_html or "")
-    sig = (sig_html or "").strip()
+    sig = premium_emoji_canonical_to_html((sig_html or "").strip())
     if not sig:
         return body
     if signature_already_present(body, sig):

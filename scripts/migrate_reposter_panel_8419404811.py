@@ -12,6 +12,10 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 OLD_DB = Path(os.getenv("REPOSTER_DB", "/root/ReposterBot/data/data.db"))
 OLD_WM_DIR = Path(os.getenv("REPOSTER_WM_DIR", "/root/ReposterBot/data/watermarks"))
 NEW_DB = Path(os.getenv("SKYPOST_DB", str(ROOT / "database" / "data.db")))
@@ -345,7 +349,9 @@ def main() -> None:
         signatures = []
         seen_sig = set()
         for row in pair_rows:
-            sig = (row["auto_sub"] or "").strip()
+            from utils.premium_emoji_html import premium_emoji_canonical_to_html
+
+            sig = premium_emoji_canonical_to_html((row["auto_sub"] or "").strip())
             if sig and sig not in seen_sig:
                 seen_sig.add(sig)
                 signatures.append(sig)

@@ -10,6 +10,10 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 OLD_DB = Path(
     os.getenv(
         "REPOSTER_DB",
@@ -211,7 +215,9 @@ def main() -> None:
     upsert_scope(cur, alert_id, bell=1, ai=0)
 
     # Автопідпис каналу «Шабля»
-    sig = (pair["auto_sub"] or "").strip()
+    from utils.premium_emoji_html import premium_emoji_canonical_to_html
+
+    sig = premium_emoji_canonical_to_html((pair["auto_sub"] or "").strip())
     if sig:
         existing = cur.execute(
             "SELECT id FROM auto_signatures WHERE channel_id=? AND signature_text=?",

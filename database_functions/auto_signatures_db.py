@@ -1,6 +1,31 @@
 from datetime import datetime
 
 from database_functions.connection import conn, cursor
+from utils.premium_emoji_html import premium_emoji_canonical_to_html
+
+
+def _normalize_signature_row(row):
+    if not row:
+        return row
+    values = list(row)
+    if len(values) > 3:
+        values[3] = premium_emoji_canonical_to_html(values[3] or "")
+    return tuple(values)
+
+
+def _rewrite_stored_premium_emoji_signatures() -> None:
+    cursor.execute("SELECT id, signature_text FROM auto_signatures")
+    changed = False
+    for signature_id, signature_text in cursor.fetchall():
+        converted = premium_emoji_canonical_to_html(signature_text or "")
+        if converted != (signature_text or ""):
+            cursor.execute(
+                "UPDATE auto_signatures SET signature_text = ? WHERE id = ?",
+                (converted, int(signature_id)),
+            )
+            changed = True
+    if changed:
+        conn.commit()
 
 
 def _ensure_is_default_column() -> None:
@@ -70,6 +95,7 @@ def create_auto_signatures_tables():
     conn.commit()
     _ensure_is_default_column()
     _ensure_one_default_per_channel()
+    _rewrite_stored_premium_emoji_signatures()
 
 
 def get_auto_signatures(channel_id: int):
@@ -83,7 +109,7 @@ def get_auto_signatures(channel_id: int):
         """,
         (int(channel_id),),
     )
-    return cursor.fetchall()
+    return [_normalize_signature_row(row) for row in cursor.fetchall()]
 
 
 def get_auto_signature_by_id(signature_id: int):
@@ -96,7 +122,7 @@ def get_auto_signature_by_id(signature_id: int):
         """,
         (int(signature_id),),
     )
-    return cursor.fetchone()
+    return _normalize_signature_row(cursor.fetchone())
 
 
 def get_auto_signature(channel_id: int, signature_id: int | None = None):
@@ -118,7 +144,7 @@ def get_auto_signature(channel_id: int, signature_id: int | None = None):
         """,
         (cid,),
     )
-    return cursor.fetchone()
+    return _normalize_signature_row(cursor.fetchone())
 
 
 def add_auto_signature(
@@ -130,6 +156,7 @@ def add_auto_signature(
 ) -> int | None:
     """Додає підпис. Перший у каналі стає дефолтним."""
     cid = int(channel_id)
+    signature_text = premium_emoji_canonical_to_html(signature_text or "")
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     existing = get_auto_signatures(cid)
     is_default = 1 if (make_default is True or not existing) else 0
@@ -153,6 +180,7 @@ def add_auto_signature(
 def update_auto_signature(
     signature_id: int, signature_name: str, signature_text: str
 ) -> bool:
+    signature_text = premium_emoji_canonical_to_html(signature_text or "")
     cursor.execute(
         """
         UPDATE auto_signatures
