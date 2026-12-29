@@ -253,10 +253,14 @@ def post_data_from_scheduled_sqlite_row(row: tuple) -> dict:
     base = {"notification": True, "pin_message": False, "disable_comments": False}
     base.update(settings)
     ub_raw = url_buttons_val if isinstance(url_buttons_val, str) else ""
+    from utils.post_utils import load_url_buttons_rows
+
+    stored_json = isinstance(ub_raw, str) and ub_raw.strip().startswith("[")
     return {
         "text": post_text,
         "media_files": media_files,
-        "url_buttons_raw_text": ub_raw,
+        "url_buttons": load_url_buttons_rows(ub_raw) if ub_raw else [],
+        "url_buttons_raw_text": "" if stored_json else ub_raw,
         "url_buttons_entities": [],
         "settings": base,
     }

@@ -68,7 +68,13 @@ def parse_url_buttons_with_entities(text: str, entities: list = None):
         color_names = {
             'red': 'danger',
             'green': 'success',
-            'blue': 'primary'
+            'blue': 'primary',
+            'danger': 'danger',
+            'success': 'success',
+            'primary': 'primary',
+            'червоний': 'danger',
+            'зелений': 'success',
+            'синій': 'primary',
         }
         
         current_position = 0  # Відстежуємо позицію в тексті для entities
@@ -160,7 +166,7 @@ def parse_single_button_with_emoji(button_text: str, color_shortcuts: dict, colo
     # Перевіряємо колір в кінці URL (::red, ::green, ::blue, ::#RRGGBB)
     for color, button_style in color_names.items():
         color_marker = f'::{color}'
-        if url_part.endswith(color_marker):
+        if url_part.lower().endswith(color_marker):
             if style is None:  # Не перезаписуємо якщо вже є колір
                 style = button_style
             url = url_part[:-len(color_marker)].strip()
@@ -170,6 +176,18 @@ def parse_single_button_with_emoji(button_text: str, color_shortcuts: dict, colo
         if hex_match:
             style = _nearest_button_style(hex_match.group(1))
             url = url_part[: hex_match.start()].strip()
+    # Формат Reposter: Назва - https://link.com - red
+    if style is None:
+        tail = re.search(
+            r"^(https?://\S+)\s+[-–—]\s+([^\s]+)\s*$",
+            url_part,
+            flags=re.IGNORECASE,
+        )
+        if tail:
+            mapped = color_names.get(tail.group(2).strip().lower())
+            if mapped:
+                style = mapped
+                url = tail.group(1).strip()
     
     # Очищаємо URL від неалфавітних символів в кінці (емодзі, пробіли тощо)
     # Але зберігаємо валідні символи URL
@@ -231,7 +249,84 @@ def url_button_count(rows) -> int:
     return sum(len(row) for row in rows or [])
 
 
+_BUTTON_COLOR_ALIASES = {
+    "red": "danger",
+    "green": "success",
+    "blue": "primary",
+    "danger": "danger",
+    "success": "success",
+    "primary": "primary",
+    "червоний": "danger",
+    "зелений": "success",
+    "синій": "primary",
+}
+
+
+def repair_url_button_fields(
+    text: str | None, url: str | None, style: str | None = None
+) -> tuple[str, str, str | None]:
+    """Прибрати колір, який помилково лишився в URL, і повернути style."""
+    clean_text = (text or "").strip()
+    clean_url = (url or "").strip()
+    clean_style = _BUTTON_COLOR_ALIASES.get(str(style or "").strip().lower()) or (
+        str(style).strip() if style else None
+    )
+    if clean_style not in {"danger", "success", "primary"}:
+        clean_style = None
+    tail = re.search(
+        r"^(https?://\S+?)(?:\s+[-–—]\s+|\s*::)([^\s:]+)\s*$",
+        clean_url,
+        flags=re.IGNORECASE,
+    )
+    if tail:
+        mapped = _BUTTON_COLOR_ALIASES.get(tail.group(2).strip().lower())
+        if mapped:
+            clean_url = tail.group(1).strip()
+            if not clean_style:
+                clean_style = mapped
+    return clean_text, clean_url, clean_style
+
+
+def normalize_url_button_rows(rows):
+    """Привести кнопки до InlineKeyboardButton і відновити колір."""
+    if not rows:
+        return []
+    normalized = []
+    for row in rows:
+        new_row = []
+        for button in row or []:
+            if isinstance(button, dict):
+                text = button.get("text")
+                url = button.get("url")
+                style = button.get("style")
+                icon_id = button.get("icon_custom_emoji_id")
+            elif isinstance(button, (list, tuple)) and len(button) >= 2:
+                text, url = button[0], button[1]
+                style = button[2] if len(button) > 2 else None
+                icon_id = button[3] if len(button) > 3 else None
+            else:
+                text = getattr(button, "text", None)
+                url = getattr(button, "url", None)
+                style = getattr(button, "style", None)
+                icon_id = getattr(button, "icon_custom_emoji_id", None)
+            if style is not None:
+                style = str(getattr(style, "value", style))
+            text, url, style = repair_url_button_fields(text, url, style)
+            if not text or not url:
+                continue
+            kwargs = {"text": text, "url": url}
+            if style:
+                kwargs["style"] = style
+            if icon_id:
+                kwargs["icon_custom_emoji_id"] = str(icon_id)
+            new_row.append(InlineKeyboardButton(**kwargs))
+        if new_row:
+            normalized.append(new_row)
+    return normalized
+
+
 def apply_palette_style(rows, style: str | None):
+    rows = normalize_url_button_rows(rows)
     if not style or not rows:
         return rows
     painted = []
@@ -298,7 +393,7 @@ def serialize_url_buttons(keyboard_rows):
             }
             style = getattr(button, "style", None)
             if style:
-                item["style"] = style
+                item["style"] = str(getattr(style, "value", style))
             icon_id = getattr(button, "icon_custom_emoji_id", None)
             if icon_id:
                 item["icon_custom_emoji_id"] = icon_id
@@ -312,19 +407,41 @@ def deserialize_url_buttons(serialized_data):
     """Десеріалізує URL кнопки з БД (відновлює колір і преміум-емодзі, якщо були збережені)."""
     if not serialized_data:
         return None
+    if isinstance(serialized_data, str):
+        text = serialized_data.strip()
+        if not text:
+            return None
+        if text.startswith("["):
+            import json as _json
+
+            try:
+                serialized_data = _json.loads(text)
+            except (TypeError, ValueError):
+                return None
+        else:
+            return parse_url_buttons(text)
 
     keyboard_rows = []
     for row_data in serialized_data:
         row = []
         for button_data in row_data:
-            kwargs = {
-                "text": button_data["text"],
-                "url": button_data["url"],
-            }
-            style = button_data.get("style")
+            if isinstance(button_data, dict):
+                text = button_data.get("text")
+                url = button_data.get("url")
+                style = button_data.get("style")
+                icon_id = button_data.get("icon_custom_emoji_id")
+            elif isinstance(button_data, (list, tuple)) and len(button_data) >= 2:
+                text, url = button_data[0], button_data[1]
+                style = button_data[2] if len(button_data) > 2 else None
+                icon_id = None
+            else:
+                continue
+            text, url, style = repair_url_button_fields(text, url, style)
+            if not text or not url:
+                continue
+            kwargs = {"text": text, "url": url}
             if style:
                 kwargs["style"] = style
-            icon_id = button_data.get("icon_custom_emoji_id")
             if icon_id:
                 kwargs["icon_custom_emoji_id"] = icon_id
             row.append(InlineKeyboardButton(**kwargs))
@@ -380,10 +497,12 @@ def load_url_buttons_markup(raw):
     if isinstance(data, list):
         try:
             if data and data[0] and hasattr(data[0][0], "url"):
-                return InlineKeyboardMarkup(inline_keyboard=data)
+                rows = normalize_url_button_rows(data)
+                return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
         except (IndexError, TypeError, AttributeError):
             pass
         rows = deserialize_url_buttons(data)
+        rows = normalize_url_button_rows(rows)
         return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     return None
 
@@ -392,6 +511,46 @@ def load_url_buttons_rows(raw):
     """З БД → list[list[InlineKeyboardButton]] для post_data."""
     markup = load_url_buttons_markup(raw)
     return list(markup.inline_keyboard) if markup else []
+
+
+def styled_url_buttons_from_post_data(post_data: dict | None, palette_style: str | None = None):
+    """Зібрати кнопки чернетки зі збереженим кольором палітри або тексту."""
+    post_data = post_data or {}
+    raw = post_data.get("url_buttons_raw_text") or ""
+    entities_data = post_data.get("url_buttons_entities") or []
+    rows = None
+    if isinstance(raw, str) and raw.strip().startswith("["):
+        rows = load_url_buttons_rows(raw)
+    elif raw:
+        from aiogram.types import MessageEntity
+
+        entities = []
+        for item in entities_data:
+            entity = MessageEntity(
+                type=item["type"],
+                offset=item["offset"],
+                length=item["length"],
+            )
+            if item.get("custom_emoji_id"):
+                entity.custom_emoji_id = item["custom_emoji_id"]
+            entities.append(entity)
+        rows = parse_url_buttons_with_entities(raw, entities)
+    if not rows:
+        existing = post_data.get("url_buttons") or []
+        rows = existing if existing else None
+    return apply_palette_style(rows, palette_style) if rows else []
+
+
+def url_buttons_storage_from_post_data(
+    post_data: dict | None, palette_style: str | None = None
+) -> str:
+    """Зберегти кнопки разом із кольором, щоб публікація не губила style."""
+    rows = styled_url_buttons_from_post_data(post_data, palette_style)
+    stored = url_buttons_to_storage(rows)
+    if stored:
+        return stored
+    raw = (post_data or {}).get("url_buttons_raw_text") or ""
+    return raw if isinstance(raw, str) else ""
 
 
 def _item_has_spoiler(post_data: dict, item: dict | None = None) -> bool:
@@ -694,6 +853,7 @@ async def send_post_preview(
         
         # URL-кнопки лише для одного повідомлення. Альбом їх не приймає.
         reply_markup = None
+        url_buttons = normalize_url_button_rows(url_buttons)
         if url_buttons and len(media_files) <= 1:
             reply_markup = InlineKeyboardMarkup(inline_keyboard=url_buttons)
 

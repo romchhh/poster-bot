@@ -330,6 +330,12 @@ async def mirror_delete_group_preview_messages(bot: Bot, chat_id: int, extras: d
             ids.append(int(pm))
         except (TypeError, ValueError):
             pass
+    bar_id = extras.get("preview_url_buttons_message_id")
+    if bar_id is not None:
+        try:
+            ids.append(int(bar_id))
+        except (TypeError, ValueError):
+            pass
     cmid = extras.get("confirmation_message_id")
     for mid in dict.fromkeys(ids):
         if cmid is not None and int(mid) == int(cmid):
@@ -595,6 +601,76 @@ async def mirror_update_approve_preview(
     return updated
 
 
+async def mirror_apply_approve_url_markup(bot: Bot, pk: int) -> None:
+    """Показати URL-кнопки на превʼю в чаті апруву, зі збереженим кольором."""
+    row = get_copy_mirror_pending_publish(pk)
+    if not row:
+        return
+    extras = get_copy_mirror_pending_extras(pk) or {}
+    dest = int(row[7])
+    from utils.post_utils import load_url_buttons_markup
+
+    markup = load_url_buttons_markup(extras.get("url_buttons"))
+    preview_ids = [
+        int(x) for x in (extras.get("preview_message_ids") or []) if str(x).lstrip("-").isdigit()
+    ]
+    photo_mid = extras.get("preview_photo_message_id")
+    target_mid = int(photo_mid) if photo_mid else (preview_ids[0] if preview_ids else None)
+    is_album = bool(extras.get("is_media_group_preview")) or len(preview_ids) > 1
+    old_bar = extras.get("preview_url_buttons_message_id")
+
+    async def _drop_bar() -> None:
+        if not old_bar:
+            return
+        try:
+            await bot.delete_message(dest, int(old_bar))
+        except Exception:
+            pass
+        merge_copy_mirror_pending_extras(pk, {"preview_url_buttons_message_id": None})
+
+    if not markup:
+        if target_mid and not is_album:
+            try:
+                await bot.edit_message_reply_markup(
+                    chat_id=dest, message_id=int(target_mid), reply_markup=None
+                )
+            except Exception:
+                pass
+        await _drop_bar()
+        return
+
+    if not is_album and target_mid:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=dest, message_id=int(target_mid), reply_markup=markup
+            )
+            await _drop_bar()
+            return
+        except TelegramBadRequest:
+            pass
+
+    if old_bar:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=dest, message_id=int(old_bar), reply_markup=markup
+            )
+            return
+        except TelegramBadRequest:
+            await _drop_bar()
+    try:
+        sent = await bot.send_message(
+            dest,
+            "🔗 Кнопки:",
+            reply_markup=markup,
+            reply_to_message_id=int(target_mid) if target_mid else None,
+        )
+        merge_copy_mirror_pending_extras(
+            pk, {"preview_url_buttons_message_id": int(sent.message_id)}
+        )
+    except Exception:
+        logger.exception("approve url markup failed pk=%s", pk)
+
+
 async def mirror_sync_editor_draft_to_approve(
     bot: Bot,
     pk: int,
@@ -615,6 +691,13 @@ async def mirror_sync_editor_draft_to_approve(
         patch["strip_media"] = True
     if "has_spoiler" in settings:
         patch["has_spoiler"] = bool(settings.get("has_spoiler"))
+    from utils.post_utils import (
+        serialize_url_buttons,
+        styled_url_buttons_from_post_data,
+    )
+
+    styled_buttons = styled_url_buttons_from_post_data(post_data)
+    patch["url_buttons"] = serialize_url_buttons(styled_buttons) or []
     merge_copy_mirror_pending_extras(pk, patch)
     # Keep status editing — only refresh preview body, not full approve KB.
     row = get_copy_mirror_pending_publish(pk)
@@ -622,6 +705,7 @@ async def mirror_sync_editor_draft_to_approve(
         await mirror_update_approve_preview(
             bot, pk, text, restore_keyboard=(str(row[8]) == "pending")
         )
+        await mirror_apply_approve_url_markup(bot, pk)
 
 
 async def short_summary_uk_async(plain: str) -> str:
@@ -2071,14 +2155,11 @@ async def mirror_open_editor_from_pending_start(
         )
 
     ub_raw = pdata.get("url_buttons") or extras.get("url_buttons") or ""
-    if isinstance(ub_raw, str) and ub_raw.strip():
-        try:
-            url_buttons = deserialize_url_buttons(ub_raw) or []
-        except Exception:
-            url_buttons = []
-    elif isinstance(ub_raw, list):
-        url_buttons = ub_raw
-    else:
+    try:
+        from utils.post_utils import load_url_buttons_rows
+
+        url_buttons = load_url_buttons_rows(ub_raw)
+    except Exception:
         url_buttons = []
 
     raw_text = str(pdata.get("text") or "")
@@ -2104,7 +2185,11 @@ async def mirror_open_editor_from_pending_start(
         "text": fitted_text,
         "media_files": media_files,
         "url_buttons": url_buttons,
-        "url_buttons_raw_text": ub_raw if isinstance(ub_raw, str) else "",
+        "url_buttons_raw_text": (
+            ""
+            if isinstance(ub_raw, str) and ub_raw.strip().startswith("[")
+            else (ub_raw if isinstance(ub_raw, str) else "")
+        ),
         "url_buttons_entities": [],
         "settings": settings,
     }

@@ -14,28 +14,11 @@ from database_functions.admin_db import (
 )
 
 
-def parse_url_buttons(text: str) -> list[list[tuple[str, str]]]:
-    """Mailing-style URL buttons: rows of (label, url) tuples."""
-    buttons: list[list[tuple[str, str]]] = []
-    if not text:
-        return buttons
-    for line in text.split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        if " | " in line:
-            row: list[tuple[str, str]] = []
-            for part in line.split(" | "):
-                parts = part.split(" - ", 1)
-                if len(parts) == 2:
-                    row.append((parts[0].strip(), parts[1].strip()))
-            if row:
-                buttons.append(row)
-        else:
-            parts = line.split(" - ", 1)
-            if len(parts) == 2:
-                buttons.append([(parts[0].strip(), parts[1].strip())])
-    return buttons
+def parse_url_buttons(text: str) -> list:
+    """Mailing-style URL buttons, включно з кольором style."""
+    from utils.post_utils import parse_url_buttons_with_entities
+
+    return parse_url_buttons_with_entities(text or "", None) or []
 
 
 def generate_database_export():

@@ -45,11 +45,11 @@ URL_BUTTONS_INSTRUCTION = """🔗 <b>URL-кнопки</b>
 <b>Додаткові можливості:</b>
 • Кілька кнопок в ряд: розділіть символом <code>|</code>
 • До 5 кнопок
-• Кольори: палітра нижче, <code>::red</code>, <code>::green</code>, <code>::blue</code> або HEX <code>::#FF8800</code>
+• Кольори: палітра нижче, <code>- red</code>, <code>::red</code>, <code>::green</code>, <code>::blue</code> або HEX <code>::#FF8800</code>
 • Або: <code>!r</code>, <code>!g</code>, <code>!b</code> перед текстом
 
 <b>Приклад:</b>
-<code>Сайт - https://site.com::red
+<code>Сайт - https://site.com - red
 Instagram - https://instagram.com/user::green
 Telegram - https://t.me/channel</code>
 

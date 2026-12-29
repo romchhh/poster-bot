@@ -246,6 +246,22 @@ def _telethon_button_url(button) -> str | None:
     return getattr(btype, "url", None) or None
 
 
+def _telethon_button_style(button) -> tuple[str | None, str | None]:
+    """Колір і преміум-іконка з кнопки донора (Telethon 1.43 і 1.45+)."""
+    style_obj = getattr(button, "style", None)
+    if style_obj is None:
+        return None, None
+    style = None
+    if getattr(style_obj, "bg_danger", None):
+        style = "danger"
+    elif getattr(style_obj, "bg_success", None):
+        style = "success"
+    elif getattr(style_obj, "bg_primary", None):
+        style = "primary"
+    icon = getattr(style_obj, "icon", None)
+    return style, str(icon) if icon else None
+
+
 def donor_inline_rows(message) -> list[list[InlineKeyboardButton]] | None:
     rm = getattr(message, "reply_markup", None)
     if not rm or not isinstance(rm, ReplyInlineMarkup):
@@ -257,12 +273,16 @@ def donor_inline_rows(message) -> list[list[InlineKeyboardButton]] | None:
             url = _telethon_button_url(b)
             if not url:
                 continue
-            lst.append(
-                InlineKeyboardButton(
-                    text=(getattr(b, "text", None) or "Посилання")[:64],
-                    url=url,
-                )
-            )
+            style, icon_id = _telethon_button_style(b)
+            kwargs = {
+                "text": (getattr(b, "text", None) or "Посилання")[:64],
+                "url": url,
+            }
+            if style:
+                kwargs["style"] = style
+            if icon_id:
+                kwargs["icon_custom_emoji_id"] = icon_id
+            lst.append(InlineKeyboardButton(**kwargs))
         if lst:
             rows.append(lst)
     return rows or None

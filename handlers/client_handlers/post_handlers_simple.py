@@ -323,6 +323,10 @@ async def _execute_immediate_publish(
         await reject_with_buy(callback, reason, feature="posting")
         return
 
+    draft = (await state.get_data()).get("post_data") or {}
+    if draft.get("url_buttons_raw_text") or draft.get("url_buttons"):
+        await ensure_post_url_buttons_in_state(state)
+
     data = await state.get_data()
     post_data = data.get("post_data", {})
     selected_channels = data.get("selected_channels", [])
@@ -2482,7 +2486,7 @@ async def post_publish_now_callback(callback: types.CallbackQuery, state: FSMCon
     post_data = data.get("post_data", {})
     selected_channels = data.get("selected_channels", [])
 
-    if post_data.get("url_buttons_raw_text"):
+    if post_data.get("url_buttons_raw_text") or post_data.get("url_buttons"):
         await ensure_post_url_buttons_in_state(state)
 
     channel_names = []

@@ -227,25 +227,12 @@ async def process_schedule_time(message: types.Message, state: FSMContext):
     )
     
     # Відновлюємо кнопки якщо вони були
-    if post_data.get('url_buttons_raw_text'):
-        from utils.post_utils import parse_url_buttons_with_entities
-        entities_data = post_data.get('url_buttons_entities', [])
-        
-        from aiogram.types import MessageEntity
-        entities = []
-        for e_data in entities_data:
-            entity = MessageEntity(
-                type=e_data['type'],
-                offset=e_data['offset'],
-                length=e_data['length']
-            )
-            if e_data.get('custom_emoji_id'):
-                entity.custom_emoji_id = e_data['custom_emoji_id']
-            entities.append(entity)
-        
-        post_data['url_buttons'] = parse_url_buttons_with_entities(
-            post_data['url_buttons_raw_text'],
-            entities
+    if post_data.get('url_buttons_raw_text') or post_data.get('url_buttons'):
+        from utils.post_utils import styled_url_buttons_from_post_data
+
+        data = await state.get_data()
+        post_data['url_buttons'] = styled_url_buttons_from_post_data(
+            post_data, data.get('url_button_style')
         )
         await state.update_data(post_data=post_data)
     

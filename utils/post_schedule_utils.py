@@ -6,7 +6,6 @@ from typing import Union
 from aiogram import types
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
-from aiogram.types import MessageEntity
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -16,29 +15,20 @@ from database_functions.folders_db import get_user_folders
 from database_functions.posts_db import add_scheduled_post, get_scheduled_post_row, update_scheduled_post_content
 from database_functions.content_plan_db import update_scheduled_post_time
 from app.runtime import bot
-from utils.post_utils import parse_url_buttons_with_entities
+from utils.post_utils import (
+    styled_url_buttons_from_post_data,
+    url_buttons_storage_from_post_data,
+)
 
 
 async def ensure_post_url_buttons_in_state(state: FSMContext) -> None:
     data = await state.get_data()
     post_data = data.get("post_data", {})
-    if not post_data.get("url_buttons_raw_text"):
+    if not post_data.get("url_buttons_raw_text") and not post_data.get("url_buttons"):
         return
 
-    entities_data = post_data.get("url_buttons_entities", [])
-    entities = []
-    for e_data in entities_data:
-        entity = MessageEntity(
-            type=e_data["type"],
-            offset=e_data["offset"],
-            length=e_data["length"],
-        )
-        if e_data.get("custom_emoji_id"):
-            entity.custom_emoji_id = e_data["custom_emoji_id"]
-        entities.append(entity)
-    post_data["url_buttons"] = parse_url_buttons_with_entities(
-        post_data["url_buttons_raw_text"],
-        entities,
+    post_data["url_buttons"] = styled_url_buttons_from_post_data(
+        post_data, data.get("url_button_style")
     )
     await state.update_data(post_data=post_data)
 
@@ -82,7 +72,9 @@ async def finalize_schedule_save(
             editing_id,
             post_data.get("text", ""),
             post_data.get("media_files", []),
-            post_data.get("url_buttons_raw_text", ""),
+            url_buttons_storage_from_post_data(
+                post_data, data.get("url_button_style")
+            ),
             post_data.get("settings", {}),
         )
         update_scheduled_post_time(editing_id, schedule_datetime_str)
@@ -181,7 +173,9 @@ async def finalize_schedule_save(
                 scheduled_time=schedule_datetime_str,
                 post_text=post_data.get("text", ""),
                 media_files=post_data.get("media_files", []),
-                url_buttons=post_data.get("url_buttons_raw_text", ""),
+                url_buttons=url_buttons_storage_from_post_data(
+                    post_data, data.get("url_button_style")
+                ),
                 settings=post_data.get("settings", {}),
             )
             print(f"✅ Scheduled post ID: {post_id} for channel {channel_id}")

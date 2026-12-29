@@ -546,6 +546,8 @@ async def mirror_url_start(callback: types.CallbackQuery, state: FSMContext):
     prompt = (
         "🔗 Надішліть кнопки у форматі:\n"
         "<code>Текст - https://example.com</code>\n"
+        "Колір: <code>Текст - https://example.com - red</code> "
+        "або <code>::red</code> / <code>::green</code> / <code>::blue</code>.\n"
         "Кілька в ряд через | , новий ряд — з нового рядка."
     )
     cancel_kb = InlineKeyboardMarkup(
@@ -1100,6 +1102,9 @@ async def mirror_url_save(message: types.Message, state: FSMContext):
     except Exception:
         pass
     await mirror_restore_group_confirmation(bot, int(pk))
+    from utils.copy_utils.mirror_flow import mirror_apply_approve_url_markup
+
+    await mirror_apply_approve_url_markup(bot, int(pk))
 
 
 @router.callback_query(F.data.regexp(r"^cpymtpl_\d+$"))

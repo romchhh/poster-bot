@@ -135,10 +135,9 @@ def create_post(user_data: dict, user_id: str, url_buttons: list = None) -> Inli
     inline_kb_list = []
     
     if url_buttons:
-        for row in url_buttons:
-            inline_kb_list.append([
-                InlineKeyboardButton(text=button_text, url=button_url) for button_text, button_url in row
-            ])
+        from utils.post_utils import normalize_url_button_rows
+
+        inline_kb_list.extend(normalize_url_button_rows(url_buttons))
 
     inline_kb_list.append([
         InlineKeyboardButton(text=Admin.media, callback_data=f"media_", icon_custom_emoji_id=Icon.photo),
@@ -189,8 +188,9 @@ def back_mailing_keyboard() -> InlineKeyboardMarkup:
 def post_keyboard(user_data: dict, user_id: str, url_buttons: list = None) -> InlineKeyboardMarkup:
     inline_kb_list = []
     if url_buttons:
-        for row in url_buttons:
-            inline_kb_list.append([InlineKeyboardButton(text=button_text, url=button_url) for button_text, button_url in row])
+        from utils.post_utils import normalize_url_button_rows
+
+        inline_kb_list.extend(normalize_url_button_rows(url_buttons))
 
     return InlineKeyboardMarkup(inline_keyboard=inline_kb_list)
 

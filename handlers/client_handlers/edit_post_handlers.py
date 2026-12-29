@@ -161,7 +161,25 @@ async def forwarded_post_received(message: types.Message, state: FSMContext):
     if len(media_files) <= 1 and leader.reply_markup and leader.reply_markup.inline_keyboard:
         rows = []
         for row in leader.reply_markup.inline_keyboard:
-            btn_row = [b for b in row if b.url]
+            btn_row = []
+            for button in row:
+                if not button.url:
+                    continue
+                from utils.post_utils import repair_url_button_fields
+
+                style = getattr(button, "style", None)
+                text_btn, url_btn, style = repair_url_button_fields(
+                    button.text,
+                    button.url,
+                    str(getattr(style, "value", style)) if style else None,
+                )
+                kwargs = {"text": text_btn, "url": url_btn}
+                if style:
+                    kwargs["style"] = style
+                icon_id = getattr(button, "icon_custom_emoji_id", None)
+                if icon_id:
+                    kwargs["icon_custom_emoji_id"] = icon_id
+                btn_row.append(InlineKeyboardButton(**kwargs))
             if btn_row:
                 rows.append(btn_row)
         if rows:
@@ -761,7 +779,12 @@ async def ep_confirm(callback: types.CallbackQuery, state: FSMContext):
             if ed.get("custom_emoji_id"):
                 e.custom_emoji_id = ed["custom_emoji_id"]
             entities.append(e)
+        from utils.post_utils import apply_palette_style
+
         url_buttons = parse_url_buttons_with_entities(url_buttons_raw, entities) or []
+        url_buttons = apply_palette_style(
+            url_buttons, data.get("url_button_style")
+        ) or []
 
     if len(media_files) > 1:
         url_buttons = []
