@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
 from telethon import events, utils
 
 from database_functions.copy_mirror_db import (
     insert_copy_mirror_pending_publish,
+    list_active_mirror_donor_channel_ids,
     merge_copy_mirror_pending_extras,
     mirror_routes_for_donor_channel,
     release_mirror_route_claim,
@@ -30,13 +32,68 @@ from .telethon_copy_client import get_telethon_client
 
 logger = logging.getLogger(__name__)
 
+# Якщо Telethon пропустив update, підхоплюємо пости за останні години.
+_CATCHUP_LOOKBACK = timedelta(hours=12)
+_CATCHUP_LIMIT = 40
+
+
+def _message_utc(msg) -> datetime | None:
+    dt = getattr(msg, "date", None)
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def group_recent_donor_posts(messages: list, cutoff: datetime) -> list[list]:
+    """Зібрати свіжі channel posts у альбоми, від старих до нових."""
+    posts = []
+    for msg in messages or []:
+        if msg is None:
+            continue
+        if not getattr(msg, "post", False):
+            continue
+        if getattr(msg, "action", None) is not None:
+            continue
+        posted = _message_utc(msg)
+        if posted is not None and posted < cutoff:
+            continue
+        posts.append(msg)
+    posts.sort(key=lambda item: int(item.id))
+
+    groups: list[list] = []
+    album: list = []
+    album_id = None
+    for msg in posts:
+        grouped_id = getattr(msg, "grouped_id", None)
+        if grouped_id:
+            if album and album_id == grouped_id:
+                album.append(msg)
+                continue
+            if album:
+                groups.append(album)
+            album = [msg]
+            album_id = grouped_id
+            continue
+        if album:
+            groups.append(album)
+            album = []
+            album_id = None
+        groups.append([msg])
+    if album:
+        groups.append(album)
+    return groups
+
 
 class CopyMirrorMonitor:
     """Registers Telethon event handlers once per process lifetime."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
+        self._catchup_lock = asyncio.Lock()
         self._started = False
+        self._bot: Bot | None = None
 
     @staticmethod
     def _has_any_media(tl_msgs: list) -> bool:
@@ -88,13 +145,44 @@ class CopyMirrorMonitor:
 
             client.add_event_handler(on_album, events.Album(chats=None))
             client.add_event_handler(on_new, events.NewMessage(chats=None))
+            self._bot = bot
             self._started = True
             logger.info("Copy mirror monitor: обробники подій увімкнено.")
 
     async def stop(self) -> None:
         async with self._lock:
             self._started = False
+            self._bot = None
             logger.info("Copy mirror monitor: stopped.")
+
+    async def catch_up_missed(self, bot: Bot | None = None) -> None:
+        """Доставити пости донорів, які realtime-монітор не отримав."""
+        bot = bot or self._bot
+        if bot is None or not self._started:
+            return
+        if self._catchup_lock.locked():
+            return
+        async with self._catchup_lock:
+            client = await get_telethon_client()
+            if not client:
+                return
+            cutoff = datetime.now(timezone.utc) - _CATCHUP_LOOKBACK
+            for donor_id in list_active_mirror_donor_channel_ids():
+                try:
+                    raw = await client.get_messages(int(donor_id), limit=_CATCHUP_LIMIT)
+                except Exception:
+                    logger.exception("copy mirror catch-up read failed donor=%s", donor_id)
+                    continue
+                messages = list(raw) if raw is not None else []
+                for group in group_recent_donor_posts(messages, cutoff):
+                    try:
+                        await self._handle_incoming(bot, client, group)
+                    except Exception:
+                        logger.exception(
+                            "copy mirror catch-up deliver failed donor=%s mid=%s",
+                            donor_id,
+                            getattr(group[0], "id", None),
+                        )
 
     async def _handle_incoming(self, bot: Bot, client, messages: list) -> None:
         if not messages:
@@ -172,7 +260,8 @@ class CopyMirrorMonitor:
                     type(exc).__name__,
                     exc,
                 )
-                if is_mirror_dest_unreachable(exc):
+                unreachable = is_mirror_dest_unreachable(exc)
+                if unreachable:
                     await notify_mirror_destination_unreachable(
                         bot,
                         owner_user_id=owner_uid,
@@ -182,9 +271,11 @@ class CopyMirrorMonitor:
                         scope_id=int(sc_id),
                     )
                 set_copy_mirror_pending_publish_status(pk, "failed")
-                release_mirror_route_claim(
-                    int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
-                )
+                # Недоступний чат не відкриваємо знову на кожному catch-up.
+                if not unreachable:
+                    release_mirror_route_claim(
+                        int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
+                    )
                 continue
 
             is_album = len(tl_msgs) > 1
@@ -248,7 +339,8 @@ class CopyMirrorMonitor:
                 )
             except Exception as exc:
                 logger.exception("mirror UI message pending_id=%s", pk)
-                if is_mirror_dest_unreachable(exc):
+                unreachable = is_mirror_dest_unreachable(exc)
+                if unreachable:
                     await notify_mirror_destination_unreachable(
                         bot,
                         owner_user_id=owner_uid,
@@ -265,9 +357,10 @@ class CopyMirrorMonitor:
                     except Exception:
                         pass
                 set_copy_mirror_pending_publish_status(pk, "failed")
-                release_mirror_route_claim(
-                    int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
-                )
+                if not unreachable:
+                    release_mirror_route_claim(
+                        int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
+                    )
                 continue
 
 
@@ -276,6 +369,14 @@ copy_mirror_monitor = CopyMirrorMonitor()
 
 async def start_copy_mirror_monitor(bot: Bot) -> None:
     await copy_mirror_monitor.start(bot)
+    try:
+        await copy_mirror_monitor.catch_up_missed(bot)
+    except Exception:
+        logger.exception("copy mirror catch-up on start failed")
+
+
+async def poll_copy_mirror_catchup(bot: Bot) -> None:
+    await copy_mirror_monitor.catch_up_missed(bot)
 
 
 async def stop_copy_mirror_monitor() -> None:

@@ -541,6 +541,22 @@ def delete_copy_mirror_donor_pending(pending_id: int) -> None:
     conn.commit()
 
 
+def list_active_mirror_donor_channel_ids() -> list[int]:
+    """Унікальні активні канали-донори, для яких є чат апруву."""
+    cursor.execute(
+        """
+        SELECT DISTINCT d.donor_channel_id
+        FROM copy_mirror_donors d
+        INNER JOIN copy_mirror_destinations dest ON
+            dest.user_id = d.user_id AND dest.scope_type = d.scope_type
+            AND dest.scope_id = d.scope_id
+        WHERE COALESCE(d.is_active, 1) = 1
+          AND dest.destination_group_id IS NOT NULL
+        """
+    )
+    return [int(r[0]) for r in cursor.fetchall() if r and r[0] is not None]
+
+
 def mirror_routes_for_donor_channel(donor_channel_id: int) -> list[tuple]:
     """(owner_user_id, scope_type, scope_id, destination_group_id, donor_title_hint).
 

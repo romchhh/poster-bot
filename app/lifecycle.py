@@ -37,6 +37,18 @@ async def register_jobs(bot_instance: Bot) -> None:
         id="poll_copy_mirror_donor_joins",
         replace_existing=True,
     )
+    from utils.copy_utils.copy_mirror_monitor import poll_copy_mirror_catchup
+
+    scheduler.add_job(
+        poll_copy_mirror_catchup,
+        "interval",
+        seconds=45,
+        args=[bot_instance],
+        id="poll_copy_mirror_catchup",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
 
     from utils.copy_utils.copy_news_pool_poll import poll_copy_news_rss_and_deliver
     from utils.copy_utils.copy_threads_poll import poll_copy_threads_and_deliver
