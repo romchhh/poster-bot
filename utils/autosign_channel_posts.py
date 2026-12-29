@@ -47,7 +47,9 @@ def signature_already_present(body_html: str, sig_html: str) -> bool:
 
 
 def append_signature_html(body_html: str, sig_html: str) -> str:
-    body = (body_html or "").rstrip()
+    from utils.channel_caption_format import trim_before_signature
+
+    body = trim_before_signature(body_html or "")
     sig = (sig_html or "").strip()
     if not sig:
         return body

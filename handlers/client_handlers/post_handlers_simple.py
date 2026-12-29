@@ -1810,10 +1810,18 @@ async def post_apply_channel_format(callback: types.CallbackQuery, state: FSMCon
     )
     manual_sig = (sig_row[3] if sig_row else "") or ""
 
+    from utils.channel_caption_format import (
+        normalize_caption_html,
+        strip_leading_emojis_from_html,
+    )
+
+    text = normalize_caption_html(text or "")
     if ei and et:
-        prefix = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji> '
-        if not (text.startswith("<tg-emoji") and f'emoji-id="{ei}"' in text[:120]):
-            text = prefix + (text or "").lstrip()
+        text = strip_leading_emojis_from_html(text, channel_emoji=et)
+        body = (text or "").lstrip()
+        if not (body.startswith("<tg-emoji") and f'emoji-id="{ei}"' in body[:120]):
+            spacing = "" if body.startswith("<") else " "
+            text = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji>{spacing}{body}'
     if manual_sig.strip():
         text = append_signature_html(text or "", manual_sig)
 

@@ -358,23 +358,15 @@ def strip_copy_blacklist_html(
         parts = _strip_phrase_across_text_nodes(parts, phrase)
 
     result = "".join(parts)
-    # Порожні inline-теги після вирізання
-    for _ in range(4):
-        cleaned = re.sub(
-            r"<(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)(?:\s[^>]*)?>\s*"
-            r"</(?:b|strong|i|em|u|s|strike|del|code|tg-spoiler)>",
-            "",
-            result,
-            flags=re.IGNORECASE,
-        )
-        if cleaned == result:
-            break
-        result = cleaned
+    # Порожні inline-теги і якорі після вирізання підпису донора
+    from utils.channel_caption_format import normalize_caption_html, remove_empty_markup
+
+    result = remove_empty_markup(result)
     result = re.sub(r"[ \t]+\n", "\n", result)
     result = re.sub(r"\n{3,}", "\n\n", result)
     result = re.sub(r" {2,}", " ", result)
     result = re.sub(r" ?([,.;:!?])", r"\1", result)
-    return result.strip()
+    return normalize_caption_html(result)
 
 
 def post_link_for_channel(channel_id: int, message_id: int) -> tuple[str | None, str | None]:

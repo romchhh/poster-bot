@@ -164,9 +164,10 @@ def mirror_improve_result_to_html(source_html: str | None, improved: str) -> str
         return (source_html or "").strip()[:4000]
     if text_looks_like_telegram_html(improved):
         try:
+            from utils.channel_caption_format import normalize_caption_html
             from utils.copy_utils.copy_mirror_bot_delivery import fit_telegram_html
 
-            return fit_telegram_html(improved, 4000)
+            return fit_telegram_html(normalize_caption_html(improved), 4000)
         except Exception:
             return improved[:4000]
     src = (source_html or "").strip()

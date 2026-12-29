@@ -144,8 +144,13 @@ def mirror_format_caption_html(
     """Префікс tg-emoji каналу (рандом з пулу §7.1) та автопідпис."""
     from utils.autosign_channel_posts import append_signature_html
 
+    from utils.channel_caption_format import (
+        normalize_caption_html,
+        strip_leading_emojis_from_html,
+    )
+
     cid = int(channel_id)
-    text = base_caption_html or ""
+    text = normalize_caption_html(base_caption_html or "")
     ei, et = pick_channel_start_emoji(cid, mode="random")
     manual_sig = ""
     if apply_signature:
@@ -153,9 +158,11 @@ def mirror_format_caption_html(
         manual_sig = (sig_row[3] if sig_row else "") or ""
 
     if ei and et:
-        prefix = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji> '
-        if not (text.startswith("<tg-emoji") and f'emoji-id="{ei}"' in text[:120]):
-            text = prefix + (text or "").lstrip()
+        text = strip_leading_emojis_from_html(text, channel_emoji=et)
+        body = (text or "").lstrip()
+        if not (body.startswith("<tg-emoji") and f'emoji-id="{ei}"' in body[:120]):
+            spacing = "" if body.startswith("<") else " "
+            text = f'<tg-emoji emoji-id="{ei}">{et}</tg-emoji>{spacing}{body}'
     if manual_sig.strip():
         text = append_signature_html(text, manual_sig)
     from modules.autolink.apply import apply_autolinks
