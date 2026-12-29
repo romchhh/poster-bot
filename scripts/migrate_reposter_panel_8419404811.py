@@ -521,12 +521,12 @@ def main() -> None:
         f"SELECT * FROM folder_news_api WHERE user_id IN ({','.join('?' * len(PANEL_IDS))})",
         PANEL_IDS,
     ).fetchall()
-    folder_chat = {int(f["id"]): int(f["chat_id"]) for f in folders}
     for news in news_rows:
         old_folder = int(news["folder_id"])
         if old_folder not in folder_map:
             continue
-        chat_raw = news["news_api_chat_id"] or folder_chat.get(old_folder)
+        # Як у Reposter: без окремого news_api_chat_id новини в чат апруву не йдуть.
+        chat_raw = news["news_api_chat_id"]
         if not chat_raw:
             continue
         chat_id = int(chat_raw)

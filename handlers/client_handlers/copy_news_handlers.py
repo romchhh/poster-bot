@@ -16,6 +16,7 @@ from database_functions.copy_mirror_news_db import (
     activate_scope_news_api,
     deactivate_scope_news_api,
     get_scope_news_api,
+    news_chat_conflicts_with_donor_approve,
     set_scope_news_chat,
     upsert_scope_news_api,
 )
@@ -219,6 +220,13 @@ async def news_save_geos(callback: types.CallbackQuery, state: FSMContext):
     status = "active" if info and info.get("active") and geos else (info["status"] if info else "inactive")
     if status == "active" and not geos:
         status = "inactive"
+    if status == "active" and news_chat_conflicts_with_donor_approve(
+        callback.from_user.id,
+        scope_type,
+        scope_id,
+        info.get("news_chat_id") if info else None,
+    ):
+        status = "inactive"
     upsert_scope_news_api(
         callback.from_user.id,
         scope_type,
@@ -322,6 +330,15 @@ async def news_chat_shared(message: types.Message, state: FSMContext):
     except Exception:
         await message.answer(
             "❌ Не вдалося перевірити чат. Переконайтесь, що бот у групі.",
+            reply_markup=get_copy_news_chat_reply_keyboard(),
+        )
+        return
+
+    if news_chat_conflicts_with_donor_approve(
+        message.from_user.id, str(scope_type), int(scope_id), chat_id
+    ):
+        await message.answer(
+            "❌ Для папки з донором оберіть окремий чат для новин, не чат апруву.",
             reply_markup=get_copy_news_chat_reply_keyboard(),
         )
         return

@@ -143,6 +143,23 @@ def set_scope_news_chat(
     )
 
 
+def news_chat_conflicts_with_donor_approve(
+    user_id: int, scope_type: str, scope_id: int, news_chat_id: int | None
+) -> bool:
+    """Папка з донором не повинна отримувати новини API в чат апруву."""
+    if not news_chat_id:
+        return False
+    from database_functions.copy_mirror_db import get_copy_destination, list_copy_donors
+
+    donors = list_copy_donors(int(user_id), scope_type, int(scope_id))
+    if not donors:
+        return False
+    dest = get_copy_destination(int(user_id), scope_type, int(scope_id))
+    if not dest or dest[0] is None:
+        return False
+    return int(dest[0]) == int(news_chat_id)
+
+
 def activate_scope_news_api(
     user_id: int, scope_type: str, scope_id: int, selected_geos: list[str]
 ) -> str | None:
@@ -152,6 +169,10 @@ def activate_scope_news_api(
     info = get_scope_news_api(user_id, scope_type, scope_id)
     if not info or not info.get("news_chat_id"):
         return "Спочатку налаштуйте чат для новин."
+    if news_chat_conflicts_with_donor_approve(
+        user_id, scope_type, scope_id, info.get("news_chat_id")
+    ):
+        return "Для папки з донором оберіть окремий чат для новин, не чат апруву."
     upsert_scope_news_api(
         user_id, scope_type, scope_id, selected_geos=geos, status="active"
     )
@@ -175,6 +196,8 @@ def list_active_news_api_scopes() -> list[dict]:
     for r in rows:
         geos = normalize_selected_geos((r[3] or "").split(",") if r[3] else [])
         if not geos:
+            continue
+        if news_chat_conflicts_with_donor_approve(int(r[0]), str(r[1]), int(r[2]), int(r[4])):
             continue
         out.append(
             {
