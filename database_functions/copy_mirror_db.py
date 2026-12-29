@@ -692,6 +692,55 @@ def max_seen_mirror_message_id(
     return int(row[0])
 
 
+def min_seen_mirror_message_id(
+    donor_channel_id: int,
+    owner_user_id: int,
+    scope_type: str,
+    scope_id: int,
+) -> int | None:
+    """Перший уже взятий пост донора для маршруту. None — історії ще немає."""
+    cursor.execute(
+        """
+        SELECT MIN(first_message_id)
+        FROM copy_mirror_seen_route
+        WHERE donor_channel_id = ? AND owner_user_id = ?
+          AND scope_type = ? AND scope_id = ?
+        """,
+        (int(donor_channel_id), int(owner_user_id), str(scope_type), int(scope_id)),
+    )
+    row = cursor.fetchone()
+    if not row or row[0] is None:
+        return None
+    return int(row[0])
+
+
+def mirror_route_claimed(
+    donor_channel_id: int,
+    first_message_id: int,
+    owner_user_id: int,
+    scope_type: str,
+    scope_id: int,
+) -> bool:
+    """Чи цей пост уже взятий маршрутом."""
+    cursor.execute(
+        """
+        SELECT 1
+        FROM copy_mirror_seen_route
+        WHERE donor_channel_id = ? AND first_message_id = ? AND owner_user_id = ?
+          AND scope_type = ? AND scope_id = ?
+        LIMIT 1
+        """,
+        (
+            int(donor_channel_id),
+            int(first_message_id),
+            int(owner_user_id),
+            str(scope_type),
+            int(scope_id),
+        ),
+    )
+    return cursor.fetchone() is not None
+
+
 def try_claim_mirror_route(
     donor_channel_id: int,
     first_message_id: int,

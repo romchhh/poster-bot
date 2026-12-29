@@ -14,6 +14,8 @@ from database_functions.copy_mirror_db import (
     list_active_mirror_donor_channel_ids,
     max_seen_mirror_message_id,
     merge_copy_mirror_pending_extras,
+    min_seen_mirror_message_id,
+    mirror_route_claimed,
     mirror_routes_for_donor_channel,
     release_mirror_route_claim,
     set_copy_mirror_pending_publish_status,
@@ -35,7 +37,8 @@ logger = logging.getLogger(__name__)
 
 # Якщо Telethon пропустив update, підхоплюємо пости за останні години.
 _CATCHUP_LOOKBACK = timedelta(hours=12)
-_CATCHUP_LIMIT = 40
+_CATCHUP_PAGE = 50
+_CATCHUP_MAX_MESSAGES = 250
 
 
 def _message_utc(msg) -> datetime | None:
@@ -87,18 +90,84 @@ def group_recent_donor_posts(messages: list, cutoff: datetime) -> list[list]:
     return groups
 
 
-def _catchup_route_needs_post(donor_id: int, first_mid: int, routes: list[tuple]) -> bool:
-    """Підхоплювати лише пости новіші за вже бачений хвіст маршруту.
+def catchup_route_wants_post(
+    last_seen: int | None,
+    min_seen: int | None,
+    claimed: bool,
+    first_mid: int,
+) -> bool:
+    """Чи треба доставити пост у маршрут під час catch-up.
 
-    Маршрут без історії не відіграє старі пости: їх закриває realtime.
+    Новіший за хвіст — так. Дірка між уже взятими постами — теж так.
+    Маршрут без історії старі пости не відіграє: їх закриває realtime.
     """
+    if last_seen is None or claimed:
+        return False
+    if first_mid > int(last_seen):
+        return True
+    return min_seen is not None and first_mid >= int(min_seen)
+
+
+def route_accepts_incoming_post(
+    last_seen: int | None,
+    min_seen: int | None,
+    claimed: bool,
+    first_mid: int,
+) -> bool:
+    """Realtime і catch-up: новий хвіст або ще не взята дірка після старту маршруту."""
+    if claimed:
+        return False
+    if last_seen is None:
+        return True
+    if first_mid > int(last_seen):
+        return True
+    return min_seen is not None and first_mid >= int(min_seen)
+
+
+def _catchup_route_needs_post(donor_id: int, first_mid: int, routes: list[tuple]) -> bool:
+    """Підхопити новий пост або дірку, яку realtime пропустив."""
     for owner_uid, sc_type, sc_id, _dest, _title in routes:
         last_seen = max_seen_mirror_message_id(
             donor_id, int(owner_uid), str(sc_type), int(sc_id)
         )
-        if last_seen is not None and first_mid > last_seen:
+        min_seen = min_seen_mirror_message_id(
+            donor_id, int(owner_uid), str(sc_type), int(sc_id)
+        )
+        claimed = mirror_route_claimed(
+            donor_id, int(first_mid), int(owner_uid), str(sc_type), int(sc_id)
+        )
+        if catchup_route_wants_post(last_seen, min_seen, claimed, int(first_mid)):
             return True
     return False
+
+
+async def _load_recent_donor_messages(client, donor_id: int, cutoff: datetime) -> list:
+    """Останні пости донора до межі lookback, сторінками."""
+    collected: list = []
+    offset_id = 0
+    while len(collected) < _CATCHUP_MAX_MESSAGES:
+        raw = await client.get_messages(
+            int(donor_id),
+            limit=_CATCHUP_PAGE,
+            offset_id=offset_id,
+        )
+        batch = list(raw) if raw is not None else []
+        if not batch:
+            break
+        seen_ids = {int(getattr(item, "id", 0) or 0) for item in collected}
+        for item in batch:
+            mid = int(getattr(item, "id", 0) or 0)
+            if mid and mid not in seen_ids:
+                collected.append(item)
+                seen_ids.add(mid)
+        oldest = min(batch, key=lambda item: int(item.id))
+        offset_id = int(oldest.id)
+        posted = _message_utc(oldest)
+        if posted is not None and posted < cutoff:
+            break
+        if len(batch) < _CATCHUP_PAGE:
+            break
+    return collected
 
 
 class CopyMirrorMonitor:
@@ -184,11 +253,12 @@ class CopyMirrorMonitor:
             cutoff = datetime.now(timezone.utc) - _CATCHUP_LOOKBACK
             for donor_id in list_active_mirror_donor_channel_ids():
                 try:
-                    raw = await client.get_messages(int(donor_id), limit=_CATCHUP_LIMIT)
+                    messages = await _load_recent_donor_messages(
+                        client, int(donor_id), cutoff
+                    )
                 except Exception:
                     logger.exception("copy mirror catch-up read failed donor=%s", donor_id)
                     continue
-                messages = list(raw) if raw is not None else []
                 routes = mirror_routes_for_donor_channel(int(donor_id))
                 for group in group_recent_donor_posts(messages, cutoff):
                     first_mid = min(int(msg.id) for msg in group)
@@ -210,6 +280,10 @@ class CopyMirrorMonitor:
         if not getattr(msg0, "post", False):
             return
         if getattr(msg0, "action", None) is not None:
+            return
+
+        posted = _message_utc(msg0)
+        if posted is not None and posted < datetime.now(timezone.utc) - _CATCHUP_LOOKBACK:
             return
 
         donor_chat_id = utils.get_peer_id(msg0.peer_id)
@@ -238,8 +312,16 @@ class CopyMirrorMonitor:
             last_seen = max_seen_mirror_message_id(
                 int(donor_chat_id), int(owner_uid), str(sc_type), int(sc_id)
             )
-            # Старіший за вже доставлений хвіст не шлемо повторно в цей чат.
-            if last_seen is not None and first_mid <= last_seen:
+            min_seen = min_seen_mirror_message_id(
+                int(donor_chat_id), int(owner_uid), str(sc_type), int(sc_id)
+            )
+            claimed = mirror_route_claimed(
+                int(donor_chat_id), first_mid, int(owner_uid), str(sc_type), int(sc_id)
+            )
+            # Уже взятий пост не шлемо повторно. Дірку після старту маршруту доставляємо.
+            if not route_accepts_incoming_post(
+                last_seen, min_seen, claimed, first_mid
+            ):
                 continue
             if not try_claim_mirror_route(
                 int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
