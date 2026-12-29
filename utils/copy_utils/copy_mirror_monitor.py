@@ -235,6 +235,12 @@ class CopyMirrorMonitor:
             return
 
         for owner_uid, sc_type, sc_id, dest_gid, donor_title in routes:
+            last_seen = max_seen_mirror_message_id(
+                int(donor_chat_id), int(owner_uid), str(sc_type), int(sc_id)
+            )
+            # Старіший за вже доставлений хвіст не шлемо повторно в цей чат.
+            if last_seen is not None and first_mid <= last_seen:
+                continue
             if not try_claim_mirror_route(
                 int(donor_chat_id), first_mid, owner_uid, sc_type, sc_id
             ):
