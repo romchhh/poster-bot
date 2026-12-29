@@ -40,8 +40,20 @@ async def register_jobs(bot_instance: Bot) -> None:
 
     from utils.copy_utils.copy_news_pool_poll import poll_copy_news_rss_and_deliver
     from utils.copy_utils.copy_threads_poll import poll_copy_threads_and_deliver
+    from utils.copy_utils.news_api_poll import poll_news_api_and_deliver
     import os
 
+    news_minutes = max(3.0, float(os.getenv("COPY_NEWS_API_POLL_INTERVAL_MINUTES", "8") or "8"))
+    scheduler.add_job(
+        poll_news_api_and_deliver,
+        "interval",
+        minutes=news_minutes,
+        args=[bot_instance],
+        id="poll_copy_news_api",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     rss_minutes = max(5.0, float(os.getenv("COPY_RSS_POLL_INTERVAL_MINUTES", "15") or "15"))
     scheduler.add_job(
         poll_copy_news_rss_and_deliver,

@@ -319,6 +319,7 @@ async def deliver_external_news_to_approve(
         is_media_group=False,
         bot_username=bot_uname,
         has_spoiler=False,
+        is_from_news_api=True,
     )
     content_mid = photo_mid or (preview_ids[0] if preview_ids else None)
     try:

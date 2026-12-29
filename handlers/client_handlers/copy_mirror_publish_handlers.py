@@ -1706,6 +1706,7 @@ from keyboards.client_keyboards.copy_mirror_keyboards import (
     get_mirror_published_cancel_keyboard,
     get_mirror_published_delete_confirm_keyboard,
     get_mirror_published_manage_keyboard,
+    get_mirror_published_republish_confirm_keyboard,
 )
 from states.client_states import CopyMirrorPublishedManage
 from utils.copy_utils.mirror_published_manage import (
@@ -1761,6 +1762,33 @@ async def _refresh_published_manage_message(
         pass
 
 
+@router.callback_query(F.data.regexp(r"^cpyprep_\d+$"))
+async def mirror_published_republish_ask(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpyprep_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    await state.clear()
+    await callback.message.edit_text(
+        f"{E.warn} <b>Переопублікувати пост?</b>\n\n"
+        f"Пост буде надіслано ще раз у <b>{len(destinations)}</b> канал(ів). "
+        "Попередні копії залишаться, доки ви їх не видалите.",
+        parse_mode="HTML",
+        reply_markup=get_mirror_published_republish_confirm_keyboard(pk),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cpypreok_\d+$"))
+async def mirror_published_republish_ok(callback: types.CallbackQuery):
+    pk = int(callback.data.removeprefix("cpypreok_"))
+    row, destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
+    merge_copy_mirror_pending_extras(pk, {"republish_force": True})
+    await mirror_do_publish(callback, pk)
+
+
 @router.callback_query(F.data.regexp(r"^cpyretry_\d+$"))
 async def mirror_retry_failed(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpyretry_"))
@@ -1772,6 +1800,8 @@ async def mirror_retry_failed(callback: types.CallbackQuery):
     if not (extras.get("failed_channel_ids") or []):
         await callback.answer("Список помилок порожній.", show_alert=True)
         return
+    if extras.get("republish_force"):
+        merge_copy_mirror_pending_extras(pk, {"republish_force": False})
     await mirror_do_publish(callback, pk)
 
 

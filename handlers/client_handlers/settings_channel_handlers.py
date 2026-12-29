@@ -897,14 +897,23 @@ async def channel_watermark_open(callback: types.CallbackQuery, state: FSMContex
         return
     cid_str = str(channel_id)
     watermark_exists = has_watermark(user_id, cid_str, "manual")
-    back_cb = watermark_nav_back(cid_str, folder_id)
+    back_cb = watermark_nav_back(cid_str, folder_id, "manual")
     keyboard = get_watermark_management_keyboard(
         cid_str, "manual", folder_id, watermark_exists, back_callback=back_cb
     )
     if watermark_exists:
-        text = f"{E.water} <b>Водяний знак каналу</b>\n\n✅ Активний — застосовується до <b>фото</b> у постах каналу і до копій з донорів.\n\nОберіть дію:"
+        text = (
+            f"{E.water} <b>Водяний знак каналу</b>\n\n"
+            "✅ Активний — для ваших постів у каналі.\n"
+            "Копії з донора беруть <b>власний</b> знак цього донора, "
+            "а якщо його немає — цей знак каналу.\n\nОберіть дію:"
+        )
     else:
-        text = f"{E.water} <b>Водяний знак каналу</b>\n\n❌ Не встановлено\n\nВін використовується і для ваших постів у каналі, і для зображень у скопійованих постах."
+        text = (
+            f"{E.water} <b>Водяний знак каналу</b>\n\n"
+            "❌ Не встановлено\n\n"
+            "Це запасний знак каналу. Окремий знак донора задається в картці донора."
+        )
     await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()
 

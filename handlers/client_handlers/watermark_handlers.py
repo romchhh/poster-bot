@@ -32,9 +32,22 @@ def _parse_wm(data: str) -> list[str] | None:
     return data.split("|")
 
 
-def watermark_nav_back(channel_id: str, folder_id: int) -> str | None:
-    """Куди повернутись із меню водяного знаку: 1 — підсумок каналу, 2 — блок налаштувань каналу, 0 — копіювання."""
+def watermark_nav_back(
+    channel_id: str, folder_id: int, donor_id: str | None = None
+) -> str | None:
+    """Куди повернутись із меню водяного знаку.
+
+    1 — підсумок каналу, 2 — блок налаштувань каналу, 0 — копіювання.
+    3 — картка донора в канальному scope.
+    Від'ємний folder_id — картка донора в папці abs(folder_id).
+    """
     cid = channel_id
+    did = str(donor_id or "").strip()
+    if did and did != "manual":
+        if folder_id == 3:
+            return f"cpy_dc:{cid}:{did}"
+        if folder_id < 0:
+            return f"cpy_df:{-int(folder_id)}:{did}"
     if folder_id == 1:
         return f"channel_settings_{cid}"
     if folder_id == 2:
@@ -42,6 +55,15 @@ def watermark_nav_back(channel_id: str, folder_id: int) -> str | None:
     if folder_id == 0:
         return f"cpy_stg:c:{cid}:cpy"
     return None
+
+
+def watermark_nav_back_text(folder_id: int, donor_id: str | None = None) -> str:
+    from texts import Watermark
+
+    did = str(donor_id or "").strip()
+    if did and did != "manual" and (folder_id == 3 or folder_id < 0):
+        return "Назад до донора"
+    return Watermark.to_channel
 
 
 @router.callback_query(F.data.startswith("wm|m|"))
@@ -54,11 +76,16 @@ async def watermark_manage_callback(callback: types.CallbackQuery, state: FSMCon
         channel_id, donor_id, folder_id = p[2], p[3], int(p[4])
         user_id = callback.from_user.id
         await state.clear()
-        back_cb = watermark_nav_back(channel_id, folder_id)
+        back_cb = watermark_nav_back(channel_id, folder_id, donor_id)
 
         watermark_exists = has_watermark(user_id, channel_id, donor_id)
         keyboard = get_watermark_management_keyboard(
-            channel_id, donor_id, folder_id, watermark_exists, back_callback=back_cb
+            channel_id,
+            donor_id,
+            folder_id,
+            watermark_exists,
+            back_callback=back_cb,
+            back_text=watermark_nav_back_text(folder_id, donor_id),
         )
 
         if watermark_exists:
@@ -200,9 +227,14 @@ async def watermark_confirm_delete_callback(callback: types.CallbackQuery, state
         if success:
             await callback.message.edit_text("✅ <b>Водяний знак видалено</b>", parse_mode="HTML")
             await asyncio.sleep(1)
-            back_cb = watermark_nav_back(channel_id, folder_id)
+            back_cb = watermark_nav_back(channel_id, folder_id, donor_id)
             keyboard = get_watermark_management_keyboard(
-                channel_id, donor_id, folder_id, False, back_callback=back_cb
+                channel_id,
+                donor_id,
+                folder_id,
+                False,
+                back_callback=back_cb,
+                back_text=watermark_nav_back_text(folder_id, donor_id),
             )
             text = f"{E.water} <b>Управління водяним знаком</b>\n\n❌ Водяний знак не встановлено\n\nОберіть дію:"
             await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
@@ -343,10 +375,15 @@ async def watermark_save_callback(callback: types.CallbackQuery, state: FSMConte
             text = "⚠️ Спочатку надішліть зображення водяного знаку."
         await callback.message.edit_text(text, parse_mode="HTML")
         await asyncio.sleep(1)
-        back_cb = watermark_nav_back(channel_id, folder_id)
+        back_cb = watermark_nav_back(channel_id, folder_id, donor_id)
         has_wm_after = has_watermark(user_id, channel_id, donor_id)
         keyboard = get_watermark_management_keyboard(
-            channel_id, donor_id, folder_id, has_watermark=has_wm_after, back_callback=back_cb
+            channel_id,
+            donor_id,
+            folder_id,
+            has_watermark=has_wm_after,
+            back_callback=back_cb,
+            back_text=watermark_nav_back_text(folder_id, donor_id),
         )
         text2 = (
             f"{E.water} <b>Управління водяним знаком</b>\n\n✅ Водяний знак активний\n\nОберіть дію:"

@@ -141,11 +141,26 @@ class CopyMirrorMonitor:
                 destination_group_id=dest_gid,
             )
             try:
+                from database_functions.channels_db import (
+                    get_mirror_publish_target_channel_ids,
+                )
+
+                targets = get_mirror_publish_target_channel_ids(
+                    int(owner_uid), str(sc_type), int(sc_id)
+                )
+                wm_channel_id = int(targets[0]) if targets else None
                 sent = await MirrorBotDelivery(bot, client).deliver(
                     dest_chat_id=dest_gid,
                     messages=tl_msgs,
                     extra_markup=None,
                     attach_markup_to_media=False,
+                    wm_owner_id=int(owner_uid) if wm_channel_id else None,
+                    wm_channel_id=wm_channel_id,
+                    wm_extras={
+                        "_donor_channel_id": int(donor_chat_id),
+                        "_blacklist_scope_type": str(sc_type),
+                        "_blacklist_scope_id": int(sc_id),
+                    },
                 )
             except Exception as exc:
                 logger.exception(
@@ -208,6 +223,7 @@ class CopyMirrorMonitor:
                         posted_at=msg0.date,
                         scope_type=sc_type,
                         scope_id=sc_id,
+                        original_message_id=first_mid,
                     ),
                     parse_mode="HTML",
                     disable_web_page_preview=True,

@@ -217,8 +217,9 @@ def _copy_blacklist_rows(
     *,
     scope_type: str | None = None,
     scope_id: int | str | None = None,
+    donor_channel_id: int | str | None = None,
 ) -> list[tuple[int, str]]:
-    from database_functions.clone_db import get_copy_blacklist
+    from database_functions.clone_db import get_copy_blacklist, get_copy_donor_blacklist
     from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER
 
     seen: set[int] = set()
@@ -234,6 +235,12 @@ def _copy_blacklist_rows(
     # Слова з налаштувань scope копії (канал/папка, де відкривали чорний список)
     if scope_type and scope_id is not None:
         _extend(get_copy_blacklist(user_id, str(scope_type), scope_id))
+        if donor_channel_id is not None and str(donor_channel_id).strip():
+            _extend(
+                get_copy_donor_blacklist(
+                    user_id, str(scope_type), scope_id, donor_channel_id
+                )
+            )
 
     channel = get_channel_by_id(channel_id)
     if channel:
@@ -310,12 +317,17 @@ def strip_copy_blacklist_html(
     *,
     scope_type: str | None = None,
     scope_id: int | str | None = None,
+    donor_channel_id: int | str | None = None,
 ) -> str:
     """Прибирає фрази чорного списку з HTML (текст + фрази, розбиті тегами)."""
     import re
 
     rows = _copy_blacklist_rows(
-        user_id, channel_id, scope_type=scope_type, scope_id=scope_id
+        user_id,
+        channel_id,
+        scope_type=scope_type,
+        scope_id=scope_id,
+        donor_channel_id=donor_channel_id,
     )
     if not rows or not (text or "").strip():
         return text or ""

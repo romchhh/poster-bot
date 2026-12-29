@@ -28,6 +28,7 @@ def get_watermark_management_keyboard(
     folder_id: int,
     has_watermark: bool,
     back_callback: str | None = None,
+    back_text: str | None = None,
 ) -> InlineKeyboardMarkup:
     cid, did, fid = _cid(channel_id), donor_id, folder_id
     rows: list[list[InlineKeyboardButton]] = []
@@ -69,7 +70,7 @@ def get_watermark_management_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=Watermark.to_channel,
+                    text=back_text or Watermark.to_channel,
                     callback_data=back_callback,
                     icon_custom_emoji_id=Icon.back,
                 )

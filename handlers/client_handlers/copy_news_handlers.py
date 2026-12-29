@@ -9,7 +9,9 @@ from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import ChatShared
 
+from database_functions.channels_db import get_all_channels
 from database_functions.copy_mirror_db import SCOPE_CHANNEL, SCOPE_FOLDER
+from database_functions.folders_db import get_user_folders
 from database_functions.copy_mirror_news_db import (
     activate_scope_news_api,
     deactivate_scope_news_api,
@@ -31,6 +33,14 @@ from utils.news_api import AVAILABLE_GEOS, get_geo_name, normalize_selected_geos
 from utils.ui_emoji import E
 
 router = Router()
+
+
+def _owns_scope(user_id: int, scope_type: str, scope_id: int) -> bool:
+    if scope_type == SCOPE_FOLDER:
+        return any(f[0] == int(scope_id) for f in get_user_folders(user_id))
+    return any(
+        c[1] == int(scope_id) for c in get_all_channels(user_id=user_id, only_active=True)
+    )
 
 
 def _parse_st_sid(data: str, prefix: str) -> tuple[str, int] | None:
@@ -59,7 +69,11 @@ def _news_screen_text(
         geo_line = "\n\n❌ <b>Регіони не обрані</b>"
 
     if info and info.get("news_chat_id"):
-        title = html.escape(info.get("news_chat_title") or str(info["news_chat_id"]))
+        raw_title = (info.get("news_chat_title") or "").strip()
+        if not raw_title or raw_title == str(info["news_chat_id"]):
+            title = html.escape(f"окремий чат {info['news_chat_id']}")
+        else:
+            title = html.escape(raw_title)
         chat_line = (
             f"\n{E.chat} <b>Чат для новин:</b> {title}\n"
             f"<code>{info['news_chat_id']}</code>"
@@ -90,6 +104,23 @@ async def _show_news_screen(
     selected: list[str] | None = None,
 ) -> None:
     info = get_scope_news_api(callback.from_user.id, scope_type, scope_id)
+    if info and info.get("news_chat_id"):
+        raw_title = (info.get("news_chat_title") or "").strip()
+        if not raw_title or raw_title == str(info["news_chat_id"]):
+            try:
+                chat = await callback.bot.get_chat(int(info["news_chat_id"]))
+                title = getattr(chat, "title", None)
+                if title:
+                    set_scope_news_chat(
+                        callback.from_user.id,
+                        scope_type,
+                        scope_id,
+                        int(info["news_chat_id"]),
+                        title,
+                    )
+                    info = get_scope_news_api(callback.from_user.id, scope_type, scope_id)
+            except Exception:
+                pass
     geos = (
         normalize_selected_geos(selected)
         if selected is not None
@@ -120,6 +151,9 @@ async def open_news_settings(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     await _show_news_screen(callback, state, scope_type, scope_id)
     await callback.answer()
 
@@ -131,6 +165,9 @@ async def news_toggle_all(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     data = await state.get_data()
     selected = normalize_selected_geos(data.get("selected_geos") or [])
     if len(selected) == len(AVAILABLE_GEOS):
@@ -151,6 +188,9 @@ async def news_toggle_geo(callback: types.CallbackQuery, state: FSMContext):
         return
     scope_type = SCOPE_FOLDER if parts[0] == "f" else SCOPE_CHANNEL
     scope_id = int(parts[1])
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     geo = parts[2].strip().lower()
     data = await state.get_data()
     selected = set(normalize_selected_geos(data.get("selected_geos") or []))
@@ -170,6 +210,9 @@ async def news_save_geos(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     data = await state.get_data()
     geos = normalize_selected_geos(data.get("selected_geos") or [])
     info = get_scope_news_api(callback.from_user.id, scope_type, scope_id)
@@ -194,6 +237,9 @@ async def news_enable(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     data = await state.get_data()
     geos = normalize_selected_geos(data.get("selected_geos") or [])
     err = activate_scope_news_api(callback.from_user.id, scope_type, scope_id, geos)
@@ -211,6 +257,9 @@ async def news_disable(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     deactivate_scope_news_api(callback.from_user.id, scope_type, scope_id)
     data = await state.get_data()
     geos = normalize_selected_geos(data.get("selected_geos") or [])
@@ -225,6 +274,9 @@ async def news_set_chat_start(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     await state.set_state(CopySetup.waiting_for_news_chat)
     await state.update_data(news_scope_type=scope_type, news_scope_id=scope_id)
     await callback.message.answer(
@@ -247,6 +299,10 @@ async def news_chat_shared(message: types.Message, state: FSMContext):
     scope_id = data.get("news_scope_id")
     if not scope_type or scope_id is None:
         await message.answer("Сесію втрачено. Відкрийте «Копіювання» знову.")
+        await state.clear()
+        return
+    if not _owns_scope(message.from_user.id, str(scope_type), int(scope_id)):
+        await message.answer("❌ Немає доступу.")
         await state.clear()
         return
 
@@ -300,6 +356,9 @@ async def news_back_to_manage(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if not _owns_scope(callback.from_user.id, scope_type, scope_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     user_id = callback.from_user.id
     data = await state.get_data()
     back_callback = data.get("copy_manage_back") or "cpy_back_scopes"

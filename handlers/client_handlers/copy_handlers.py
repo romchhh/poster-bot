@@ -291,9 +291,13 @@ async def copy_mirror_entry(message: types.Message, state: FSMContext):
     await state.clear()
 
     folders = get_user_folders(user_id)
-    channels = filter_out_copy_destination_channels(
-        user_id, get_all_channels(user_id=user_id, only_active=True)
-    )
+    channels = [
+        c
+        for c in filter_out_copy_destination_channels(
+            user_id, get_all_channels(user_id=user_id, only_active=True)
+        )
+        if not (len(c) > 11 and c[11])
+    ]
 
     if not folders and not channels:
         await message.answer(
@@ -428,6 +432,16 @@ async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     if not _user_owns_channel_row(user_id, channel_id):
         await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+
+    from database_functions.channels_db import get_channel_by_id
+
+    ch_row = get_channel_by_id(channel_id, user_id=user_id)
+    folder_id = int(ch_row[11]) if ch_row and len(ch_row) > 11 and ch_row[11] else None
+    if folder_id and _user_owns_folder(user_id, folder_id):
+        await _open_copy_folder(
+            callback, state, folder_id=folder_id, back_callback="cpy_back_scopes"
+        )
         return
 
     scope_type, scope_id, label, kind = _open_scope_pick_or_manage(
@@ -835,9 +849,13 @@ async def copy_back_to_scopes(callback: types.CallbackQuery, state: FSMContext):
     """Без фільтра FSM — кнопка жива навіть після виходу зі стейту managing."""
     user_id = callback.from_user.id
     folders = get_user_folders(user_id)
-    channels = filter_out_copy_destination_channels(
-        user_id, get_all_channels(user_id=user_id, only_active=True)
-    )
+    channels = [
+        c
+        for c in filter_out_copy_destination_channels(
+            user_id, get_all_channels(user_id=user_id, only_active=True)
+        )
+        if not (len(c) > 11 and c[11])
+    ]
     cf = list_destinations_scopes_for_user(user_id)
     await state.set_state(CopySetup.selecting_scope)
     text = (

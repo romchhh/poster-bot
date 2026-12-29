@@ -135,9 +135,13 @@ def save_watermark_file(image_bytes, filename):
 def load_watermark_file(file_path):
     """Завантажує файл водяного знаку з диска"""
     try:
-        if os.path.exists(file_path):
-            with open(file_path, 'rb') as f:
-                return f.read()
+        candidates = [file_path]
+        if file_path:
+            candidates.append(os.path.join(WATERMARKS_DIR, os.path.basename(file_path)))
+        for candidate in candidates:
+            if candidate and os.path.exists(candidate):
+                with open(candidate, "rb") as f:
+                    return f.read()
         return None
     except Exception as e:
         print(f"❌ Помилка завантаження водяного знаку: {e}")
@@ -318,6 +322,23 @@ def delete_watermark(user_id: int, channel_id: str, donor_id: str):
         invalidate_watermark_cache(user_id, channel_id, donor_id)
         watermark = get_watermark(user_id, channel_id, donor_id)
         
+        if str(donor_id) == "manual":
+            cursor.execute(
+                """
+                DELETE FROM watermarks
+                WHERE user_id = ? AND channel_id = ? AND donor_id = 'manual'
+                """,
+                (user_id, channel_id),
+            )
+            conn.commit()
+            invalidate_watermark_cache(user_id, channel_id, "manual")
+            if watermark and watermark.get("file_path") and os.path.exists(watermark["file_path"]):
+                try:
+                    os.remove(watermark["file_path"])
+                except Exception as file_error:
+                    print(f"⚠️ Помилка видалення локального файлу: {file_error}")
+            return True
+
         cursor.execute('''
             DELETE FROM watermarks 
             WHERE user_id = ? AND channel_id = ? AND donor_id = ?

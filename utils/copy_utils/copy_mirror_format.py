@@ -12,6 +12,7 @@ from database_functions.copy_mirror_db import (
     list_copy_donors,
 )
 from database_functions.copy_mirror_feeds_db import get_scope_rss, get_scope_threads
+from database_functions.copy_mirror_news_db import get_scope_news_api
 from database_functions.folders_db import get_user_folders
 
 
@@ -59,6 +60,23 @@ def format_manage_html(
         )
     else:
         parts.append(f"\n{E.warn} <b>Чат апруву ще не обрано</b> — спочатку оберіть групу.")
+
+    news = get_scope_news_api(user_id, scope_type, scope_id)
+    if news and news.get("active"):
+        geos = news.get("selected_geos") or []
+        raw_title = (news.get("news_chat_title") or "").strip()
+        chat_id = news.get("news_chat_id")
+        if not raw_title or raw_title in {str(chat_id), str(chat_id or "")}:
+            ntitle = html.escape(f"окремий чат {chat_id}")
+        else:
+            ntitle = html.escape(raw_title)
+        parts.append(
+            f"\n{E.news} <b>База новин GEO:</b> ✅ · {len(geos)} регіон(ів) · {ntitle}"
+        )
+    elif news and news.get("news_chat_id"):
+        parts.append(f"\n{E.news} <b>База новин GEO:</b> вимкнено")
+    else:
+        parts.append(f"\n{E.news} <b>База новин GEO:</b> не налаштовано")
 
     rss = get_scope_rss(user_id, scope_type, scope_id)
     if rss and rss.get("active"):

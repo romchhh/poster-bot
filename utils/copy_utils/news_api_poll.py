@@ -139,6 +139,7 @@ async def deliver_news_item_to_chat(
         is_media_group=False,
         bot_username=bot_uname,
         has_spoiler=False,
+        is_from_news_api=True,
     )
     content_mid = photo_mid or (preview_ids[0] if preview_ids else None)
     try:
@@ -154,7 +155,7 @@ async def deliver_news_item_to_chat(
                 is_from_news_api=True,
                 source_name=source_name,
                 source_url=source_url,
-                news_kind="rss",
+                news_kind="geo",
             ),
             parse_mode="HTML",
             disable_web_page_preview=True,
@@ -180,7 +181,7 @@ async def deliver_news_item_to_chat(
                 "news_api_data": formatted.get("news_api_data"),
                 "news_source_name": source_name,
                 "news_article_url": source_url,
-                "news_source_kind": "rss",
+                "news_source_kind": "geo",
             },
         )
     except Exception:

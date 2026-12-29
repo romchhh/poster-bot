@@ -40,6 +40,20 @@ def create_clone_tables() -> None:
             updated_at TEXT NOT NULL,
             PRIMARY KEY (scope_type, scope_id)
         );
+
+        CREATE TABLE IF NOT EXISTS copy_donor_blacklist (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            scope_type TEXT NOT NULL,
+            scope_id TEXT NOT NULL,
+            donor_id TEXT NOT NULL,
+            word TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (user_id, scope_type, scope_id, donor_id, word)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cdonor_bl
+            ON copy_donor_blacklist (user_id, scope_type, scope_id, donor_id);
         """)
     conn.commit()
 
@@ -179,6 +193,84 @@ def clear_copy_blacklist(user_id: int, scope_type: str, scope_id: Any) -> bool:
     cursor.execute(
         "DELETE FROM copy_scope_blacklist WHERE user_id=? AND scope_type=? AND scope_id=?",
         (user_id, st, sid),
+    )
+    conn.commit()
+    return True
+
+
+def get_copy_donor_blacklist(
+    user_id: int, scope_type: str, scope_id: Any, donor_id: Any
+) -> list[tuple[int, str]]:
+    st, sid = _key(scope_type, scope_id)
+    cursor.execute(
+        """
+        SELECT id, word FROM copy_donor_blacklist
+        WHERE user_id=? AND scope_type=? AND scope_id=? AND donor_id=?
+        ORDER BY id
+        """,
+        (int(user_id), st, sid, str(donor_id)),
+    )
+    return [(int(r[0]), str(r[1])) for r in cursor.fetchall()]
+
+
+def add_copy_donor_blacklist_word(
+    user_id: int, scope_type: str, scope_id: Any, donor_id: Any, word: str
+) -> bool:
+    w = (word or "").strip()
+    if not w:
+        return False
+    st, sid = _key(scope_type, scope_id)
+    try:
+        cursor.execute(
+            """
+            INSERT INTO copy_donor_blacklist
+                (user_id, scope_type, scope_id, donor_id, word, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (int(user_id), st, sid, str(donor_id), w, _now()),
+        )
+        conn.commit()
+        return True
+    except sqlite3.IntegrityError:
+        return False
+
+
+def get_copy_donor_blacklist_word_by_id(
+    word_id: int, *, user_id: int | None = None
+) -> str | None:
+    if user_id is None:
+        cursor.execute("SELECT word FROM copy_donor_blacklist WHERE id=?", (int(word_id),))
+    else:
+        cursor.execute(
+            "SELECT word FROM copy_donor_blacklist WHERE id=? AND user_id=?",
+            (int(word_id), int(user_id)),
+        )
+    row = cursor.fetchone()
+    return str(row[0]) if row else None
+
+
+def remove_copy_donor_blacklist_word(word_id: int, *, user_id: int | None = None) -> bool:
+    if user_id is None:
+        cursor.execute("DELETE FROM copy_donor_blacklist WHERE id=?", (int(word_id),))
+    else:
+        cursor.execute(
+            "DELETE FROM copy_donor_blacklist WHERE id=? AND user_id=?",
+            (int(word_id), int(user_id)),
+        )
+    conn.commit()
+    return cursor.rowcount > 0
+
+
+def clear_copy_donor_blacklist(
+    user_id: int, scope_type: str, scope_id: Any, donor_id: Any
+) -> bool:
+    st, sid = _key(scope_type, scope_id)
+    cursor.execute(
+        """
+        DELETE FROM copy_donor_blacklist
+        WHERE user_id=? AND scope_type=? AND scope_id=? AND donor_id=?
+        """,
+        (int(user_id), st, sid, str(donor_id)),
     )
     conn.commit()
     return True

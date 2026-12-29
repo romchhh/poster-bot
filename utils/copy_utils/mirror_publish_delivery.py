@@ -84,12 +84,16 @@ def mirror_strip_merge_captions(
 
     uid = int(owner_user_id)
     cid = int(channel_id)
+    donor_id = None
+    if extras:
+        donor_id = extras.get("_donor_channel_id") or extras.get("donor_channel_id")
     body = strip_copy_blacklist_html(
         uid,
         cid,
         base_caption_html or "",
         scope_type=scope_type,
         scope_id=scope_id,
+        donor_channel_id=donor_id,
     )
     for extra_html in extra_htmls or []:
         cleaned = strip_copy_blacklist_html(
@@ -98,6 +102,7 @@ def mirror_strip_merge_captions(
             extra_html or "",
             scope_type=scope_type,
             scope_id=scope_id,
+            donor_channel_id=donor_id,
         )
         plain = mirror_plain_text_from_caption_html(cleaned)
         if plain:
@@ -568,6 +573,20 @@ async def publish_mirror_messages_to_targets(
         if reply_to_message_id is not None
         else {}
     )
+    try:
+        from database_functions.clone_db import get_copy_scope_settings
+
+        st_bell = (extras or {}).get("_blacklist_scope_type") or (extras or {}).get(
+            "scope_type"
+        )
+        sid_bell = (extras or {}).get("_blacklist_scope_id") or (extras or {}).get(
+            "scope_id"
+        )
+        if st_bell and sid_bell is not None:
+            if not get_copy_scope_settings(str(st_bell), sid_bell).get("bell", True):
+                reply_kw["disable_notification"] = True
+    except Exception:
+        pass
     from utils.media_meta import spoiler_send_kwargs
 
     extras = extras or {}
@@ -1094,6 +1113,18 @@ async def publish_news_api_to_targets(
                     if ch_reply is not None
                     else {}
                 )
+                try:
+                    from database_functions.clone_db import get_copy_scope_settings
+
+                    st_bell = extras.get("_blacklist_scope_type") or extras.get("scope_type")
+                    sid_bell = extras.get("_blacklist_scope_id") or extras.get("scope_id")
+                    if st_bell and sid_bell is not None:
+                        if not get_copy_scope_settings(str(st_bell), sid_bell).get(
+                            "bell", True
+                        ):
+                            reply_kw["disable_notification"] = True
+                except Exception:
+                    pass
 
                 # Always publish as ONE message: photo+caption together, or text alone.
                 has_photo = bool(ch_photo or photo_bytes) and not strip_media

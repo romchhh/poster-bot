@@ -609,6 +609,8 @@ class MirrorBotDelivery:
                 raw,
                 scope_type=extras.get("_blacklist_scope_type"),
                 scope_id=extras.get("_blacklist_scope_id"),
+                donor_channel_id=extras.get("_donor_channel_id")
+                or extras.get("donor_channel_id"),
             )
 
         async def _wm_photo(raw: bytes) -> bytes:
@@ -855,6 +857,7 @@ class MirrorBotDelivery:
 
         if getattr(m, "animation", None):
             raw, fn = await download_bytes(self.client, m)
+            raw = await _wm_video(raw)
             msg_out = await self.bot.send_animation(
                 chat_id=dest_chat_id,
                 animation=BufferedInputFile(raw, filename=fn[-64:] or "anim.mp4"),

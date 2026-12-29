@@ -113,6 +113,7 @@ class CopyMirrorPublishedManage(StatesGroup):
 
 class CopyChannelSettings(StatesGroup):
     waiting_for_blacklist_word = State()
+    waiting_for_donor_blacklist_word = State()
 
 
 class AutolinkSetup(StatesGroup):

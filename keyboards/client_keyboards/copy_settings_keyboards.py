@@ -45,6 +45,7 @@ def get_channel_scope_settings_keyboard(
     emoji_configured: bool,
     autopodpis_configured: bool,
     watermark_configured: bool,
+    folder_channels: list[tuple[str, str, bool, bool]] | None = None,
 ) -> InlineKeyboardMarkup:
     bell = settings.get("bell", True)
     paused = settings.get("paused", False)
@@ -125,6 +126,50 @@ def get_channel_scope_settings_keyboard(
             ]
         )
 
+    if st == "f" and folder_channels:
+        cpy_sfx = "|cpy" if back == "cpy" else ""
+        if len(folder_channels) == 1:
+            cid, _title, emoji_ok, autosign_ok = folder_channels[0]
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=Copy.emoji_prefix_ok if emoji_ok else Copy.emoji_prefix,
+                        callback_data=f"cse|m|{cid}{cpy_sfx}",
+                        icon_custom_emoji_id=Icon.ok if emoji_ok else Icon.spark,
+                    )
+                ]
+            )
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=Copy.autosign_ok if autosign_ok else Copy.autosign,
+                        callback_data=f"auto_signature_settings_{cid}{cpy_sfx}",
+                        icon_custom_emoji_id=Icon.ok if autosign_ok else Icon.sign,
+                    )
+                ]
+            )
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=Copy.watermark,
+                        callback_data=f"ch_wm|{cid}|0",
+                        icon_custom_emoji_id=Icon.frame,
+                    )
+                ]
+            )
+        else:
+            for cid, title, emoji_ok, autosign_ok in folder_channels:
+                label = (title or cid)[:40]
+                rows.append(
+                    [
+                        InlineKeyboardButton(
+                            text=label,
+                            callback_data=f"channel_settings_{cid}",
+                            icon_custom_emoji_id=Icon.ok if (emoji_ok or autosign_ok) else Icon.channel,
+                        )
+                    ]
+                )
+
     rows.append(_back_btn(st, sid, back))
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -171,6 +216,71 @@ def get_copy_blacklist_keyboard(
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _donor_word_label(word: str) -> str:
+    compact = " ".join((word or "").split())
+    return compact[:48] + ("…" if len(compact) > 48 else "")
+
+
+def get_copy_donor_blacklist_keyboard(
+    st: str, sid: str, donor_id: str, words: list[tuple[int, str]]
+) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton(
+                text=_donor_word_label(wtxt) or "фраза",
+                callback_data=f"cpy_dblrm:{wid}:{st}:{sid}:{donor_id}",
+                icon_custom_emoji_id=Icon.cancel,
+            )
+        ]
+        for wid, wtxt in words
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.add_word,
+                callback_data=f"cpy_dbladd:{st}:{sid}:{donor_id}",
+                icon_custom_emoji_id=Icon.add,
+            )
+        ]
+    )
+    if words:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.clear_list,
+                    callback_data=f"cpy_dblclr:{st}:{sid}:{donor_id}",
+                    icon_custom_emoji_id=Icon.trash,
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="Назад",
+                callback_data=f"cpy_d{'f' if st == 'f' else 'c'}:{sid}:{donor_id}",
+                icon_custom_emoji_id=Icon.back,
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_copy_donor_blacklist_add_keyboard(
+    st: str, sid: str, donor_id: str
+) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Btn.cancel,
+                    callback_data=f"cpy_dbl:{st}:{sid}:{donor_id}",
+                    icon_custom_emoji_id=Icon.cancel,
+                )
+            ]
+        ]
+    )
 
 
 def get_copy_blacklist_add_keyboard(st: str, sid: str, back: str) -> InlineKeyboardMarkup:

@@ -141,12 +141,14 @@ def _parse_since(last_checked_at: Optional[str]) -> Optional[str]:
     if "T" in last_checked_at:
         return last_checked_at
 
-    try:
-        dt = datetime.strptime(last_checked_at, "%d.%m.%Y %H:%M:%S")
-        kyiv_tz = pytz.timezone("Europe/Kiev")
-        return kyiv_tz.localize(dt).astimezone(pytz.UTC).isoformat().replace("+00:00", "Z")
-    except ValueError:
-        return None
+    kyiv_tz = pytz.timezone("Europe/Kiev")
+    for fmt in ("%d.%m.%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            dt = datetime.strptime(last_checked_at, fmt)
+            return kyiv_tz.localize(dt).astimezone(pytz.UTC).isoformat().replace("+00:00", "Z")
+        except ValueError:
+            continue
+    return None
 
 
 def get_max_published_at(news_items: List[Dict]) -> Optional[str]:

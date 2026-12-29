@@ -106,6 +106,7 @@ def get_copy_manage_keyboard(
 
     rss_active = False
     thr_active = False
+    news_active = False
     if user_id is not None:
         try:
             from database_functions.copy_mirror_feeds_db import (
@@ -117,6 +118,13 @@ def get_copy_manage_keyboard(
             thr = get_scope_threads(int(user_id), scope_type, int(scope_id))
             rss_active = bool(rss and rss.get("active"))
             thr_active = bool(thr and thr.get("active"))
+        except Exception:
+            pass
+        try:
+            from database_functions.copy_mirror_news_db import get_scope_news_api
+
+            news = get_scope_news_api(int(user_id), scope_type, int(scope_id))
+            news_active = bool(news and news.get("active"))
         except Exception:
             pass
 
@@ -131,6 +139,13 @@ def get_copy_manage_keyboard(
                 text=Copy.change_receiver_group,
                 callback_data=f"cpy_chg_dest_{st}_{sid}",
                 icon_custom_emoji_id=Icon.chat,
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                text=Copy.news_base,
+                callback_data=f"cpy_news_{st}_{sid}",
+                icon_custom_emoji_id=Icon.ok if news_active else Icon.news,
             ),
         ],
         [
@@ -785,8 +800,9 @@ def get_mirror_pending_ui_keyboard(
     is_media_group: bool,
     bot_username: str | None = None,
     has_spoiler: bool = False,
+    is_from_news_api: bool = False,
 ):
-    """Підтвердження копії: головні дії зверху, вторинні — компактніше."""
+    """Підтвердження копії: дії як у старому боті, плюс додаткові інструменти SkyPost."""
     pk = int(pending_id)
     rows: list[list[InlineKeyboardButton]] = [
         [
@@ -802,13 +818,78 @@ def get_mirror_pending_ui_keyboard(
             ),
         ],
     ]
-    # Edit + AI on one row (most common after approve/reject).
+
+    if has_any_media:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.publish_without_media,
+                    callback_data=f"cpymz_{pk}",
+                    icon_custom_emoji_id=Icon.doc,
+                )
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.spoiler_off if has_spoiler else Copy.spoiler_on,
+                    callback_data=f"cpymspl_{pk}",
+                    icon_custom_emoji_id=Icon.eye if has_spoiler else Icon.lock,
+                )
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.post_watermark,
+                    callback_data=f"cpymwm_{pk}",
+                    icon_custom_emoji_id=Icon.frame,
+                )
+            ]
+        )
+
+    if not is_media_group and has_photo_single and photo_message_id:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.change_image_ai,
+                    callback_data=f"cpyair_{pk}_{int(photo_message_id)}",
+                    icon_custom_emoji_id=Icon.spark,
+                )
+            ]
+        )
+    elif not is_media_group and not has_any_media:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=Copy.gen_media_ai,
+                    callback_data=f"cpyaig_{pk}",
+                    icon_custom_emoji_id=Icon.spark,
+                )
+            ]
+        )
+
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.copy_to_channels,
+                callback_data=f"cpxst_{pk}",
+                icon_custom_emoji_id=Icon.channel,
+            ),
+            InlineKeyboardButton(
+                text=Copy.schedule_publish,
+                callback_data=f"cpymt_{pk}",
+                icon_custom_emoji_id=Icon.calendar,
+            ),
+        ]
+    )
+
     edit_ai: list[InlineKeyboardButton] = []
     uname = (bot_username or "").strip().lstrip("@")
     if uname:
         edit_ai.append(
             InlineKeyboardButton(
-                text=Copy.edit_post,
+                text=Copy.edit_post_news if is_from_news_api else Copy.edit_post,
                 url=f"https://t.me/{uname}?start=edit_post_{pk}",
                 icon_custom_emoji_id=Icon.sign,
             )
@@ -820,50 +901,20 @@ def get_mirror_pending_ui_keyboard(
             icon_custom_emoji_id=Icon.robot,
         )
     )
-    rows.append(edit_ai)
+    if edit_ai:
+        rows.append(edit_ai)
 
-    rows.append(
-        [
+    extra_media: list[InlineKeyboardButton] = []
+    if has_any_media and not is_media_group and (has_photo_single or photo_message_id):
+        extra_media.append(
             InlineKeyboardButton(
-                text=Copy.schedule_publish,
-                callback_data=f"cpymt_{pk}",
-                icon_custom_emoji_id=Icon.calendar,
-            ),
-            InlineKeyboardButton(
-                text=Copy.copy_to_channels,
-                callback_data=f"cpxst_{pk}",
-                icon_custom_emoji_id=Icon.channel,
-            ),
-        ]
-    )
-
-    media_row: list[InlineKeyboardButton] = []
-    if has_any_media:
-        media_row.append(
-            InlineKeyboardButton(
-                text=Copy.publish_without_media,
-                callback_data=f"cpymz_{pk}",
-                icon_custom_emoji_id=Icon.doc,
+                text=Copy.replace_media,
+                callback_data=f"cpymrep_{pk}",
+                icon_custom_emoji_id=Icon.refresh,
             )
         )
-        if not is_media_group and (has_photo_single or photo_message_id):
-            media_row.append(
-                InlineKeyboardButton(
-                    text=Copy.replace_media,
-                    callback_data=f"cpymrep_{pk}",
-                    icon_custom_emoji_id=Icon.refresh,
-                )
-            )
-    elif not is_media_group:
-        media_row.append(
-            InlineKeyboardButton(
-                text=Copy.gen_media_ai,
-                callback_data=f"cpyaig_{pk}",
-                icon_custom_emoji_id=Icon.spark,
-            )
-        )
-    if media_row:
-        rows.append(media_row)
+    if extra_media:
+        rows.append(extra_media)
 
     rows.append(
         [
@@ -879,25 +930,6 @@ def get_mirror_pending_ui_keyboard(
             ),
         ]
     )
-
-    extras_row: list[InlineKeyboardButton] = []
-    if has_any_media:
-        extras_row.append(
-            InlineKeyboardButton(
-                text=Copy.spoiler_off if has_spoiler else Copy.spoiler_on,
-                callback_data=f"cpymspl_{pk}",
-                icon_custom_emoji_id=Icon.eye if has_spoiler else Icon.lock,
-            )
-        )
-        extras_row.append(
-            InlineKeyboardButton(
-                text=Copy.post_watermark,
-                callback_data=f"cpymwm_{pk}",
-                icon_custom_emoji_id=Icon.frame,
-            )
-        )
-    if extras_row:
-        rows.append(extras_row)
 
     more_row: list[InlineKeyboardButton] = [
         InlineKeyboardButton(
@@ -1060,6 +1092,15 @@ def get_mirror_published_manage_keyboard(
                 )
             ]
         )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=Copy.manage_republish,
+                callback_data=f"cpyprep_{pk}",
+                icon_custom_emoji_id=Icon.refresh,
+            )
+        ]
+    )
     if destinations:
         rows.extend(
             [
@@ -1096,6 +1137,28 @@ def get_mirror_published_manage_keyboard(
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def get_mirror_published_republish_confirm_keyboard(pending_id: int) -> InlineKeyboardMarkup:
+    pk = int(pending_id)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=Copy.manage_republish,
+                    callback_data=f"cpypreok_{pk}",
+                    icon_custom_emoji_id=Icon.refresh,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=Btn.back,
+                    callback_data=f"cpypback_{pk}",
+                    icon_custom_emoji_id=Icon.back,
+                )
+            ],
+        ]
+    )
 
 
 def get_mirror_published_delete_confirm_keyboard(pending_id: int) -> InlineKeyboardMarkup:

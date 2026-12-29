@@ -44,6 +44,15 @@ def apply_layout_to_watermark(base: dict, layout: dict) -> dict:
     return merged
 
 
+def _donor_id_from_extras(extras: dict | None) -> str | None:
+    if not extras:
+        return None
+    raw = extras.get("_donor_channel_id") or extras.get("donor_channel_id")
+    if raw is None or str(raw).strip() == "":
+        return None
+    return str(raw).strip()
+
+
 def resolve_channel_watermark(
     user_id: int,
     channel_id: int | str,
@@ -51,7 +60,10 @@ def resolve_channel_watermark(
     extras: dict | None = None,
     media_type: str | None = None,
 ) -> dict | None:
-    """Channel watermark + optional per-post override from extras/settings."""
+    """Channel watermark + optional per-post override from extras/settings.
+
+    Donor-specific watermark wins when the copied post has a donor id.
+    """
     override = get_watermark_override(extras)
     layout = merge_watermark_layout(override)
     if layout.get("disabled"):
@@ -60,9 +72,14 @@ def resolve_channel_watermark(
     if mt in VIDEO_WATERMARK_MEDIA_TYPES and not layout.get("video_enabled"):
         return None
     cid = str(channel_id)
-    base = get_watermark(user_id, cid, "manual") or get_any_watermark_for_channel(
-        user_id, cid
-    )
+    donor_id = _donor_id_from_extras(extras)
+    base = None
+    if donor_id:
+        base = get_watermark(user_id, cid, donor_id)
+    if not base:
+        base = get_watermark(user_id, cid, "manual") or get_any_watermark_for_channel(
+            user_id, cid
+        )
     if not base:
         return None
     if not override:

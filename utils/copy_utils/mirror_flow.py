@@ -125,6 +125,31 @@ def merge_mirror_targets(owner_uid: int, scope_type: str, scope_id: int, extras:
     return list(dict.fromkeys([*base, *extra]))
 
 
+def donor_original_message_url(donor_chat_id: int, message_id: int | None) -> str | None:
+    if message_id is None:
+        return None
+    try:
+        mid = int(message_id)
+        chat_id = int(donor_chat_id)
+    except (TypeError, ValueError):
+        return None
+    if mid <= 0:
+        return None
+    sid = str(chat_id)
+    chat_id_for_link = sid[4:] if sid.startswith("-100") else str(abs(chat_id))
+    return f"https://t.me/c/{chat_id_for_link}/{mid}"
+
+
+def _pending_first_message_id(row) -> int | None:
+    if not row:
+        return None
+    try:
+        mids = [int(x) for x in json.loads(row[6] or "[]")]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return min(mids) if mids else None
+
+
 def mirror_confirmation_html(
     *,
     owner_uid: int,
@@ -138,6 +163,7 @@ def mirror_confirmation_html(
     source_url: str | None = None,
     news_kind: str | None = None,
     is_partial: bool = False,
+    original_message_id: int | None = None,
 ) -> str:
     donor_label = (donor_title or "").strip()
 
@@ -188,15 +214,23 @@ def mirror_confirmation_html(
             "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.\n\n"
             f"{source_line}\n"
             f"{E.clock} <b>{time_label}:</b> {time_line} ({tz_hint})\n\n"
-            f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}"
+            f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}\n\n"
+            "<b>Опублікувати пост у ваших каналах?</b>"
         )
 
     donor_html = chat_title_html_link_by_id(donor_label or None, int(donor_chat_id))
+    original_url = donor_original_message_url(int(donor_chat_id), original_message_id)
+    original_line = (
+        f'🔗 <a href="{html_lib.escape(original_url, quote=True)}">Оригінальне повідомлення</a>\n'
+        if original_url
+        else ""
+    )
     return (
-        "Підтвердіть публікацію у вибрані канали SkyPost або оберіть іншу дію.\n\n"
-        f"📢 <b>Канал-донор:</b> {donor_html}\n"
+        f"📝 <b>Новий пост від донора:</b> {donor_html}\n"
+        f"{original_line}"
         f"{E.clock} <b>Опубліковано у джерелі:</b> {time_line} ({tz_hint})\n\n"
-        f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}"
+        f"<b>Канали призначення ({len(targets)}):</b>\n{targets_block}\n\n"
+        "<b>Опублікувати пост у ваших каналах?</b>"
     )
 
 
@@ -389,6 +423,7 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         source_url=(extras or {}).get("news_article_url"),
         news_kind=(extras or {}).get("news_source_kind"),
         is_partial=bool((extras or {}).get("news_is_partial")),
+        original_message_id=None if is_news else _pending_first_message_id(row),
     )
     has_any, has_photo_single, is_grp, pm = _mirror_pending_media_flags(
         extras, tl_msgs_hint=tl_list
@@ -403,6 +438,7 @@ async def mirror_restore_group_confirmation(bot: Bot, pk: int) -> None:
         is_media_group=is_grp,
         bot_username=bot_uname,
         has_spoiler=bool(extras.get("has_spoiler")),
+        is_from_news_api=is_news,
     )
 
     old_cmid = extras.get("confirmation_message_id")
@@ -687,6 +723,7 @@ async def mirror_refresh_ui_kb(
         is_media_group=is_grp,
         bot_username=bot_uname,
         has_spoiler=bool(extras.get("has_spoiler")),
+        is_from_news_api=extras_is_news_api(extras),
     )
     try:
         if text_override is not None:
@@ -737,9 +774,13 @@ def _abort_publish_status(pk: int) -> str:
     """Unlock after mid-flight failure. Never pending if any channel already posted."""
     extras = get_copy_mirror_pending_extras(pk) or {}
     published = _published_dests_from_extras(extras)
+    republish_force = bool(extras.get("republish_force"))
+    if republish_force:
+        merge_copy_mirror_pending_extras(pk, {"republish_force": False})
     if published:
-        set_copy_mirror_pending_publish_status(pk, "partial_failed")
-        return "partial_failed"
+        status = "published" if republish_force else "partial_failed"
+        set_copy_mirror_pending_publish_status(pk, status)
+        return status
     set_copy_mirror_pending_publish_status(pk, "pending")
     return "pending"
 
@@ -846,7 +887,11 @@ async def _soft_fail_and_restore(
 async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
     row = get_copy_mirror_pending_publish(pk)
     st0 = str(row[8]) if row else ""
-    if not row or st0 not in ("pending", "partial_failed"):
+    extras_gate = get_copy_mirror_pending_extras(pk) if row else {}
+    republish_ok = st0 in ("published", "partial_failed") and bool(
+        (extras_gate or {}).get("republish_force")
+    )
+    if not row or (st0 not in ("pending", "partial_failed") and not republish_ok):
         await callback.answer("Запис недійсний.", show_alert=True)
         return
     dest_group_id = int(row[7])
@@ -867,12 +912,14 @@ async def mirror_do_publish(callback: types.CallbackQuery, pk: int) -> None:
             pass
         return
 
-    extras = get_copy_mirror_pending_extras(pk)
+    extras = extras_gate or get_copy_mirror_pending_extras(pk)
     owner_uid = int(row[1])
     from database_functions.billing_db import denial
 
     deny_reason = denial(owner_uid, "posting")
     if deny_reason:
+        if extras.get("republish_force"):
+            merge_copy_mirror_pending_extras(pk, {"republish_force": False})
         try:
             await callback.message.answer(f"⚠️ {deny_reason}")
         except Exception:
@@ -992,12 +1039,14 @@ async def _mirror_do_publish_body(
     mids = json.loads(row[6] or "[]")
     mids = sorted(int(x) for x in mids)
     targets = merge_mirror_targets(owner_uid, scope_type, scope_id, extras)
+    republish_force = bool(extras.get("republish_force"))
     already_ok: set[int] = set()
-    for x in extras.get("published_at_targets") or []:
-        try:
-            already_ok.add(int(x))
-        except (TypeError, ValueError):
-            continue
+    if not republish_force:
+        for x in extras.get("published_at_targets") or []:
+            try:
+                already_ok.add(int(x))
+            except (TypeError, ValueError):
+                continue
     prior_published = _published_dests_from_extras(extras)
     # Retry path: only channels that have not succeeded yet.
     retry_failed_raw = extras.get("failed_channel_ids") or []
@@ -1007,7 +1056,7 @@ async def _mirror_do_publish_body(
             retry_failed.add(int(x))
         except (TypeError, ValueError):
             continue
-    if retry_failed:
+    if retry_failed and not republish_force:
         targets = [
             c for c in targets if int(c) in retry_failed and int(c) not in already_ok
         ]
@@ -1094,6 +1143,7 @@ async def _mirror_do_publish_body(
     publish_extras["_pending_pk"] = int(pk)
     publish_extras["_blacklist_scope_type"] = scope_type
     publish_extras["_blacklist_scope_id"] = scope_id
+    publish_extras["_donor_channel_id"] = int(donor_chat_id)
 
     # Per-channel photo/reply maps — паралельний prefetch
     target_ids = [int(c) for c in targets]
@@ -1179,14 +1229,16 @@ async def _mirror_do_publish_body(
         )
         published.extend(newly or [])
 
-    # Deduplicate destinations by channel_id (keep latest).
-    by_ch: dict[int, dict] = {}
-    for d in published:
-        try:
-            by_ch[int(d["channel_id"])] = d
-        except (KeyError, TypeError, ValueError):
-            continue
-    published = list(by_ch.values())
+    # Deduplicate destinations by channel_id (keep latest), unless republishing
+    # another copy — then keep older message ids so delete/edit still reach them.
+    if not republish_force:
+        by_ch: dict[int, dict] = {}
+        for d in published:
+            try:
+                by_ch[int(d["channel_id"])] = d
+            except (KeyError, TypeError, ValueError):
+                continue
+        published = list(by_ch.values())
 
     if failed:
         set_copy_mirror_pending_publish_status(pk, "partial_failed")
@@ -1202,6 +1254,7 @@ async def _mirror_do_publish_body(
             "published_destinations": published,
             "published_at_targets": [int(d["channel_id"]) for d in published],
             "failed_channel_ids": [int(x) for x in failed],
+            "republish_force": False,
         },
     )
     extras_after = get_copy_mirror_pending_extras(pk)
@@ -1757,6 +1810,7 @@ async def mirror_finalize_schedule_save(
         schedule_extras = dict(extras)
         schedule_extras["_blacklist_scope_type"] = str(row[2])
         schedule_extras["_blacklist_scope_id"] = int(row[3])
+        schedule_extras["_donor_channel_id"] = int(row[4])
 
         scheduled_count = 0
         for channel_id in targets:
@@ -1939,6 +1993,7 @@ async def mirror_open_editor_from_pending_start(
     editor_extras = dict(extras)
     editor_extras["_blacklist_scope_type"] = str(row[2])
     editor_extras["_blacklist_scope_id"] = int(row[3])
+    editor_extras["_donor_channel_id"] = int(row[4])
 
     if extras_is_news_api(extras):
         photo_bytes, news_fid = await resolve_news_photo_bytes(bot, extras)
