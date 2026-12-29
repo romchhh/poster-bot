@@ -106,6 +106,21 @@ async def _strip_post_preview_keyboards(chat_id: int, message_ids: list | None) 
             pass
 
 
+async def _restore_mirror_approve_if_editing(state: FSMContext) -> int | None:
+    """Якщо чернетка відкрита з апруву — повернути пост у чат папки з кнопками дій."""
+    data = await state.get_data()
+    mpk = data.get("mirror_source_pending_pk")
+    if not mpk:
+        return None
+    try:
+        from utils.copy_utils.mirror_flow import mirror_cancel_editor_pending
+
+        await mirror_cancel_editor_pending(bot=bot, pk=int(mpk))
+    except Exception:
+        logger.exception("mirror editor restore pk=%s", mpk)
+    return int(mpk)
+
+
 async def _require_post_draft(
     callback: types.CallbackQuery, state: FSMContext
 ) -> dict | None:
@@ -145,6 +160,7 @@ async def _require_channel_pick(
 @router.message(StateFilter(PostCreation), CommandStart())
 async def cancel_post_creation_on_start(message: types.Message, state: FSMContext):
     data = await state.get_data()
+    await _restore_mirror_approve_if_editing(state)
     await _strip_post_preview_keyboards(
         message.chat.id, data.get(_POST_EDITING_PREVIEW_IDS_KEY)
     )
@@ -159,6 +175,7 @@ async def cancel_post_creation_on_main_nav(message: types.Message, state: FSMCon
     """Якщо користувач натискає іншу кнопку меню під час створення поста."""
     txt = (message.text or "").strip()
     data = await state.get_data()
+    await _restore_mirror_approve_if_editing(state)
     await _strip_post_preview_keyboards(
         message.chat.id, data.get(_POST_EDITING_PREVIEW_IDS_KEY)
     )
@@ -2535,9 +2552,48 @@ async def cancel_post(callback: types.CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data == "post_back")
-async def post_back(callback: types.CallbackQuery):
-    await callback.message.edit_text(
-        text="◀️ Використовуйте кнопки нижче для навігації.",
-        parse_mode="HTML"
-    )
-    await callback.answer()
+async def post_back(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    mpk = data.get("mirror_source_pending_pk")
+    if mpk:
+        chat_id = callback.message.chat.id
+        keep_id = int(callback.message.message_id)
+        for mid in data.get(_POST_EDITING_PREVIEW_IDS_KEY) or []:
+            if int(mid) == keep_id:
+                continue
+            try:
+                await bot.delete_message(chat_id, int(mid))
+            except Exception:
+                pass
+        await _restore_mirror_approve_if_editing(state)
+        await state.clear()
+        done = (
+            "◀️ <b>Редагування скасовано</b>\n\n"
+            "Пост знову в чаті апруву. Там можна опублікувати, відхилити або обрати іншу дію."
+        )
+        try:
+            await callback.message.edit_text(done, parse_mode="HTML", reply_markup=None)
+        except Exception:
+            await callback.message.answer(done, parse_mode="HTML")
+        await callback.answer()
+        return
+
+    post_data = data.get("post_data")
+    if post_data is not None:
+        await state.set_state(PostCreation.editing_post)
+        try:
+            await callback.message.edit_text(
+                text=post_msg.EDITOR_HINT,
+                parse_mode="HTML",
+                reply_markup=get_post_editing_keyboard(post_data),
+            )
+        except Exception:
+            await callback.message.answer(
+                text=post_msg.EDITOR_HINT,
+                parse_mode="HTML",
+                reply_markup=get_post_editing_keyboard(post_data),
+            )
+        await callback.answer()
+        return
+
+    await callback.answer("Сесію редагування вже завершено.", show_alert=True)
