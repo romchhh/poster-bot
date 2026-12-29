@@ -10,10 +10,20 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD_DB = Path("/Users/nowayrm/Desktop/Projects/TeleBots/Done/ReposterBot/data/data.db")
-OLD_WM_DIR = Path("/Users/nowayrm/Desktop/Projects/TeleBots/Done/ReposterBot/data/watermarks")
-NEW_DB = ROOT / "database" / "data.db"
-NEW_WM_DIR = ROOT / "database" / "watermarks"
+OLD_DB = Path(
+    os.getenv(
+        "REPOSTER_DB",
+        "/Users/nowayrm/Desktop/Projects/TeleBots/Done/ReposterBot/data/data.db",
+    )
+)
+OLD_WM_DIR = Path(
+    os.getenv(
+        "REPOSTER_WM_DIR",
+        "/Users/nowayrm/Desktop/Projects/TeleBots/Done/ReposterBot/data/watermarks",
+    )
+)
+NEW_DB = Path(os.getenv("SKYPOST_DB", str(ROOT / "database" / "data.db")))
+NEW_WM_DIR = Path(os.getenv("SKYPOST_WM_DIR", str(ROOT / "database" / "watermarks")))
 USER_ID = 8419404811
 SHABLYA = -1001438194508
 
@@ -36,7 +46,10 @@ def resolve_wm(path: str) -> Path | None:
     candidates = [
         Path(raw),
         OLD_WM_DIR / Path(raw).name,
+        NEW_WM_DIR / Path(raw).name,
+        ROOT / "database" / "watermarks" / Path(raw).name,
         Path("/Users/nowayrm/Desktop/Projects/TeleBots/Done/ReposterBot") / raw,
+        Path("/root/ReposterBot") / raw,
     ]
     for c in candidates:
         if c.is_file():
