@@ -438,6 +438,7 @@ async def chatgpt_user_message(message: types.Message, state: FSMContext):
         user_text=message.text or "",
         show_apply=show_apply,
         reply_to=message,
+        billing_user_id=data.get("chatgpt_billing_uid"),
     )
     await state.set_state(ChatGPTStates.chatting)
     await state.update_data(chatgpt_session_id=int(sid))
@@ -483,6 +484,7 @@ async def chatgpt_regen(callback: types.CallbackQuery, state: FSMContext):
         user_text=str(last_user),
         show_apply=show_apply,
         reply_to=callback.message,
+        billing_user_id=data.get("chatgpt_billing_uid"),
     )
     if err:
         return
@@ -562,8 +564,12 @@ async def chatgpt_apply_to_pending(callback: types.CallbackQuery, state: FSMCont
     if not row or str(row[8]) != "pending":
         await callback.answer("Запис апруву вже недійсний", show_alert=True)
         return
-    if int(row[1]) != int(callback.from_user.id):
-        await callback.answer("Лише власник копії", show_alert=True)
+    from utils.copy_utils.mirror_flow import group_admin_guard_user
+
+    if not await group_admin_guard_user(
+        int(callback.from_user.id), int(row[7])
+    ):
+        await callback.answer("Немає прав.", show_alert=True)
         return
 
     extras = get_copy_mirror_pending_extras(int(pk))

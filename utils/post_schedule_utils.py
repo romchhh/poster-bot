@@ -42,6 +42,11 @@ async def finalize_schedule_save(
     reply_msg = event.message if is_cb else event
 
     data = await state.get_data()
+    if data.get("mirror_source_pending_pk") and data.get("mirror_owner_uid"):
+        try:
+            user_id = int(data["mirror_owner_uid"])
+        except (TypeError, ValueError):
+            pass
     post_data = data.get("post_data", {})
     selected_channels = data.get("selected_channels", [])
     schedule_datetime_str = data.get("schedule_datetime")

@@ -84,12 +84,55 @@ def channels_pairs_in_folder(owner_uid: int, folder_id: int) -> list[tuple[int, 
     return out
 
 
+def user_manages_mirror_scope(
+    user_id: int, owner_uid: int, scope_type: str, scope_id: int
+) -> bool:
+    """Власник копії, власник/редактор папки або редактор каналу."""
+    if not user_id:
+        return False
+    uid = int(user_id)
+    if uid == int(owner_uid):
+        return True
+    st = str(scope_type or "")
+    sid = int(scope_id)
+    if st == "folder":
+        from database_functions.folder_editors_db import is_folder_editor
+        from database_functions.folders_db import get_folder_by_id
+
+        folder = get_folder_by_id(sid)
+        if folder and int(folder[2]) == uid:
+            return True
+        return is_folder_editor(sid, uid)
+    if st == "channel":
+        from database_functions.channels_db import get_user_channel_role
+
+        role = get_user_channel_role(uid, sid)
+        return role in ("owner", "admin")
+    return False
+
+
+def user_manages_mirror_destination(user_id: int, dest_group_id: int) -> bool:
+    from database_functions.copy_mirror_db import list_copy_destinations_for_group
+
+    for owner_uid, scope_type, scope_id in list_copy_destinations_for_group(
+        int(dest_group_id)
+    ):
+        if user_manages_mirror_scope(user_id, owner_uid, scope_type, scope_id):
+            return True
+    return False
+
+
 async def group_admin_guard_user(user_id: int, dest_group_id: int) -> bool:
+    """Адмін чату апруву, власник папки/каналу або редактор цієї папки."""
+    if not user_id:
+        return False
     try:
         cm = await bot.get_chat_member(dest_group_id, user_id)
-        return getattr(cm, "status", "") in ("creator", "administrator")
-    except TelegramBadRequest:
-        return False
+        if getattr(cm, "status", "") in ("creator", "administrator"):
+            return True
+    except Exception:
+        pass
+    return user_manages_mirror_destination(int(user_id), int(dest_group_id))
 
 
 async def load_tl_messages(donor_chat_id: int, mids: list[int]) -> list | None:
@@ -2044,9 +2087,9 @@ async def mirror_open_editor_from_pending_start(
             parse_mode="HTML",
         )
         return True
-    if int(row[1]) != user_id:
+    if not await group_admin_guard_user(user_id, int(row[7])):
         await message.answer(
-            "❌ Редагувати може лише <b>власник</b> налаштування копії.",
+            "❌ Редагувати може власник, редактор папки або адміністратор чату апруву.",
             parse_mode="HTML",
         )
         return True
@@ -2244,6 +2287,7 @@ async def mirror_open_editor_from_pending_start(
         selected_channels=list(targets),
         post_data=post_data,
         mirror_source_pending_pk=int(pk),
+        mirror_owner_uid=int(row[1]),
         post_editing_control_message_id=int(control.message_id),
         **{_POST_PREVIEW_IDS_KEY: preview_ids},
     )

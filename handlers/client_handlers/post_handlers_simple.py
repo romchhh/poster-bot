@@ -309,6 +309,16 @@ def _transient_publish_error(error: str | None) -> bool:
     return any(token in text for token in ("timeout", "retry", "flood", "network", "bad gateway"))
 
 
+def _mirror_publish_user_id(data: dict, actor_id: int) -> int:
+    """Редактор папки публікує копію від імені власника налаштування."""
+    if data.get("mirror_source_pending_pk") and data.get("mirror_owner_uid"):
+        try:
+            return int(data["mirror_owner_uid"])
+        except (TypeError, ValueError):
+            return int(actor_id)
+    return int(actor_id)
+
+
 async def _execute_immediate_publish(
     callback: types.CallbackQuery, state: FSMContext
 ) -> None:
@@ -316,7 +326,8 @@ async def _execute_immediate_publish(
 
     from database_functions.billing_db import denial
 
-    reason = denial(callback.from_user.id, "posting")
+    publish_uid = _mirror_publish_user_id(await state.get_data(), callback.from_user.id)
+    reason = denial(publish_uid, "posting")
     if reason:
         from utils.billing_ux import reject_with_buy
 
@@ -342,7 +353,7 @@ async def _execute_immediate_publish(
     for channel_id in selected_channels:
         result = await deliver_post_to_channel(
             bot,
-            user_id=callback.from_user.id,
+            user_id=publish_uid,
             channel_id=channel_id,
             post_data=post_data,
         )
@@ -354,7 +365,7 @@ async def _execute_immediate_publish(
         ):
             result = await deliver_post_to_channel(
                 bot,
-                user_id=callback.from_user.id,
+                user_id=publish_uid,
                 channel_id=channel_id,
                 post_data=post_data,
             )

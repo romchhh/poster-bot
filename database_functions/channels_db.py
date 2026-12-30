@@ -135,46 +135,67 @@ def add_channel(channel_id: int, channel_title: str, channel_username: str,
     return is_new_channel
 
 
+def _folder_editor_channel_ids_sql() -> str:
+    return '''
+        SELECT c.channel_id FROM channels c
+        WHERE c.folder_id IN (
+            SELECT folder_id FROM folder_editors WHERE editor_user_id = ?
+        )
+        UNION
+        SELECT fc.channel_id FROM folder_channels fc
+        INNER JOIN folder_editors fe ON fe.folder_id = fc.folder_id
+        WHERE fe.editor_user_id = ?
+    '''
+
+
 def get_channel_by_id(channel_id: int, user_id: int = None):
     if user_id is None:
         cursor.execute("SELECT * FROM channels WHERE channel_id = ?", (channel_id,))
-    else:
-        cursor.execute(
-            '''
-            SELECT c.*, cm.role
-            FROM channels c
-            INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
-            WHERE c.channel_id = ? AND cm.user_id = ?
-            ''',
-            (channel_id, user_id)
-        )
+        return cursor.fetchone()
+    cursor.execute(
+        '''
+        SELECT c.*, cm.role
+        FROM channels c
+        INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
+        WHERE c.channel_id = ? AND cm.user_id = ?
+        ''',
+        (channel_id, user_id)
+    )
+    row = cursor.fetchone()
+    if row:
+        return row
+    ensure_folder_channels_table()
+    cursor.execute(
+        f'''
+        SELECT c.*, 'admin'
+        FROM channels c
+        WHERE c.channel_id = ?
+          AND c.channel_id IN ({_folder_editor_channel_ids_sql()})
+        ''',
+        (channel_id, user_id, user_id),
+    )
     return cursor.fetchone()
 
 
 def get_all_channels(user_id: int = None, only_active: bool = True):
     if user_id:
-        if only_active:
-            cursor.execute(
-                '''
-                SELECT c.*, cm.role
-                FROM channels c
-                INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
-                WHERE cm.user_id = ? AND c.is_active = 1
-                ORDER BY c.added_date DESC
-                ''',
-                (user_id,)
+        ensure_folder_channels_table()
+        active_sql = "AND c.is_active = 1" if only_active else ""
+        cursor.execute(
+            f'''
+            SELECT c.*, COALESCE(cm.role, 'admin')
+            FROM channels c
+            LEFT JOIN channel_memberships cm
+              ON cm.channel_id = c.channel_id AND cm.user_id = ?
+            WHERE (
+                cm.user_id IS NOT NULL
+                OR c.channel_id IN ({_folder_editor_channel_ids_sql()})
             )
-        else:
-            cursor.execute(
-                '''
-                SELECT c.*, cm.role
-                FROM channels c
-                INNER JOIN channel_memberships cm ON cm.channel_id = c.channel_id
-                WHERE cm.user_id = ?
-                ORDER BY c.added_date DESC
-                ''',
-                (user_id,)
-            )
+            {active_sql}
+            ORDER BY c.added_date DESC
+            ''',
+            (user_id, user_id, user_id),
+        )
     else:
         if only_active:
             cursor.execute("SELECT * FROM channels WHERE is_active = 1 ORDER BY added_date DESC")
@@ -358,7 +379,19 @@ def get_user_channel_role(user_id: int, channel_id: int):
         (channel_id, user_id)
     )
     row = cursor.fetchone()
-    return row[0] if row else None
+    if row:
+        return row[0]
+    ensure_folder_channels_table()
+    cursor.execute(
+        f'''
+        SELECT 1 FROM channels c
+        WHERE c.channel_id = ?
+          AND c.channel_id IN ({_folder_editor_channel_ids_sql()})
+        LIMIT 1
+        ''',
+        (channel_id, user_id, user_id),
+    )
+    return "admin" if cursor.fetchone() else None
 
 
 def get_channel_members(channel_id: int):

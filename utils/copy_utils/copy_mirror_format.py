@@ -28,10 +28,16 @@ def format_manage_html(
     if scope_type == SCOPE_FOLDER:
         scope_human = "Папка"
         scope_name = None
-        for f in get_user_folders(user_id):
-            if f[0] == scope_id:
-                scope_name = f[1] or str(scope_id)
-                break
+        from database_functions.folders_db import get_folder_by_id
+
+        folder_row = get_folder_by_id(int(scope_id))
+        if folder_row:
+            scope_name = folder_row[1] or str(scope_id)
+        else:
+            for f in get_user_folders(user_id):
+                if f[0] == scope_id:
+                    scope_name = f[1] or str(scope_id)
+                    break
         scope_name = scope_name or str(scope_id)
         scope_name = html.escape(scope_name)
     else:

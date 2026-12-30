@@ -64,6 +64,17 @@ def _is_scope_id(raw: str) -> bool:
     return raw.isdigit()
 
 
+def _feed_uid(actor_id: int, scope_type: str, scope_id: int) -> int | None:
+    from utils.folder_access import scope_data_user_id
+
+    uid = scope_data_user_id(int(actor_id), str(scope_type), int(scope_id))
+    return int(uid) if uid is not None else None
+
+
+async def _deny_feed_cb(callback: types.CallbackQuery) -> None:
+    await callback.answer("❌ Немає доступу", show_alert=True)
+
+
 def _parse_st_sid(data: str, prefix: str) -> tuple[str, int] | None:
     raw = data.removeprefix(prefix)
     parts = raw.split("_", 1)
@@ -199,7 +210,11 @@ async def _show_rss_screen(
     scope_id: int,
     selected: list[str] | None = None,
 ) -> None:
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    uid = _feed_uid(callback.from_user.id, scope_type, scope_id)
+    if uid is None:
+        await _deny_feed_cb(callback)
+        return
+    info = get_scope_rss(uid, scope_type, scope_id)
     sources = (
         list(selected)
         if selected is not None
@@ -214,7 +229,7 @@ async def _show_rss_screen(
     )
     await safe_edit_text(
         callback.message,
-        text=_rss_screen_text(callback.from_user.id, scope_type, scope_id, sources),
+        text=_rss_screen_text(uid, scope_type, scope_id, sources),
         parse_mode="HTML",
         reply_markup=get_rss_sources_keyboard(
             scope_type,
@@ -233,7 +248,11 @@ async def _show_rss_filters(
     scope_type: str,
     scope_id: int,
 ) -> None:
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    uid = _feed_uid(callback.from_user.id, scope_type, scope_id)
+    if uid is None:
+        await _deny_feed_cb(callback)
+        return
+    info = get_scope_rss(uid, scope_type, scope_id)
     await state.update_data(
         rss_scope_type=scope_type,
         rss_scope_id=scope_id,
@@ -241,7 +260,7 @@ async def _show_rss_filters(
     )
     await safe_edit_text(
         callback.message,
-        text=_rss_filters_text(callback.from_user.id, scope_type, scope_id),
+        text=_rss_filters_text(uid, scope_type, scope_id),
         parse_mode="HTML",
         reply_markup=get_rss_filters_keyboard(
             scope_type, scope_id, settings=_rss_conf(info)
@@ -255,7 +274,11 @@ async def _show_threads_screen(
     scope_type: str,
     scope_id: int,
 ) -> None:
-    info = get_scope_threads(callback.from_user.id, scope_type, scope_id)
+    uid = _feed_uid(callback.from_user.id, scope_type, scope_id)
+    if uid is None:
+        await _deny_feed_cb(callback)
+        return
+    info = get_scope_threads(uid, scope_type, scope_id)
     await state.set_state(CopySetup.threads_config)
     await state.update_data(
         threads_scope_type=scope_type,
@@ -264,7 +287,7 @@ async def _show_threads_screen(
     )
     await safe_edit_text(
         callback.message,
-        text=_threads_screen_text(callback.from_user.id, scope_type, scope_id),
+        text=_threads_screen_text(uid, scope_type, scope_id),
         parse_mode="HTML",
         reply_markup=get_threads_settings_keyboard(
             scope_type,
@@ -281,7 +304,11 @@ async def _show_threads_filters(
     scope_type: str,
     scope_id: int,
 ) -> None:
-    info = get_scope_threads(callback.from_user.id, scope_type, scope_id)
+    uid = _feed_uid(callback.from_user.id, scope_type, scope_id)
+    if uid is None:
+        await _deny_feed_cb(callback)
+        return
+    info = get_scope_threads(uid, scope_type, scope_id)
     await state.update_data(
         threads_scope_type=scope_type,
         threads_scope_id=scope_id,
@@ -289,7 +316,7 @@ async def _show_threads_filters(
     )
     await safe_edit_text(
         callback.message,
-        text=_threads_filters_text(callback.from_user.id, scope_type, scope_id),
+        text=_threads_filters_text(uid, scope_type, scope_id),
         parse_mode="HTML",
         reply_markup=get_threads_filters_keyboard(
             scope_type, scope_id, settings=_thr_conf(info)
@@ -300,7 +327,10 @@ async def _show_threads_filters(
 async def _back_to_manage(
     callback: types.CallbackQuery, state: FSMContext, scope_type: str, scope_id: int
 ) -> None:
-    user_id = callback.from_user.id
+    user_id = _feed_uid(callback.from_user.id, scope_type, scope_id)
+    if user_id is None:
+        await _deny_feed_cb(callback)
+        return
     data = await state.get_data()
     back_callback = data.get("copy_manage_back") or "cpy_back_scopes"
     if not isinstance(back_callback, str) or not back_callback.strip():
@@ -333,6 +363,9 @@ async def open_rss_settings(callback: types.CallbackQuery, state: FSMContext):
     if not parsed:
         await callback.answer()
         return
+    if _feed_uid(callback.from_user.id, parsed[0], parsed[1]) is None:
+        await _deny_feed_cb(callback)
+        return
     await callback.answer()
     await _show_rss_screen(callback, state, parsed[0], parsed[1])
 
@@ -353,6 +386,9 @@ async def rss_toggle_source(callback: types.CallbackQuery, state: FSMContext):
     await callback.answer()
     scope_type = SCOPE_FOLDER if parts[0] == "f" else SCOPE_CHANNEL
     scope_id = int(parts[1])
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     source_id = parts[2].strip()
     data = await state.get_data()
     selected = set(data.get("selected_rss_sources") or [])
@@ -361,7 +397,7 @@ async def rss_toggle_source(callback: types.CallbackQuery, state: FSMContext):
     else:
         selected.add(source_id)
     sources = sorted(selected)
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    info = get_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     if info and info.get("active") and sources:
         status = "active"
     elif info and info.get("active") and not sources:
@@ -369,7 +405,7 @@ async def rss_toggle_source(callback: types.CallbackQuery, state: FSMContext):
     else:
         status = (info.get("status") if info else None) or "inactive"
     upsert_scope_rss(
-        callback.from_user.id,
+        _feed_uid(callback.from_user.id, scope_type, scope_id),
         scope_type,
         scope_id,
         selected_sources=sources,
@@ -385,9 +421,12 @@ async def rss_save_sources(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     data = await state.get_data()
     sources = list(data.get("selected_rss_sources") or [])
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    info = get_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     status = (
         "active"
         if info and info.get("active") and sources
@@ -396,7 +435,7 @@ async def rss_save_sources(callback: types.CallbackQuery, state: FSMContext):
     if status == "active" and not sources:
         status = "inactive"
     upsert_scope_rss(
-        callback.from_user.id,
+        _feed_uid(callback.from_user.id, scope_type, scope_id),
         scope_type,
         scope_id,
         selected_sources=sources,
@@ -413,15 +452,18 @@ async def rss_enable(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     data = await state.get_data()
     sources = list(data.get("selected_rss_sources") or [])
-    err = activate_scope_rss(callback.from_user.id, scope_type, scope_id, sources)
+    err = activate_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id, sources)
     if err:
         await callback.answer(err, show_alert=True)
         return
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    info = get_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     try:
-        await ensure_rss_subscriber(callback.from_user.id, scope_type, scope_id)
+        await ensure_rss_subscriber(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     except Exception:
         logger.exception("ensure_rss_subscriber failed")
     seeded = 0
@@ -432,7 +474,7 @@ async def rss_enable(callback: types.CallbackQuery, state: FSMContext):
 
             seeded = await seed_rss_scope_recent(
                 callback.bot,
-                user_id=callback.from_user.id,
+                user_id=_feed_uid(callback.from_user.id, scope_type, scope_id),
                 scope_type=scope_type,
                 scope_id=scope_id,
                 news_chat_id=int(info["news_chat_id"]),
@@ -460,7 +502,10 @@ async def rss_disable(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
-    deactivate_scope_rss(callback.from_user.id, scope_type, scope_id)
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
+    deactivate_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     data = await state.get_data()
     sources = list(data.get("selected_rss_sources") or [])
     await _show_rss_screen(callback, state, scope_type, scope_id, sources)
@@ -474,6 +519,9 @@ async def rss_set_chat_start(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     await state.set_state(CopySetup.waiting_for_rss_chat)
     await state.update_data(rss_scope_type=scope_type, rss_scope_id=scope_id)
     await callback.message.answer(
@@ -499,6 +547,10 @@ async def rss_chat_shared(message: types.Message, state: FSMContext):
         await message.answer("Сесію втрачено. Відкрийте «Копіювання» знову.")
         await state.clear()
         return
+    if _feed_uid(message.from_user.id, str(scope_type), int(scope_id)) is None:
+        await message.answer("❌ Немає доступу.")
+        await state.clear()
+        return
 
     chat_id = int(shared.chat_id)
     title = None
@@ -520,9 +572,9 @@ async def rss_chat_shared(message: types.Message, state: FSMContext):
         )
         return
 
-    set_scope_rss_chat(message.from_user.id, scope_type, int(scope_id), chat_id, title)
+    set_scope_rss_chat(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), chat_id, title)
     await state.set_state(CopySetup.rss_sources)
-    info = get_scope_rss(message.from_user.id, scope_type, int(scope_id))
+    info = get_scope_rss(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
     sources = info["selected_sources"] if info else list(data.get("selected_rss_sources") or [])
     await state.update_data(selected_rss_sources=sources)
     strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
@@ -531,7 +583,7 @@ async def rss_chat_shared(message: types.Message, state: FSMContext):
     except Exception:
         pass
     await message.answer(
-        _rss_screen_text(message.from_user.id, scope_type, int(scope_id), sources),
+        _rss_screen_text(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), sources),
         parse_mode="HTML",
         reply_markup=get_rss_sources_keyboard(
             scope_type,
@@ -570,6 +622,9 @@ async def rss_group_select(callback: types.CallbackQuery, state: FSMContext):
     mode, st, sid = parts[0], parts[1], parts[2]
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     scope_id = int(sid)
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     catalog = _catalog_sources()
     if mode == "ua":
         sources = sorted(s["id"] for s in catalog if s.get("group") != "world")
@@ -577,12 +632,12 @@ async def rss_group_select(callback: types.CallbackQuery, state: FSMContext):
         sources = sorted(s["id"] for s in catalog if s.get("group") == "world")
     else:
         sources = []
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    info = get_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     status = "active" if info and info.get("active") and sources else (
         "inactive" if info and info.get("active") and not sources else ((info or {}).get("status") or "inactive")
     )
     upsert_scope_rss(
-        callback.from_user.id,
+        _feed_uid(callback.from_user.id, scope_type, scope_id),
         scope_type,
         scope_id,
         selected_sources=sources,
@@ -613,8 +668,11 @@ async def rss_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     key, st, sid = parts[0], parts[1], parts[2]
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     scope_id = int(sid)
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     await callback.answer("Оновлено")
-    cycle_rss_setting(callback.from_user.id, scope_type, scope_id, key)
+    cycle_rss_setting(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id, key)
     data = await state.get_data()
     if data.get("rss_ui") == "filters":
         await _show_rss_filters(callback, state, scope_type, scope_id)
@@ -630,7 +688,10 @@ async def rss_fetch_now(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
-    info = get_scope_rss(callback.from_user.id, scope_type, scope_id)
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
+    info = get_scope_rss(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     if not info or not info.get("news_chat_id"):
         await callback.answer("Спочатку оберіть чат для RSS", show_alert=True)
         return
@@ -644,7 +705,7 @@ async def rss_fetch_now(callback: types.CallbackQuery, state: FSMContext):
 
         n = await seed_rss_scope_recent(
             callback.bot,
-            user_id=callback.from_user.id,
+            user_id=_feed_uid(callback.from_user.id, scope_type, scope_id),
             scope_type=scope_type,
             scope_id=scope_id,
             news_chat_id=int(info["news_chat_id"]),
@@ -671,6 +732,9 @@ async def open_threads_settings(callback: types.CallbackQuery, state: FSMContext
     parsed = _parse_st_sid(callback.data, "cpy_thr_")
     if not parsed:
         await callback.answer()
+        return
+    if _feed_uid(callback.from_user.id, parsed[0], parsed[1]) is None:
+        await _deny_feed_cb(callback)
         return
     await callback.answer()
     # Leaving a text-prompt state (keywords/topics/…) returns here via cancel.
@@ -765,11 +829,11 @@ async def _threads_list_saved(
         await state.clear()
         return
     kwargs = {field: items}
-    upsert_scope_threads(message.from_user.id, scope_type, int(scope_id), **kwargs)
+    upsert_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), **kwargs)
     await state.set_state(CopySetup.threads_config)
-    info = get_scope_threads(message.from_user.id, scope_type, int(scope_id))
+    info = get_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
     await message.answer(
-        _threads_screen_text(message.from_user.id, scope_type, int(scope_id)),
+        _threads_screen_text(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id)),
         parse_mode="HTML",
         reply_markup=get_threads_settings_keyboard(
             scope_type,
@@ -808,13 +872,16 @@ async def threads_enable(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     if not threads_session_ready():
         await callback.answer(
             "Немає сесії Threads. Спочатку виконайте login на сервері.",
             show_alert=True,
         )
         return
-    err = activate_scope_threads(callback.from_user.id, scope_type, scope_id)
+    err = activate_scope_threads(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     if err:
         await callback.answer(err, show_alert=True)
         return
@@ -828,7 +895,7 @@ async def threads_disable(callback: types.CallbackQuery, state: FSMContext):
     if not parsed:
         await callback.answer()
         return
-    deactivate_scope_threads(callback.from_user.id, parsed[0], parsed[1])
+    deactivate_scope_threads(_feed_uid(callback.from_user.id, parsed[0], parsed[1]), parsed[0], parsed[1])
     await _show_threads_screen(callback, state, parsed[0], parsed[1])
     await callback.answer("Threads вимкнено")
 
@@ -887,17 +954,17 @@ async def threads_chat_shared(message: types.Message, state: FSMContext):
         return
 
     set_scope_threads_chat(
-        message.from_user.id, scope_type, int(scope_id), chat_id, title
+        _feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), chat_id, title
     )
     await state.set_state(CopySetup.threads_config)
-    info = get_scope_threads(message.from_user.id, scope_type, int(scope_id))
+    info = get_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
     strip = await message.answer("·", reply_markup=ReplyKeyboardRemove())
     try:
         await strip.delete()
     except Exception:
         pass
     await message.answer(
-        _threads_screen_text(message.from_user.id, scope_type, int(scope_id)),
+        _threads_screen_text(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id)),
         parse_mode="HTML",
         reply_markup=get_threads_settings_keyboard(
             scope_type,
@@ -944,8 +1011,11 @@ async def threads_cycle_opt(callback: types.CallbackQuery, state: FSMContext):
     key, st, sid = parts[0], parts[1], parts[2]
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     scope_id = int(sid)
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     await callback.answer("Оновлено")
-    cycle_threads_setting(callback.from_user.id, scope_type, scope_id, key)
+    cycle_threads_setting(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id, key)
     data = await state.get_data()
     if data.get("threads_ui") == "filters":
         await _show_threads_filters(callback, state, scope_type, scope_id)
@@ -961,6 +1031,9 @@ async def threads_ask_stopwords(callback: types.CallbackQuery, state: FSMContext
         return
     await callback.answer()
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     await state.set_state(CopySetup.waiting_for_threads_stopwords)
     await state.update_data(threads_scope_type=scope_type, threads_scope_id=scope_id)
     await callback.message.answer(
@@ -983,12 +1056,12 @@ async def threads_save_stopwords(message: types.Message, state: FSMContext):
         return
     words = _parse_list_message(message.text or "")
     update_scope_threads_settings(
-        message.from_user.id, scope_type, int(scope_id), stop_words=words
+        _feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), stop_words=words
     )
     await state.set_state(CopySetup.threads_config)
-    info = get_scope_threads(message.from_user.id, scope_type, int(scope_id))
+    info = get_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
     await message.answer(
-        _threads_screen_text(message.from_user.id, scope_type, int(scope_id)),
+        _threads_screen_text(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id)),
         parse_mode="HTML",
         reply_markup=get_threads_settings_keyboard(
             scope_type,
@@ -1006,10 +1079,13 @@ async def threads_fetch_now(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     if not threads_session_ready():
         await callback.answer("Немає сесії Threads (login)", show_alert=True)
         return
-    info = get_scope_threads(callback.from_user.id, scope_type, scope_id)
+    info = get_scope_threads(_feed_uid(callback.from_user.id, scope_type, scope_id), scope_type, scope_id)
     if not info or not info.get("news_chat_id"):
         await callback.answer("Спочатку оберіть чат для Threads", show_alert=True)
         return
@@ -1022,7 +1098,7 @@ async def threads_fetch_now(callback: types.CallbackQuery, state: FSMContext):
 
         n = await fetch_threads_scope_now(
             callback.bot,
-            user_id=callback.from_user.id,
+            user_id=_feed_uid(callback.from_user.id, scope_type, scope_id),
             scope_type=scope_type,
             scope_id=scope_id,
         )
@@ -1052,10 +1128,10 @@ async def rss_chat_back(message: types.Message, state: FSMContext):
         pass
     if scope_type and scope_id is not None:
         await state.set_state(CopySetup.rss_sources)
-        info = get_scope_rss(message.from_user.id, scope_type, int(scope_id))
+        info = get_scope_rss(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
         sources = info["selected_sources"] if info else list(data.get("selected_rss_sources") or [])
         await message.answer(
-            _rss_screen_text(message.from_user.id, scope_type, int(scope_id), sources),
+            _rss_screen_text(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), sources),
             parse_mode="HTML",
             reply_markup=get_rss_sources_keyboard(
                 scope_type,
@@ -1091,9 +1167,9 @@ async def threads_chat_back(message: types.Message, state: FSMContext):
         pass
     if scope_type and scope_id is not None:
         await state.set_state(CopySetup.threads_config)
-        info = get_scope_threads(message.from_user.id, scope_type, int(scope_id))
+        info = get_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
         await message.answer(
-            _threads_screen_text(message.from_user.id, scope_type, int(scope_id)),
+            _threads_screen_text(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id)),
             parse_mode="HTML",
             reply_markup=get_threads_settings_keyboard(
                 scope_type,

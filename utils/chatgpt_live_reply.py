@@ -204,6 +204,7 @@ async def run_live_chat_turn(
     user_text: str,
     show_apply: bool = False,
     reply_to: Message | None = None,
+    billing_user_id: int | None = None,
 ) -> tuple[str | None, str | None, dict[str, Any]]:
     """Send a live streamed assistant reply. Returns same tuple as send_chat_turn."""
     from utils.chatgpt_service import send_chat_turn
@@ -238,6 +239,7 @@ async def run_live_chat_turn(
             on_status=on_status,
             on_partial=on_partial,
             cancel_event=cancel_event,
+            billing_user_id=billing_user_id,
         )
     finally:
         typing_stop.set()

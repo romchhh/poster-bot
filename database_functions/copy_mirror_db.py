@@ -302,6 +302,19 @@ def list_destinations_scopes_for_user(user_id: int) -> set[tuple[str, int]]:
     return {(r[0], int(r[1])) for r in cursor.fetchall()}
 
 
+def list_copy_destinations_for_group(destination_group_id: int) -> list[tuple[int, str, int]]:
+    """(owner_user_id, scope_type, scope_id) для чату апруву."""
+    cursor.execute(
+        """
+        SELECT user_id, scope_type, scope_id
+        FROM copy_mirror_destinations
+        WHERE destination_group_id = ?
+        """,
+        (int(destination_group_id),),
+    )
+    return [(int(r[0]), str(r[1]), int(r[2])) for r in cursor.fetchall()]
+
+
 def list_copy_destination_chat_ids(user_id: int | None = None) -> set[int]:
     """chat_id груп апруву (не мають зʼявлятись як канали SkyPost)."""
     if user_id is None:

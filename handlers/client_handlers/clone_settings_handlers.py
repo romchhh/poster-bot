@@ -79,10 +79,15 @@ def _scope_type_from_st(st: str) -> str:
 
 
 def _user_owns_scope(user_id: int, st: str, sid: str) -> bool:
-    scope_id = int(sid)
-    if st == "f":
-        return any(f[0] == scope_id for f in get_user_folders(user_id))
-    return any(c[1] == scope_id for c in get_all_channels(user_id=user_id, only_active=True))
+    from utils.folder_access import scope_data_user_id
+
+    return scope_data_user_id(user_id, st, int(sid)) is not None
+
+
+def _panel_uid(actor_id: int, st: str, sid: str | int) -> int:
+    from utils.folder_access import scope_data_user_id
+
+    return int(scope_data_user_id(actor_id, st, int(sid)) or actor_id)
 
 
 def _copy_settings_scope(user_id: int, st: str, sid: str) -> tuple[str, str]:
@@ -91,7 +96,9 @@ def _copy_settings_scope(user_id: int, st: str, sid: str) -> tuple[str, str]:
         return st, str(sid)
     row = get_channel_by_id(int(sid), user_id=user_id)
     fid = _channel_folder_id_from_row(row) if row else None
-    if fid and any(f[0] == int(fid) for f in get_user_folders(user_id)):
+    from utils.folder_access import user_can_operate_folder
+
+    if fid and user_can_operate_folder(user_id, int(fid)):
         return "f", str(int(fid))
     return st, str(sid)
 
@@ -171,7 +178,9 @@ def _summary_html(user_id: int, st: str, sid: str) -> str:
 
     # Папка
     folder_name = None
-    for f in get_user_folders(user_id):
+    from utils.folder_access import accessible_folders
+
+    for f in accessible_folders(user_id):
         if f[0] == int(sid):
             folder_name = f[1] or str(sid)
             break
@@ -189,6 +198,7 @@ def _summary_html(user_id: int, st: str, sid: str) -> str:
 
 
 async def _show_settings(message: types.Message, user_id: int, st: str, sid: str, back: str) -> None:
+    user_id = _panel_uid(user_id, st, sid)
     copy_st, copy_sid = _copy_settings_scope(user_id, st, sid)
     scope_t = _scope_type_from_st(copy_st)
     sid_i = int(copy_sid)
@@ -250,6 +260,7 @@ async def show_channel_scope_settings_cb(
     if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     await state.update_data(cpy_stg_st=st, cpy_stg_sid=sid, cpy_stg_back=back)
     await _show_settings(callback.message, user_id, st, sid, back)
     await callback.answer()
@@ -266,6 +277,7 @@ async def toggle_bell_cb(callback: types.CallbackQuery, state: FSMContext) -> No
     if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     copy_st, copy_sid = _copy_settings_scope(user_id, st, sid)
     toggle_copy_bell(_scope_type_from_st(copy_st), copy_sid)
     await _show_settings(callback.message, user_id, st, sid, back)
@@ -283,6 +295,7 @@ async def toggle_pause_cb(callback: types.CallbackQuery, state: FSMContext) -> N
     if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     copy_st, copy_sid = _copy_settings_scope(user_id, st, sid)
     if not scope_has_copy_mirror_config(user_id, _scope_type_from_st(copy_st), int(copy_sid)):
         await callback.answer("⚠️ Копіювання ще не налаштовано", show_alert=True)
@@ -303,6 +316,7 @@ async def toggle_ai_cb(callback: types.CallbackQuery, state: FSMContext) -> None
     if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     copy_st, copy_sid = _copy_settings_scope(user_id, st, sid)
     toggle_copy_ai(_scope_type_from_st(copy_st), copy_sid)
     await _show_settings(callback.message, user_id, st, sid, back)
@@ -312,6 +326,7 @@ async def toggle_ai_cb(callback: types.CallbackQuery, state: FSMContext) -> None
 async def _show_blacklist(
     message: types.Message, user_id: int, st: str, sid: str, back: str
 ) -> None:
+    user_id = _panel_uid(user_id, st, sid)
     copy_st, copy_sid = _copy_settings_scope(user_id, st, sid)
     words = get_copy_blacklist(user_id, _scope_type_from_st(copy_st), copy_sid)
     kb = get_copy_blacklist_keyboard(st, sid, back, words)
@@ -374,6 +389,7 @@ async def blacklist_add_word_msg(message: types.Message, state: FSMContext) -> N
     if not _user_owns_scope(user_id, st, sid):
         await message.answer("❌ Немає доступу.")
         return
+    user_id = _panel_uid(user_id, st, sid)
     if not word:
         await message.answer("❌ Слово не може бути порожнім.")
         return
@@ -405,6 +421,7 @@ async def blacklist_remove_cb(callback: types.CallbackQuery, state: FSMContext) 
     if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     word = get_copy_blacklist_word_by_id(word_id, user_id=user_id)
     remove_copy_blacklist_word(word_id, user_id=user_id)
     if word:
@@ -425,6 +442,7 @@ async def blacklist_clear_cb(callback: types.CallbackQuery, state: FSMContext) -
     if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     copy_st, copy_sid = _copy_settings_scope(user_id, st, sid)
     clear_copy_blacklist(user_id, _scope_type_from_st(copy_st), copy_sid)
     await callback.answer("✅ Список очищено")
@@ -623,13 +641,10 @@ async def copy_donor_click_cb(callback: types.CallbackQuery, state: FSMContext) 
     st = "f" if scope_type == SCOPE_FOLDER else "c"
     sid = str(scope_id)
 
-    if st == "f":
-        owns = any(f[0] == scope_id for f in get_user_folders(user_id))
-    else:
-        owns = any(c[1] == scope_id for c in get_all_channels(user_id=user_id, only_active=True))
-    if not owns:
+    if not _user_owns_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
 
     donors = list_copy_donors(user_id, scope_type, scope_id)
     row_d = next((d for d in donors if int(d[0]) == int(donor_channel_id)), None)
@@ -654,6 +669,10 @@ async def copy_donor_toggle_cb(callback: types.CallbackQuery, state: FSMContext)
         return
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     user_id = callback.from_user.id
+    if not _user_owns_scope(user_id, st, str(scope_id)):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+    user_id = _panel_uid(user_id, st, scope_id)
     new_state = toggle_copy_donor_active(user_id, scope_type, scope_id, donor_id)
     if new_state is None:
         await callback.answer("Не знайдено", show_alert=True)
@@ -680,6 +699,10 @@ async def copy_donor_remove_cb(callback: types.CallbackQuery, state: FSMContext)
         return
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     user_id = callback.from_user.id
+    if not _user_owns_scope(user_id, st, str(scope_id)):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+    user_id = _panel_uid(user_id, st, scope_id)
     ok = remove_copy_donor(user_id, scope_type, scope_id, donor_id)
     await callback.answer("Видалено" if ok else "Не знайдено", show_alert=not ok)
     if ok:
@@ -698,13 +721,10 @@ async def copy_manage_back_cb(callback: types.CallbackQuery, state: FSMContext) 
         return
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     user_id = callback.from_user.id
-    if st == "f":
-        owns = any(f[0] == scope_id for f in get_user_folders(user_id))
-    else:
-        owns = any(c[1] == scope_id for c in get_all_channels(user_id=user_id, only_active=True))
-    if not owns:
+    if not _user_owns_scope(user_id, st, str(scope_id)):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, scope_id)
     data = await state.get_data()
     back_callback = data.get("copy_manage_back") or "cpy_back_scopes"
     if not isinstance(back_callback, str) or not back_callback.strip():
@@ -738,10 +758,7 @@ async def navigate_copy_unified_for_channel(
 ) -> None:
     """Із підменю (емодзі, автопідпис…) повернути єдиний екран налаштувань, відкритий із «Копіювання»."""
     cid = str(channel_id)
-    owns = any(
-        c[1] == channel_id for c in get_all_channels(user_id=user_id, only_active=True)
-    )
-    if not owns:
+    if not _user_owns_scope(user_id, "c", cid):
         return
     await _show_settings(message, user_id, "c", cid, "cpy")
 
@@ -761,14 +778,11 @@ def _parse_donor_bl(data: str, prefix: str) -> tuple[str, int, int] | None:
 
 
 def _owns_donor_scope(user_id: int, st: str, scope_id: int) -> bool:
-    if st == "f":
-        return any(f[0] == scope_id for f in get_user_folders(user_id))
-    return any(
-        c[1] == scope_id for c in get_all_channels(user_id=user_id, only_active=True)
-    )
+    return _user_owns_scope(user_id, st, str(scope_id))
 
 
 async def _show_donor_blacklist(message, user_id: int, st: str, sid: int, donor_id: int) -> None:
+    user_id = _panel_uid(user_id, st, sid)
     scope_type = _scope_type_from_st(st)
     words = get_copy_donor_blacklist(user_id, scope_type, sid, donor_id)
     kb = get_copy_donor_blacklist_keyboard(st, str(sid), str(donor_id), words)
@@ -830,6 +844,7 @@ async def donor_blacklist_add_msg(message: types.Message, state: FSMContext) -> 
     if not sid or not donor_id or not _owns_donor_scope(user_id, st, sid):
         await message.answer("❌ Немає доступу.")
         return
+    user_id = _panel_uid(user_id, st, sid)
     if not word:
         await message.answer("❌ Слово не може бути порожнім.")
         return
@@ -864,8 +879,9 @@ async def donor_blacklist_remove(callback: types.CallbackQuery, state: FSMContex
     if not _owns_donor_scope(callback.from_user.id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
-    word = get_copy_donor_blacklist_word_by_id(word_id, user_id=callback.from_user.id)
-    remove_copy_donor_blacklist_word(word_id, user_id=callback.from_user.id)
+    user_id = _panel_uid(callback.from_user.id, st, sid)
+    word = get_copy_donor_blacklist_word_by_id(word_id, user_id=user_id)
+    remove_copy_donor_blacklist_word(word_id, user_id=user_id)
     await callback.answer(f"✅ «{word}» видалено" if word else "Видалено")
     await _show_donor_blacklist(callback.message, callback.from_user.id, st, sid, donor_id)
 
@@ -880,8 +896,9 @@ async def donor_blacklist_clear(callback: types.CallbackQuery, state: FSMContext
     if not _owns_donor_scope(callback.from_user.id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(callback.from_user.id, st, sid)
     clear_copy_donor_blacklist(
-        callback.from_user.id, _scope_type_from_st(st), sid, donor_id
+        user_id, _scope_type_from_st(st), sid, donor_id
     )
     await callback.answer("✅ Список очищено")
     await _show_donor_blacklist(callback.message, callback.from_user.id, st, sid, donor_id)
@@ -985,6 +1002,7 @@ async def donor_watermark_open(callback: types.CallbackQuery, state: FSMContext)
     if not _owns_donor_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     scope_type = SCOPE_FOLDER if st == "f" else SCOPE_CHANNEL
     donors = list_copy_donors(user_id, scope_type, sid)
     if not any(int(d[0]) == int(donor_id) for d in donors):
@@ -1049,6 +1067,7 @@ async def donor_watermark_channel(callback: types.CallbackQuery, state: FSMConte
     if not _owns_donor_scope(user_id, st, sid):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _panel_uid(user_id, st, sid)
     await state.clear()
     await _open_donor_watermark(
         callback,

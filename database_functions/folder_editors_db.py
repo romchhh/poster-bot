@@ -58,6 +58,20 @@ def remove_folder_editor(folder_id: int, editor_user_id: int) -> bool:
     return cursor.rowcount > 0
 
 
+def is_folder_editor(folder_id: int, editor_user_id: int) -> bool:
+    if not folder_id or not editor_user_id:
+        return False
+    cursor.execute(
+        """
+        SELECT 1 FROM folder_editors
+        WHERE folder_id = ? AND editor_user_id = ?
+        LIMIT 1
+        """,
+        (int(folder_id), int(editor_user_id)),
+    )
+    return cursor.fetchone() is not None
+
+
 def list_folder_editors(folder_id: int) -> list[int]:
     cursor.execute(
         "SELECT editor_user_id FROM folder_editors WHERE folder_id = ? ORDER BY added_at",

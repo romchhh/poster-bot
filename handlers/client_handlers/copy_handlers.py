@@ -12,7 +12,14 @@ from aiogram.types import ReplyKeyboardRemove
 from app.runtime import bot
 from database_functions.client_db import update_user_activity
 from database_functions.channels_db import get_all_channels
-from database_functions.folders_db import get_user_folders
+from database_functions.folders_db import get_folder_by_id, get_user_folders
+from utils.folder_access import (
+    accessible_folders,
+    actor_has_editor_workspace,
+    scope_data_user_id,
+    user_can_operate_channel,
+    user_can_operate_folder,
+)
 from database_functions.copy_mirror_db import (
     SCOPE_CHANNEL,
     SCOPE_FOLDER,
@@ -56,10 +63,11 @@ async def _try_delete_message(msg: types.Message) -> None:
 
 
 def _folder_label(user_id: int, folder_id: int) -> str:
-    for f in get_user_folders(user_id):
+    for f in accessible_folders(user_id):
         if f[0] == folder_id:
             return f[1] or str(folder_id)
-    return str(folder_id)
+    row = get_folder_by_id(folder_id)
+    return (row[1] if row else None) or str(folder_id)
 
 
 def _channel_label(user_id: int, channel_id: int) -> str:
@@ -70,11 +78,28 @@ def _channel_label(user_id: int, channel_id: int) -> str:
 
 
 def _user_owns_folder(user_id: int, folder_id: int) -> bool:
-    return any(f[0] == folder_id for f in get_user_folders(user_id))
+    return user_can_operate_folder(user_id, folder_id)
 
 
 def _user_owns_channel_row(user_id: int, channel_id: int) -> bool:
-    return any(c[1] == channel_id for c in get_all_channels(user_id=user_id, only_active=True))
+    return user_can_operate_channel(user_id, channel_id)
+
+
+def _data_uid(actor_id: int, scope_type: str, scope_id: int) -> int | None:
+    return scope_data_user_id(actor_id, scope_type, scope_id)
+
+
+def _configured_scopes_for_actor(actor_id: int, folders: list, channels: list) -> set[tuple[str, int]]:
+    scopes: set[tuple[str, int]] = set()
+    for folder in folders:
+        uid = _data_uid(actor_id, SCOPE_FOLDER, int(folder[0]))
+        if uid:
+            scopes |= list_destinations_scopes_for_user(uid)
+    for channel in channels:
+        uid = _data_uid(actor_id, SCOPE_CHANNEL, int(channel[1]))
+        if uid:
+            scopes |= list_destinations_scopes_for_user(uid)
+    return scopes
 
 
 async def bot_can_send_to_chat_as_admin(chat_id: int) -> tuple[bool, str]:
@@ -200,9 +225,14 @@ async def process_copy_destination_shared(message: types.Message, state: FSMCont
     data = await state.get_data()
     scope_type = data.get("copy_scope_type")
     scope_id = data.get("copy_scope_id")
-    user_id = message.from_user.id
+    actor_id = message.from_user.id
+    user_id = (
+        _data_uid(actor_id, str(scope_type), int(scope_id))
+        if scope_type and scope_id is not None
+        else None
+    )
 
-    if scope_type not in (SCOPE_FOLDER, SCOPE_CHANNEL) or scope_id is None:
+    if scope_type not in (SCOPE_FOLDER, SCOPE_CHANNEL) or scope_id is None or not user_id:
         await message.answer(
             "❌ Сесія прострочена. Відкрийте «Копіювання» знову.",
             parse_mode="HTML",
@@ -228,7 +258,7 @@ async def process_copy_destination_shared(message: types.Message, state: FSMCont
         return
 
     try:
-        umem = await bot.get_chat_member(chat_id, user_id)
+        umem = await bot.get_chat_member(chat_id, actor_id)
         if umem.status not in ("administrator", "creator"):
             await message.answer(
                 "❌ Ви маєте бути <b>адміністратором</b> цієї групи.",
@@ -283,14 +313,14 @@ async def copy_mirror_entry(message: types.Message, state: FSMContext):
     from database_functions.billing_db import denial
 
     reason = denial(user_id, "posting")
-    if reason:
+    if reason and not actor_has_editor_workspace(user_id):
         from utils.billing_ux import reject_with_buy
 
         await reject_with_buy(message, reason, feature="posting")
         return
     await state.clear()
 
-    folders = get_user_folders(user_id)
+    folders = accessible_folders(user_id)
     channels = [
         c
         for c in filter_out_copy_destination_channels(
@@ -306,7 +336,7 @@ async def copy_mirror_entry(message: types.Message, state: FSMContext):
         )
         return
 
-    cf = list_destinations_scopes_for_user(user_id)
+    cf = _configured_scopes_for_actor(user_id, folders, channels)
     await state.set_state(CopySetup.selecting_scope)
     await message.answer(
         text=(
@@ -351,8 +381,12 @@ async def _open_copy_folder(
     folder_id: int,
     back_callback: str = "cpy_back_scopes",
 ) -> None:
-    user_id = callback.from_user.id
-    if not _user_owns_folder(user_id, folder_id):
+    actor_id = callback.from_user.id
+    if not _user_owns_folder(actor_id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+    user_id = _data_uid(actor_id, SCOPE_FOLDER, folder_id)
+    if not user_id:
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
 
@@ -429,10 +463,11 @@ async def copy_open_folder_from_settings(
 @router.callback_query(F.data.startswith("cpy_open_c_"))
 async def copy_open_channel(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(callback.data.removeprefix("cpy_open_c_"))
-    user_id = callback.from_user.id
-    if not _user_owns_channel_row(user_id, channel_id):
+    actor_id = callback.from_user.id
+    if not _user_owns_channel_row(actor_id, channel_id):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
+    user_id = _data_uid(actor_id, SCOPE_CHANNEL, channel_id) or actor_id
 
     from database_functions.channels_db import get_channel_by_id
 
@@ -494,7 +529,8 @@ async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
     else:
         scope_type = SCOPE_CHANNEL
         scope_id = int(raw.removeprefix("cpy_add_donor_c_"))
-    user_id = callback.from_user.id
+    actor_id = callback.from_user.id
+    user_id = _data_uid(actor_id, scope_type, scope_id)
     data = await state.get_data()
     # Якщо FSM скинуто (напр. після «Головне меню») — відновлюємо scope з кнопки.
     if (
@@ -502,10 +538,10 @@ async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
         or int(data.get("copy_scope_id") or -1) != scope_id
     ):
         await state.update_data(copy_scope_type=scope_type, copy_scope_id=scope_id)
-    own = (
-        _user_owns_folder(user_id, scope_id)
+    own = bool(user_id) and (
+        _user_owns_folder(actor_id, scope_id)
         if scope_type == SCOPE_FOLDER
-        else _user_owns_channel_row(user_id, scope_id)
+        else _user_owns_channel_row(actor_id, scope_id)
     )
     if not own:
         await callback.answer("❌ Немає доступу", show_alert=True)
@@ -556,10 +592,15 @@ async def copy_add_donor_cb(callback: types.CallbackQuery, state: FSMContext):
     (F.data == "cpy_cancel_donor") | F.data.startswith("cpy_cancel_donor_")
 )
 async def copy_cancel_donor_cb(callback: types.CallbackQuery, state: FSMContext):
-    user_id = callback.from_user.id
+    actor_id = callback.from_user.id
     data = await state.get_data()
     scope_type = data.get("copy_scope_type")
     scope_id = data.get("copy_scope_id")
+    user_id = (
+        _data_uid(actor_id, str(scope_type), int(scope_id))
+        if scope_type and scope_id is not None
+        else None
+    )
     raw = callback.data or ""
     if raw.startswith("cpy_cancel_donor_"):
         rest = raw.removeprefix("cpy_cancel_donor_")
@@ -577,10 +618,10 @@ async def copy_cancel_donor_cb(callback: types.CallbackQuery, state: FSMContext)
             pass
         await callback.answer("Скасовано")
         return
-    own = (
-        _user_owns_folder(user_id, int(scope_id))
+    own = bool(user_id) and (
+        _user_owns_folder(actor_id, int(scope_id))
         if scope_type == SCOPE_FOLDER
-        else _user_owns_channel_row(user_id, int(scope_id))
+        else _user_owns_channel_row(actor_id, int(scope_id))
     )
     if not own:
         await callback.answer("❌ Немає доступу", show_alert=True)
@@ -628,7 +669,8 @@ async def copy_donor_link_received(message: types.Message, state: FSMContext):
     data = await state.get_data()
     scope_type = data.get("copy_scope_type")
     scope_id = data.get("copy_scope_id")
-    user_id = message.from_user.id
+    actor_id = message.from_user.id
+    user_id = _data_uid(actor_id, str(scope_type), int(scope_id)) if scope_id is not None else None
 
     if scope_type not in (SCOPE_FOLDER, SCOPE_CHANNEL) or scope_id is None:
         await message.answer(
@@ -638,10 +680,10 @@ async def copy_donor_link_received(message: types.Message, state: FSMContext):
         await state.clear()
         return
 
-    own = (
-        _user_owns_folder(user_id, int(scope_id))
+    own = bool(user_id) and (
+        _user_owns_folder(actor_id, int(scope_id))
         if scope_type == SCOPE_FOLDER
-        else _user_owns_channel_row(user_id, int(scope_id))
+        else _user_owns_channel_row(actor_id, int(scope_id))
     )
     if not own:
         await message.answer("❌ Немає доступу до цієї області.", parse_mode="HTML")
@@ -821,11 +863,11 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
     else:
         scope_type = SCOPE_CHANNEL
         scope_id = int(raw.removeprefix("cpy_chg_dest_c_"))
-    user_id = callback.from_user.id
+    actor_id = callback.from_user.id
     if not (
-        _user_owns_folder(user_id, scope_id)
+        _user_owns_folder(actor_id, scope_id)
         if scope_type == SCOPE_FOLDER
-        else _user_owns_channel_row(user_id, scope_id)
+        else _user_owns_channel_row(actor_id, scope_id)
     ):
         await callback.answer("❌ Немає доступу", show_alert=True)
         return
@@ -848,7 +890,7 @@ async def copy_change_dest_cb(callback: types.CallbackQuery, state: FSMContext):
 async def copy_back_to_scopes(callback: types.CallbackQuery, state: FSMContext):
     """Без фільтра FSM — кнопка жива навіть після виходу зі стейту managing."""
     user_id = callback.from_user.id
-    folders = get_user_folders(user_id)
+    folders = accessible_folders(user_id)
     channels = [
         c
         for c in filter_out_copy_destination_channels(
@@ -856,7 +898,7 @@ async def copy_back_to_scopes(callback: types.CallbackQuery, state: FSMContext):
         )
         if not (len(c) > 11 and c[11])
     ]
-    cf = list_destinations_scopes_for_user(user_id)
+    cf = _configured_scopes_for_actor(user_id, folders, channels)
     await state.set_state(CopySetup.selecting_scope)
     text = (
         f"{E.list} <b>Копіювання</b>\n\n"

@@ -453,8 +453,9 @@ async def start_chat_session(
     scenario_key: str | None = None,
     prompt_id: int | None = None,
     title: str | None = None,
+    billing_user_id: int | None = None,
 ) -> tuple[dict | None, str | None]:
-    info = snapshot(user_id)
+    info = snapshot(int(billing_user_id or user_id))
     if not info.get("ai"):
         return None, "AI-асистент доступний на PRO, ULTRA і в беті."
 
@@ -498,6 +499,7 @@ async def send_chat_turn(
     on_status: StatusCallback | None = None,
     on_partial: PartialCallback | None = None,
     cancel_event: asyncio.Event | None = None,
+    billing_user_id: int | None = None,
 ) -> tuple[str | None, str | None, dict[str, Any]]:
     """Returns (assistant_text, error, meta). Charges 0.1 token on success path start.
 
@@ -517,7 +519,8 @@ async def send_chat_turn(
     if len(text) > 7000:
         return None, "Занадто довге повідомлення (макс. ~7000 символів).", meta
 
-    token_err = spend_tokens(user_id, "ai_text")
+    bill_uid = int(billing_user_id or user_id)
+    token_err = spend_tokens(bill_uid, "ai_text")
     if token_err:
         return None, token_err, meta
 
@@ -547,7 +550,7 @@ async def send_chat_turn(
                 partial,
                 meta={"model": DEFAULT_OPENAI_MODEL, "cancelled": True},
             )
-            bal = snapshot(user_id)
+            bal = snapshot(bill_uid)
             meta.update(
                 {
                     "model": DEFAULT_OPENAI_MODEL,
@@ -558,14 +561,14 @@ async def send_chat_turn(
                 }
             )
             return partial, None, meta
-        refund_tokens(user_id, "ai_text")
+        refund_tokens(bill_uid, "ai_text")
         return None, "Зупинено.", meta
     except Exception as exc:
-        refund_tokens(user_id, "ai_text")
+        refund_tokens(bill_uid, "ai_text")
         return None, f"Не вдалося отримати відповідь: {exc}"[:180], meta
 
     if not answer or answer == "Помилка API":
-        refund_tokens(user_id, "ai_text")
+        refund_tokens(bill_uid, "ai_text")
         return None, "Модель повернула порожню відповідь.", meta
 
     add_message(session_id, "user", text)
@@ -574,7 +577,7 @@ async def send_chat_turn(
     if count_messages(session_id) <= 2 and (session.get("title") in ("Новий чат", None) or session.get("mode") == "chat"):
         touch_session(session_id, title=title_from_user_text(text))
 
-    bal = snapshot(user_id)
+    bal = snapshot(bill_uid)
     meta = {
         "model": DEFAULT_OPENAI_MODEL,
         "cost": 0.1,

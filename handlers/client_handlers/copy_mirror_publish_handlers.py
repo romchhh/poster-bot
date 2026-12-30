@@ -73,6 +73,40 @@ def _cross_pick_keys(extras: dict) -> set[str]:
     return {str(x) for x in v}
 
 
+async def _require_approve_rights(
+    event,
+    pk: int,
+    *,
+    pending_only: bool = True,
+    alert: str = "Немає прав.",
+):
+    """Власник, редактор папки або адмін чату апруву. None — відповідь уже надіслана."""
+    row = get_copy_mirror_pending_publish(int(pk))
+    is_cb = isinstance(event, types.CallbackQuery)
+    msg = event.message if is_cb else event
+    if not row or (pending_only and str(row[8]) != "pending"):
+        if is_cb:
+            await event.answer("Недійсно.", show_alert=True)
+        elif msg:
+            await msg.answer("❌ Запис уже недійсний.")
+        return None
+    chat_id = msg.chat.id if msg and msg.chat else 0
+    if int(chat_id) != int(row[7]):
+        if is_cb:
+            await event.answer()
+        elif msg:
+            await msg.answer("❌ Цю дію потрібно робити в чаті апруву.")
+        return None
+    actor = event.from_user.id if event.from_user else 0
+    if not await group_admin_guard_user(actor or 0, int(row[7])):
+        if is_cb:
+            await event.answer(alert, show_alert=True)
+        elif msg:
+            await msg.answer("❌ Потрібні права адміністратора.")
+        return None
+    return row
+
+
 @router.callback_query(F.data.regexp(r"^cpyma_\d+$"))
 async def mirror_cb_approve(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpyma_"))
@@ -155,7 +189,7 @@ async def mirror_improve_via_ai(callback: types.CallbackQuery, state: FSMContext
         await callback.answer("Немає прав.", show_alert=True)
         return
 
-    reason = denial(callback.from_user.id, "ai")
+    reason = denial(int(row[1]), "ai")
     if reason:
         from utils.billing_ux import reject_with_buy
 
@@ -321,9 +355,8 @@ async def mirror_improve_open_chat(callback: types.CallbackQuery, state: FSMCont
     import html as html_lib
 
     pk = int(callback.data.removeprefix("cpyaitc_"))
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
     extras = get_copy_mirror_pending_extras(pk)
     source = str(extras.get("_ai_improve_source") or "").strip()
@@ -332,12 +365,20 @@ async def mirror_improve_open_chat(callback: types.CallbackQuery, state: FSMCont
 
     turn_text = source_html if text_looks_like_telegram_html(source_html) else source
     owner = int(row[1])
-    if int(callback.from_user.id) != owner:
-        # Allow group admins who aren't owner? TZ says owner of copy — keep owner-only for chat apply
-        pass
+    from database_functions.billing_db import denial
+
+    reason = denial(owner, "ai")
+    if reason:
+        from utils.billing_ux import reject_with_buy
+
+        await reject_with_buy(callback, reason, feature="ai")
+        return
 
     session, err = await start_chat_session(
-        callback.from_user.id, scenario_key="improve", title="Апрув → AI"
+        callback.from_user.id,
+        scenario_key="improve",
+        title="Апрув → AI",
+        billing_user_id=owner,
     )
     if err or not session:
         await callback.answer(err or "Помилка", show_alert=True)
@@ -347,6 +388,7 @@ async def mirror_improve_open_chat(callback: types.CallbackQuery, state: FSMCont
     await state.update_data(
         chatgpt_session_id=int(session["id"]),
         chatgpt_apply_pending_id=int(pk),
+        chatgpt_billing_uid=owner,
         chatgpt_last_user=source or None,
         chatgpt_last_assistant=None,
     )
@@ -366,7 +408,10 @@ async def mirror_improve_open_chat(callback: types.CallbackQuery, state: FSMCont
                 callback.from_user.id, f"{E.spark} Обробляю текст з апруву…"
             )
             answer, aerr, meta = await send_chat_turn(
-                callback.from_user.id, int(session["id"]), turn_text
+                callback.from_user.id,
+                int(session["id"]),
+                turn_text,
+                billing_user_id=owner,
             )
             try:
                 await status.delete()
@@ -417,12 +462,8 @@ async def mirror_improve_open_chat(callback: types.CallbackQuery, state: FSMCont
 @router.callback_query(F.data.regexp(r"^cpymreply_\d+$"))
 async def mirror_reply_start(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymreply_"))
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
-        return
-    if int(callback.message.chat.id) != int(row[7]):
-        await callback.answer()
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
     owner_uid = int(row[1])
     from database_functions.posts_db import get_recent_published_posts
@@ -459,6 +500,8 @@ async def mirror_reply_start(callback: types.CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.regexp(r"^cpymrlink_\d+$"))
 async def mirror_reply_link_mode(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymrlink_"))
+    if not await _require_approve_rights(callback, pk):
+        return
     await state.set_state(MirrorApproveExtras.waiting_reply_link)
     await state.update_data(mirror_extras_pk=pk)
     prompt = (
@@ -485,6 +528,8 @@ async def mirror_reply_pick_post(callback: types.CallbackQuery, state: FSMContex
         await callback.answer("Невірно", show_alert=True)
         return
     pk, post_id = int(parts[0]), int(parts[1])
+    if not await _require_approve_rights(callback, pk):
+        return
     from database_functions.connection import cursor as _c
 
     _c.execute(
@@ -522,6 +567,9 @@ async def mirror_reply_save(message: types.Message, state: FSMContext):
     if not pk or "t.me/" not in link:
         await message.answer("Потрібне посилання t.me/…")
         return
+    if not await _require_approve_rights(message, int(pk)):
+        await state.clear()
+        return
     merge_copy_mirror_pending_extras(int(pk), {"reply_to_link": link})
     await state.clear()
     try:
@@ -534,12 +582,8 @@ async def mirror_reply_save(message: types.Message, state: FSMContext):
 @router.callback_query(F.data.regexp(r"^cpymurl_\d+$"))
 async def mirror_url_start(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymurl_"))
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
-        return
-    if int(callback.message.chat.id) != int(row[7]):
-        await callback.answer()
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
     await state.set_state(MirrorApproveExtras.waiting_url_buttons)
     await state.update_data(mirror_extras_pk=pk)
@@ -583,12 +627,8 @@ async def mirror_extras_cancel(callback: types.CallbackQuery, state: FSMContext)
 @router.callback_query(F.data.regexp(r"^cpymspl_\d+$"))
 async def mirror_toggle_spoiler(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpymspl_"))
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
-        return
-    if int(callback.message.chat.id) != int(row[7]):
-        await callback.answer()
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
     extras = get_copy_mirror_pending_extras(pk)
     new_flag = not bool(extras.get("has_spoiler"))
@@ -656,9 +696,8 @@ async def _mirror_render_wm_ui(callback: types.CallbackQuery, pk: int) -> bool:
     )
     from utils.watermark_utils import create_preview_image
 
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return False
     owner_uid = int(row[1])
     extras = get_copy_mirror_pending_extras(pk)
@@ -808,6 +847,8 @@ async def mirror_post_wm_video(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("cpymwmreset_"))
 async def mirror_post_wm_reset(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpymwmreset_"))
+    if not await _require_approve_rights(callback, pk):
+        return
     merge_copy_mirror_pending_extras(pk, {"watermark_override": {}})
     ok = await _mirror_render_wm_ui(callback, pk)
     if ok:
@@ -820,7 +861,9 @@ async def mirror_post_wm_reset(callback: types.CallbackQuery):
 @router.callback_query(F.data.startswith("cpymwmback_"))
 async def mirror_post_wm_back(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpymwmback_"))
-    row = get_copy_mirror_pending_publish(pk)
+    row = await _require_approve_rights(callback, pk)
+    if not row:
+        return
     extras = get_copy_mirror_pending_extras(pk) if row else {}
     cmid = (extras or {}).get("confirmation_message_id")
     # If WM UI is on the sticky confirmation — restore it. If it was a separate
@@ -841,12 +884,8 @@ async def mirror_post_wm_back(callback: types.CallbackQuery):
 @router.callback_query(F.data.regexp(r"^cpymimg_\d+$"))
 async def mirror_image_search_start(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymimg_"))
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
-        return
-    if int(callback.message.chat.id) != int(row[7]):
-        await callback.answer()
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
     await state.set_state(MirrorApproveExtras.waiting_image_query)
     await state.update_data(mirror_extras_pk=pk)
@@ -904,7 +943,7 @@ async def mirror_image_search_run(message: types.Message, state: FSMContext):
     if not pk or not query:
         await message.answer("Потрібен текстовий запит.")
         return
-    row = get_copy_mirror_pending_publish(int(pk))
+    row = await _require_approve_rights(message, int(pk))
     if not row:
         await state.clear()
         return
@@ -1018,6 +1057,8 @@ async def mirror_image_search_select(callback: types.CallbackQuery, state: FSMCo
         await callback.answer("Невірно", show_alert=True)
         return
     pk, idx = int(parts[0]), int(parts[1])
+    if not await _require_approve_rights(callback, pk):
+        return
     data = await state.get_data()
     if data.get("mirror_img_applied"):
         await callback.answer("Вже застосовано", show_alert=True)
@@ -1090,6 +1131,9 @@ async def mirror_url_save(message: types.Message, state: FSMContext):
     if not pk:
         await state.clear()
         return
+    if not await _require_approve_rights(message, int(pk)):
+        await state.clear()
+        return
     buttons = parse_url_buttons_with_entities(message.text, message.entities)
     if not buttons:
         await message.answer("Не вдалося розпізнати кнопки. Спробуйте ще.")
@@ -1114,9 +1158,8 @@ async def mirror_template_pick(callback: types.CallbackQuery, state: FSMContext)
     from database_functions.billing_db import denial
 
     pk = int(callback.data.removeprefix("cpymtpl_"))
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer("Недійсно.", show_alert=True)
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
     if denial(int(row[1]), "editors"):
         await callback.answer("Template Media — ULTRA.", show_alert=True)
@@ -1151,6 +1194,8 @@ async def mirror_template_apply_key(callback: types.CallbackQuery):
         pk = int(pk_s)
     except ValueError:
         await callback.answer()
+        return
+    if not await _require_approve_rights(callback, pk):
         return
     merge_copy_mirror_pending_extras(pk, {"template_key": key})
     await callback.answer(f"Ключ «{key}» обрано")
@@ -1214,12 +1259,11 @@ async def mirror_cross_start(callback: types.CallbackQuery, state: FSMContext):
     if not await group_admin_guard_user(callback.from_user.id or 0, int(row[7])):
         await callback.answer("Немає прав.", show_alert=True)
         return
-    uid = callback.from_user.id
     extras = get_copy_mirror_pending_extras(pk)
     if not extras.get("cross_pick_keys"):
         merge_copy_mirror_pending_extras(pk, {"cross_pick_keys": []})
 
-    folders = get_user_folders(uid)
+    folders = get_user_folders(int(row[1]))
     await state.set_state(CopyMirrorCrosspost.picking_channels)
     await state.update_data(mirror_cross_pk=pk)
     kb = mirror_cross_main_keyboard(pk, folders)
@@ -1233,6 +1277,8 @@ async def mirror_cross_start(callback: types.CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("cpxcan_"))
 async def mirror_cross_cancel(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxcan_"))
+    if not await _require_approve_rights(callback, pk):
+        return
     await state.clear()
     merge_copy_mirror_pending_extras(pk, {"cross_pick_keys": []})
     try:
@@ -1245,9 +1291,8 @@ async def mirror_cross_cancel(callback: types.CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("cpxmall_"))
 async def mirror_cross_all(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxmall_"))
-    row = get_copy_mirror_pending_publish(pk)
+    row = await _require_approve_rights(callback, pk)
     if not row:
-        await callback.answer()
         return
     uid = int(row[1])
     keys = []
@@ -1264,9 +1309,8 @@ async def mirror_cross_folder(callback: types.CallbackQuery, state: FSMContext):
     rest = callback.data.removeprefix("cpxfld_")
     pk_str, fid_str = rest.rsplit("_", 1)
     pk, fid = int(pk_str), int(fid_str)
-    row = get_copy_mirror_pending_publish(pk)
+    row = await _require_approve_rights(callback, pk)
     if not row:
-        await callback.answer()
         return
     uid = int(row[1])
     chans = channels_pairs_in_folder(uid, fid)
@@ -1289,6 +1333,8 @@ async def mirror_cross_toggle(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer()
         return
     pk, fid, chid = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not await _require_approve_rights(callback, pk):
+        return
     key = f"{fid}_{chid}"
     extras = get_copy_mirror_pending_extras(pk)
     sel = _cross_pick_keys(extras)
@@ -1311,7 +1357,10 @@ async def mirror_cross_toggle(callback: types.CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("cpxtbk_"))
 async def mirror_cross_back(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpxtbk_"))
-    folders = get_user_folders(callback.from_user.id)
+    row = await _require_approve_rights(callback, pk)
+    if not row:
+        return
+    folders = get_user_folders(int(row[1]))
     kb = mirror_cross_main_keyboard(pk, folders)
     try:
         await callback.message.edit_text(
@@ -1935,6 +1984,9 @@ async def mirror_published_text_received(message: types.Message, state: FSMConte
         await state.clear()
         await message.answer("Сесію втрачено.")
         return
+    if not await _require_approve_rights(message, int(pk), pending_only=False):
+        await state.clear()
+        return
     destinations = load_published_destinations(int(pk))
     if not destinations:
         await state.clear()
@@ -1970,6 +2022,9 @@ async def mirror_published_media_received(message: types.Message, state: FSMCont
     if not pk:
         await state.clear()
         await message.answer("Сесію втрачено.")
+        return
+    if not await _require_approve_rights(message, int(pk), pending_only=False):
+        await state.clear()
         return
     destinations = load_published_destinations(int(pk))
     if not destinations:
