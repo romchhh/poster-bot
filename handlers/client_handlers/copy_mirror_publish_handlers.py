@@ -1654,12 +1654,16 @@ async def mirror_replace_upload_photo(message: types.Message, state: FSMContext)
         pass
 
 
-@router.callback_query(F.data.regexp(r"^cpyair_\d+$"))
+@router.callback_query(F.data.regexp(r"^cpyair_\d+(?:_\d+)?$"))
 async def mirror_ai_regenerate(callback: types.CallbackQuery, state: FSMContext):
     rest = (callback.data or "").removeprefix("cpyair_")
+    photo_mid: int | None = None
     try:
-        pk_str, photo_mid_str = rest.rsplit("_", 1)
-        pk, photo_mid = int(pk_str), int(photo_mid_str)
+        if "_" in rest:
+            pk_str, photo_mid_str = rest.rsplit("_", 1)
+            pk, photo_mid = int(pk_str), int(photo_mid_str)
+        else:
+            pk = int(rest)
     except ValueError:
         await callback.answer()
         return
