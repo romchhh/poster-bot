@@ -828,6 +828,10 @@ async def _threads_list_saved(
         await message.answer("Сесію втрачено.")
         await state.clear()
         return
+    if _feed_uid(message.from_user.id, str(scope_type), int(scope_id)) is None:
+        await message.answer("❌ Немає доступу.")
+        await state.clear()
+        return
     kwargs = {field: items}
     upsert_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), **kwargs)
     await state.set_state(CopySetup.threads_config)
@@ -895,6 +899,9 @@ async def threads_disable(callback: types.CallbackQuery, state: FSMContext):
     if not parsed:
         await callback.answer()
         return
+    if _feed_uid(callback.from_user.id, parsed[0], parsed[1]) is None:
+        await _deny_feed_cb(callback)
+        return
     deactivate_scope_threads(_feed_uid(callback.from_user.id, parsed[0], parsed[1]), parsed[0], parsed[1])
     await _show_threads_screen(callback, state, parsed[0], parsed[1])
     await callback.answer("Threads вимкнено")
@@ -907,6 +914,9 @@ async def threads_set_chat_start(callback: types.CallbackQuery, state: FSMContex
         await callback.answer()
         return
     scope_type, scope_id = parsed
+    if _feed_uid(callback.from_user.id, scope_type, scope_id) is None:
+        await _deny_feed_cb(callback)
+        return
     await state.set_state(CopySetup.waiting_for_threads_chat)
     await state.update_data(threads_scope_type=scope_type, threads_scope_id=scope_id)
     await callback.message.answer(
@@ -930,6 +940,10 @@ async def threads_chat_shared(message: types.Message, state: FSMContext):
     scope_id = data.get("threads_scope_id")
     if not scope_type or scope_id is None:
         await message.answer("Сесію втрачено. Відкрийте «Копіювання» знову.")
+        await state.clear()
+        return
+    if _feed_uid(message.from_user.id, str(scope_type), int(scope_id)) is None:
+        await message.answer("❌ Немає доступу.")
         await state.clear()
         return
 
@@ -1054,6 +1068,10 @@ async def threads_save_stopwords(message: types.Message, state: FSMContext):
         await message.answer("Сесію втрачено.")
         await state.clear()
         return
+    if _feed_uid(message.from_user.id, str(scope_type), int(scope_id)) is None:
+        await message.answer("❌ Немає доступу.")
+        await state.clear()
+        return
     words = _parse_list_message(message.text or "")
     update_scope_threads_settings(
         _feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id), stop_words=words
@@ -1127,6 +1145,9 @@ async def rss_chat_back(message: types.Message, state: FSMContext):
     except Exception:
         pass
     if scope_type and scope_id is not None:
+        if _feed_uid(message.from_user.id, str(scope_type), int(scope_id)) is None:
+            await message.answer("❌ Немає доступу.")
+            return
         await state.set_state(CopySetup.rss_sources)
         info = get_scope_rss(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
         sources = info["selected_sources"] if info else list(data.get("selected_rss_sources") or [])
@@ -1166,6 +1187,9 @@ async def threads_chat_back(message: types.Message, state: FSMContext):
     except Exception:
         pass
     if scope_type and scope_id is not None:
+        if _feed_uid(message.from_user.id, str(scope_type), int(scope_id)) is None:
+            await message.answer("❌ Немає доступу.")
+            return
         await state.set_state(CopySetup.threads_config)
         info = get_scope_threads(_feed_uid(message.from_user.id, scope_type, int(scope_id)), scope_type, int(scope_id))
         await message.answer(

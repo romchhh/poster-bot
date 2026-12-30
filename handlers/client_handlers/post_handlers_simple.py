@@ -485,7 +485,9 @@ async def create_post_start(message: types.Message, state: FSMContext):
     from database_functions.billing_db import denial
 
     reason = denial(user_id, "posting")
-    if reason:
+    from utils.folder_access import accessible_folders, actor_has_editor_workspace
+
+    if reason and not actor_has_editor_workspace(user_id):
         from utils.billing_ux import reject_with_buy
 
         await reject_with_buy(message, reason, feature="posting")
@@ -495,7 +497,7 @@ async def create_post_start(message: types.Message, state: FSMContext):
     
     # Отримуємо канали та папки користувача
     user_channels = get_all_channels(user_id=user_id, only_active=True)
-    user_folders = get_user_folders(user_id)
+    user_folders = accessible_folders(user_id)
     channels_no_folder = get_channels_without_folder(user_id)
     
     if not user_channels:
@@ -814,7 +816,12 @@ async def select_folder_callback(callback: types.CallbackQuery, state: FSMContex
     if await _require_channel_pick(callback, state) is None:
         return
     folder_id = int(callback.data.split("_")[3])  # Змінено з [2] на [3] бо prefix довший
-    
+    from utils.folder_access import user_can_operate_folder
+
+    if not user_can_operate_folder(callback.from_user.id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+
     data = await state.get_data()
     selected_channels = data.get('selected_channels', [])
     

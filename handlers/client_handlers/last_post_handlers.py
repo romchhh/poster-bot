@@ -220,6 +220,11 @@ async def deletion_log(callback: types.CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("del_last_folder:"))
 async def delete_last_folder_ask(callback: types.CallbackQuery) -> None:
     folder_id = int(callback.data.split(":")[1])
+    from utils.folder_access import user_can_operate_folder
+
+    if not user_can_operate_folder(callback.from_user.id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     folder = get_folder_by_id(folder_id)
     if not folder:
         await callback.answer("Папку не знайдено", show_alert=True)
@@ -270,6 +275,11 @@ async def delete_last_folder_ask(callback: types.CallbackQuery) -> None:
 @router.callback_query(F.data.startswith("del_last_folder_ok:"))
 async def delete_last_folder_confirm(callback: types.CallbackQuery) -> None:
     folder_id = int(callback.data.split(":")[1])
+    from utils.folder_access import user_can_operate_folder
+
+    if not user_can_operate_folder(callback.from_user.id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     deleted = gone = errors = 0
     for channel in get_channels_by_folder(folder_id):
         post = get_last_published_post(channel[1])

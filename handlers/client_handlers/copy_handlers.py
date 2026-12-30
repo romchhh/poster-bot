@@ -203,7 +203,8 @@ async def send_manage_views(
         back_callback=back_callback,
     )
     # Restore main reply keyboard without a visible extra prompt.
-    restore = await message.answer("·", reply_markup=get_start_keyboard(user_id))
+    actor_id = message.from_user.id if message.from_user else user_id
+    restore = await message.answer("·", reply_markup=get_start_keyboard(actor_id))
     try:
         await restore.delete()
     except TelegramBadRequest:

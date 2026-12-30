@@ -88,6 +88,45 @@ CONTENT_PLAN_PAGE_SIZE = 10
 get_scheduled_post_by_id = get_scheduled_post_by_id_content_plan
 
 
+def _cp_actor_id(callback_or_message) -> int:
+    user = getattr(callback_or_message, "from_user", None)
+    return int(user.id) if user else 0
+
+
+async def _cp_deny_channel(callback_or_message, channel_id: int) -> bool:
+    from utils.folder_access import user_can_operate_channel
+
+    if user_can_operate_channel(_cp_actor_id(callback_or_message), int(channel_id)):
+        return False
+    if hasattr(callback_or_message, "answer"):
+        try:
+            await callback_or_message.answer("❌ Немає доступу", show_alert=True)
+        except Exception:
+            pass
+    return True
+
+
+async def _cp_deny_folder(callback_or_message, folder_id: int) -> bool:
+    from utils.folder_access import user_can_operate_folder
+
+    if user_can_operate_folder(_cp_actor_id(callback_or_message), int(folder_id)):
+        return False
+    if hasattr(callback_or_message, "answer"):
+        try:
+            await callback_or_message.answer("❌ Немає доступу", show_alert=True)
+        except Exception:
+            pass
+    return True
+
+
+async def _cp_deny_scheduled(callback, post_id: int) -> bool:
+    row = get_scheduled_post_by_id(int(post_id))
+    if not row:
+        await callback.answer("❌ Пост не знайдено", show_alert=True)
+        return True
+    return await _cp_deny_channel(callback, int(row[2]))
+
+
 async def show_content_plan_calendar_screen(
     callback_or_message,
     state: FSMContext,
@@ -96,6 +135,8 @@ async def show_content_plan_calendar_screen(
     month: int | None = None,
     edit_message: bool = True,
 ):
+    if await _cp_deny_channel(callback_or_message, channel_id):
+        return
     data = await state.get_data()
     channel_title = data.get("selected_channel_title", "Невідомий канал")
     channel_link = data.get("selected_channel_link", "#")
@@ -175,6 +216,8 @@ async def show_folder_calendar_screen(
     month: int | None = None,
     edit_message: bool = True,
 ):
+    if await _cp_deny_folder(callback_or_message, folder_id):
+        return
     data = await state.get_data()
     folder_name = data.get("selected_channel_title", "Папка")
 
@@ -259,10 +302,10 @@ def _user_chat_id(callback_or_message) -> int:
 
 async def _show_content_plan_main_menu(target_message, state: FSMContext, user_id: int):
     """Головне меню: папки → канали без папки → усі списком."""
-    from database_functions.folders_db import get_user_folders
+    from utils.folder_access import accessible_folders
 
     await state.update_data(content_scope=None, selected_folder_id=None)
-    folders = get_user_folders(user_id)
+    folders = accessible_folders(user_id)
     channels_no_folder = get_channels_without_folder(user_id)
     await target_message.edit_text(
         text=(
@@ -287,7 +330,9 @@ async def content_plan_start(message: types.Message, state: FSMContext):
     from database_functions.billing_db import denial
 
     reason = denial(user_id, "posting")
-    if reason:
+    from utils.folder_access import actor_has_editor_workspace
+
+    if reason and not actor_has_editor_workspace(user_id):
         from utils.billing_ux import reject_with_buy
 
         await reject_with_buy(message, reason, feature="posting")
@@ -318,9 +363,9 @@ async def content_plan_start(message: types.Message, state: FSMContext):
         )
         return
 
-    from database_functions.folders_db import get_user_folders
+    from utils.folder_access import accessible_folders
 
-    user_folders = get_user_folders(user_id)
+    user_folders = accessible_folders(user_id)
     channels_no_folder = get_channels_without_folder(user_id)
 
     await message.answer(
@@ -380,13 +425,16 @@ async def content_plan_show_all_channels_flat(callback: types.CallbackQuery, sta
 async def content_plan_folder_picked(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     folder_id = int(callback.data.split(":")[1])
-    from database_functions.folders_db import get_user_folders
+    from utils.folder_access import accessible_folders, user_can_operate_folder
 
+    if not user_can_operate_folder(user_id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     channels = get_channels_by_folder(folder_id)
     if not channels:
         await callback.answer("У папці немає каналів", show_alert=True)
         return
-    folders = get_user_folders(user_id)
+    folders = accessible_folders(user_id)
     folder_name = next((f[1] for f in folders if f[0] == folder_id), "Папка")
     await state.update_data(
         content_scope="folder",
@@ -405,6 +453,11 @@ async def content_plan_folder_picked(callback: types.CallbackQuery, state: FSMCo
 async def channel_selected(callback: types.CallbackQuery, state: FSMContext):
     channel_id = int(callback.data.split(":")[1])
 
+    from utils.folder_access import user_can_operate_channel
+
+    if not user_can_operate_channel(callback.from_user.id, channel_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     channel_info = get_channel_by_id(channel_id)
     if not channel_info:
         await callback.answer("❌ Канал не знайдено")
@@ -504,6 +557,19 @@ async def show_date_content(
 ):
     data = await state.get_data()
     scope = data.get("content_plan_scope", "channel")
+    probe_folder = folder_id
+    probe_channel = channel_id
+    if probe_channel is None and probe_folder is None:
+        if scope == "folder":
+            probe_folder = data.get("content_plan_folder_id")
+        else:
+            probe_channel = data.get("selected_channel_id")
+    if probe_folder is not None:
+        if await _cp_deny_folder(callback_or_message, int(probe_folder)):
+            return
+    elif probe_channel is not None:
+        if await _cp_deny_channel(callback_or_message, int(probe_channel)):
+            return
 
     if channel_id is None and folder_id is None:
         if scope == "folder":
@@ -1187,6 +1253,8 @@ async def show_all_channel_posts_screen(
 ):
     """Список усіх опублікованих постів каналу (бот + зовнішні)."""
     PAGE = 10
+    if await _cp_deny_channel(callback_or_message, channel_id):
+        return
     ch = get_channel_by_id(channel_id)
     if not ch:
         if hasattr(callback_or_message, "answer"):
@@ -1280,6 +1348,8 @@ async def cp_edit_published(callback: types.CallbackQuery, state: FSMContext):
     if not row:
         await callback.answer("❌ Пост не знайдено", show_alert=True)
         return
+    if await _cp_deny_channel(callback, int(row[2])):
+        return
 
     channel_id = int(row[2])
     ch = get_channel_by_id(channel_id, callback.from_user.id) or get_channel_by_id(
@@ -1357,7 +1427,9 @@ async def edit_post_draft_from_content_plan(
 ):
     post_id = int(callback.data.split(":")[1])
     row = get_scheduled_post_row(post_id)
-    if not row or row[1] != callback.from_user.id:
+    from utils.folder_access import user_can_operate_channel
+
+    if not row or not user_can_operate_channel(callback.from_user.id, int(row[2])):
         await callback.answer("❌ Пост не знайдено", show_alert=True)
         return
     channel_id = row[2]
@@ -1397,7 +1469,9 @@ async def cp_unschedule_post(callback: types.CallbackQuery, state: FSMContext):
     """Скасувати автопублікацію, лишити контент як чернетку (як у Reposter)."""
     post_id = int(callback.data.split(":")[1])
     row = get_scheduled_post_row(post_id)
-    if not row or row[1] != callback.from_user.id:
+    from utils.folder_access import user_can_operate_channel
+
+    if not row or not user_can_operate_channel(callback.from_user.id, int(row[2])):
         await callback.answer("❌ Пост не знайдено", show_alert=True)
         return
     if str(row[10]) != "pending":
@@ -1469,6 +1543,15 @@ async def delete_post_confirm(callback: types.CallbackQuery, state: FSMContext):
     data_parts = callback.data.split(":")
     post_type = data_parts[1]
     post_id = int(data_parts[2])
+    if post_type in ("scheduled", "multi_scheduled"):
+        if await _cp_deny_scheduled(callback, post_id):
+            return
+    elif post_type == "published_log":
+        pub = get_published_post_by_id_content_plan(post_id)
+        if not pub or await _cp_deny_channel(callback, int(pub[2])):
+            if not pub:
+                await callback.answer("❌ Пост не знайдено", show_alert=True)
+            return
     
     if post_type == 'scheduled':
         post_data = get_scheduled_post_by_id(post_id)
@@ -1519,6 +1602,15 @@ async def delete_post_confirmed(callback: types.CallbackQuery, state: FSMContext
     data_parts = callback.data.split(":")
     post_type = data_parts[1]
     post_id = int(data_parts[2])
+    if post_type in ("scheduled", "multi_scheduled"):
+        if await _cp_deny_scheduled(callback, post_id):
+            return
+    elif post_type == "published_log":
+        pub = get_published_post_by_id_content_plan(post_id)
+        if not pub or await _cp_deny_channel(callback, int(pub[2])):
+            if not pub:
+                await callback.answer("❌ Пост не знайдено", show_alert=True)
+            return
     
     try:
         published_delete_note = ""
@@ -1755,7 +1847,12 @@ async def clear_content_plan_second_confirmation(callback: types.CallbackQuery, 
 async def clear_content_plan_execute(callback: types.CallbackQuery, state: FSMContext):
     """Виконання очищення контент-плану"""
     channel_id = int(callback.data.split(":")[1])
-    user_id = callback.from_user.id
+    from utils.folder_access import scope_data_user_id, user_can_operate_channel
+
+    if not user_can_operate_channel(callback.from_user.id, channel_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
+    user_id = scope_data_user_id(callback.from_user.id, "channel", channel_id) or callback.from_user.id
     
     data = await state.get_data()
     channel_title = data.get('selected_channel_title', 'Невідомий канал')
@@ -1969,6 +2066,8 @@ async def edit_time_confirmed(callback: types.CallbackQuery, state: FSMContext):
     try:
         new_datetime = datetime.strptime(compact, "%Y%m%d%H%M")
         db_str = new_datetime.strftime("%Y-%m-%d %H:%M:%S")
+        if await _cp_deny_scheduled(callback, post_id):
+            return
         update_scheduled_post_time(post_id, db_str)
 
         data = await state.get_data()
@@ -2166,6 +2265,8 @@ async def edit_post_time_show_calendar(callback: types.CallbackQuery, state: FSM
     if not post_data:
         await callback.answer("❌ Пост не знайдено")
         return
+    if await _cp_deny_channel(callback, int(post_data[2])):
+        return
     
     channel_title = post_data[3]
     current_time = datetime.fromisoformat(post_data[5])
@@ -2238,6 +2339,8 @@ async def execute_cp_publish_now(
         post_row = get_scheduled_post_by_id(post_id)
         if not post_row:
             await callback.answer("❌ Пост не знайдено")
+            return
+        if await _cp_deny_channel(callback, int(post_row[2])):
             return
 
         owner_uid = int(post_row[1])
@@ -2406,6 +2509,8 @@ async def publish_post_now_confirm(callback: types.CallbackQuery, state: FSMCont
     post_data = get_scheduled_post_by_id(post_id)
     if not post_data:
         await callback.answer("❌ Пост не знайдено")
+        return
+    if await _cp_deny_channel(callback, int(post_data[2])):
         return
 
     if not get_user_confirm_publish_status(callback.from_user.id):

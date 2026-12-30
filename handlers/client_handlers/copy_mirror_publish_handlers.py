@@ -612,6 +612,8 @@ async def mirror_url_start(callback: types.CallbackQuery, state: FSMContext):
 async def mirror_extras_cancel(callback: types.CallbackQuery, state: FSMContext):
     """Скасування FSM-вводів з апруву (reply / URL / image query)."""
     pk = int(callback.data.removeprefix("cpymxcan_"))
+    if not await _require_approve_rights(callback, pk):
+        return
     await state.clear()
     row = get_copy_mirror_pending_publish(pk)
     if row and str(row[8]) == "pending":
@@ -768,6 +770,8 @@ async def _mirror_patch_wm_layout(
 ) -> None:
     from utils.post_watermark import get_watermark_override, merge_watermark_layout
 
+    if not await _require_approve_rights(callback, pk):
+        return
     extras = get_copy_mirror_pending_extras(pk)
     layout = merge_watermark_layout(get_watermark_override(extras))
     layout.update(patch)
@@ -1023,8 +1027,10 @@ async def mirror_image_search_cancel(callback: types.CallbackQuery, state: FSMCo
     from database_functions.billing_db import refund_tokens
 
     pk = int(callback.data.removeprefix("cpymimgx_"))
+    row = await _require_approve_rights(callback, pk)
+    if not row:
+        return
     data = await state.get_data()
-    row = get_copy_mirror_pending_publish(pk)
     # Refund only if tokens were spent and result was not applied yet
     if (
         row
@@ -1233,6 +1239,8 @@ async def mirror_schedule_cancel_callback(callback: types.CallbackQuery, state: 
     pk = data.get("mirror_schedule_pk")
     if not pk:
         await callback.answer()
+        return
+    if not await _require_approve_rights(callback, int(pk)):
         return
     await state.update_data(
         mirror_schedule_pk=None,
@@ -1535,11 +1543,10 @@ async def mirror_replace_media_menu(callback: types.CallbackQuery):
 @router.callback_query(F.data.regexp(r"^cpymrb_\d+$"))
 async def mirror_replace_media_back(callback: types.CallbackQuery, state: FSMContext):
     pk = int(callback.data.removeprefix("cpymrb_"))
-    await state.clear()
-    row = get_copy_mirror_pending_publish(pk)
-    if not row or str(row[8]) != "pending":
-        await callback.answer()
+    row = await _require_approve_rights(callback, pk)
+    if not row:
         return
+    await state.clear()
     await mirror_restore_group_confirmation(bot, pk)
     await callback.answer()
 
@@ -1847,6 +1854,11 @@ async def mirror_published_republish_ok(callback: types.CallbackQuery):
 async def mirror_retry_failed(callback: types.CallbackQuery):
     pk = int(callback.data.removeprefix("cpyretry_"))
     row = get_copy_mirror_pending_publish(pk)
+    if row and not await group_admin_guard_user(
+        callback.from_user.id or 0, int(row[7])
+    ):
+        await callback.answer("Немає прав.", show_alert=True)
+        return
     if not row or str(row[8]) != "partial_failed":
         await callback.answer("Немає невдалих каналів для повтору.", show_alert=True)
         return
@@ -1968,6 +1980,10 @@ async def mirror_published_edit_media_start(callback: types.CallbackQuery, state
 
 @router.callback_query(F.data.regexp(r"^cpypcan_\d+$"))
 async def mirror_published_edit_cancel(callback: types.CallbackQuery, state: FSMContext):
+    pk = int(callback.data.removeprefix("cpypcan_"))
+    row, _destinations = await guard_published_manage(callback, pk)
+    if not row:
+        return
     await state.clear()
     try:
         await callback.message.edit_text("Скасовано.", reply_markup=None)

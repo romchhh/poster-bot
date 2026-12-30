@@ -76,6 +76,15 @@ from handlers.client_handlers.clone_settings_handlers import (
 router = Router()
 
 
+async def _deny_unless_folder_owner(callback: types.CallbackQuery, folder_id: int) -> bool:
+    from utils.folder_access import user_owns_folder
+
+    if user_owns_folder(callback.from_user.id, folder_id):
+        return True
+    await callback.answer("Цю дію може лише власник папки.", show_alert=True)
+    return False
+
+
 def _channel_editors_screen_payload(
     channel_id: int, viewer_user_id: int
 ) -> tuple[str, InlineKeyboardMarkup] | None:
@@ -185,7 +194,9 @@ async def _finalize_channel_editor_added(
 @router.callback_query(F.data == "settings_channels")
 async def channels_settings(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
-    folders = get_user_folders(user_id)
+    from utils.folder_access import accessible_folders
+
+    folders = accessible_folders(user_id)
     channels_wo = filter_out_copy_destination_channels(
         user_id, get_channels_without_folder(user_id)
     )
@@ -220,6 +231,11 @@ async def settings_open_folder_channels(
 ):
     folder_id = int(callback.data.split(":")[1])
     user_id = callback.from_user.id
+    from utils.folder_access import user_can_operate_folder
+
+    if not user_can_operate_folder(user_id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     channels = filter_out_copy_destination_channels(
         user_id, get_channels_by_folder(folder_id, only_active=True)
     )
@@ -248,6 +264,11 @@ async def settings_open_folder_channels(
 async def settings_folder_alerts(callback: types.CallbackQuery, state: FSMContext):
     folder_id = int(callback.data.split(":")[1])
     user_id = callback.from_user.id
+    from utils.folder_access import user_can_operate_folder
+
+    if not user_can_operate_folder(user_id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     channels = filter_out_copy_destination_channels(
         user_id, get_channels_by_folder(folder_id, only_active=True)
     )
@@ -295,7 +316,9 @@ async def settings_channels_flat(callback: types.CallbackQuery, state: FSMContex
 @router.callback_query(F.data == "settings_folders_manage")
 async def settings_folders_manage(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
-    folders = get_user_folders(user_id)
+    from utils.folder_access import accessible_folders
+
+    folders = accessible_folders(user_id)
     text = f'{E.folder} <b>Мої папки</b>\n\nСтворюйте папки та групуйте канали для швидкого доступу.'
     await callback.message.edit_text(
         text=text,
@@ -309,7 +332,11 @@ async def settings_folders_manage(callback: types.CallbackQuery, state: FSMConte
 async def settings_folder_panel(callback: types.CallbackQuery, state: FSMContext):
     folder_id = int(callback.data.split(":")[1])
     from database_functions.folders_db import get_folder_by_id
+    from utils.folder_access import user_can_operate_folder
 
+    if not user_can_operate_folder(callback.from_user.id, folder_id):
+        await callback.answer("❌ Немає доступу", show_alert=True)
+        return
     finfo = get_folder_by_id(folder_id)
     if not finfo:
         await callback.answer("Папку не знайдено", show_alert=True)
@@ -369,6 +396,8 @@ async def settings_folder_rename_start(
     callback: types.CallbackQuery, state: FSMContext
 ):
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     await state.update_data(rename_folder_id=folder_id)
     await callback.message.edit_text(
         text="Введіть нову назву папки:", reply_markup=get_back_to_settings_keyboard()
@@ -385,6 +414,12 @@ async def settings_folder_rename_receive(message: types.Message, state: FSMConte
     name = (message.text or "").strip()
     if not folder_id or not name or len(name) > 80:
         await message.answer("Некоректні дані. Почніть з меню «Мої папки».")
+        await state.clear()
+        return
+    from utils.folder_access import user_owns_folder
+
+    if not user_owns_folder(user_id, int(folder_id)):
+        await message.answer("Цю дію може лише власник папки.")
         await state.clear()
         return
     if check_folder_exists(name, user_id):
@@ -404,6 +439,8 @@ async def settings_folder_rename_receive(message: types.Message, state: FSMConte
 @router.callback_query(F.data.startswith("settings_folder_delete:"))
 async def settings_folder_delete(callback: types.CallbackQuery, state: FSMContext):
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     from database_functions.channels_db import remove_channels_from_folder
 
     remove_channels_from_folder(folder_id)
@@ -424,6 +461,8 @@ async def settings_folder_delete(callback: types.CallbackQuery, state: FSMContex
 @router.callback_query(F.data.startswith("settings_folder_clone:"))
 async def settings_folder_clone(callback: types.CallbackQuery, state: FSMContext):
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     new_id, err = clone_folder(folder_id, callback.from_user.id, move_channels=False)
     if err:
         await callback.answer(err, show_alert=True)
@@ -442,6 +481,8 @@ async def settings_folder_clone(callback: types.CallbackQuery, state: FSMContext
 async def settings_folder_merge(callback: types.CallbackQuery, state: FSMContext):
     """Merge this folder + other selected folders into a new one. Prompt for extra ids."""
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     await state.set_state(SettingsFolders.waiting_merge_sources)
     await state.update_data(merge_primary_folder_id=folder_id)
     await callback.message.edit_text(
@@ -500,6 +541,8 @@ async def settings_folder_editors(callback: types.CallbackQuery, state: FSMConte
     from database_functions.folder_editors_db import list_folder_editors
 
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     reason = denial(callback.from_user.id, "editors")
     if reason:
         await callback.answer(reason, show_alert=True)
@@ -549,6 +592,8 @@ async def settings_folder_ed_add(callback: types.CallbackQuery, state: FSMContex
         await callback.answer("Лише ULTRA", show_alert=True)
         return
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     await state.set_state(SettingsFolders.waiting_folder_editor_id)
     await state.update_data(folder_editor_folder_id=folder_id)
     await callback.message.edit_text(
@@ -565,6 +610,12 @@ async def settings_folder_ed_receive(message: types.Message, state: FSMContext):
     data = await state.get_data()
     folder_id = data.get("folder_editor_folder_id")
     if not folder_id:
+        await state.clear()
+        return
+    from utils.folder_access import user_owns_folder
+
+    if not user_owns_folder(message.from_user.id, int(folder_id)):
+        await message.answer("Цю дію може лише власник папки.")
         await state.clear()
         return
     uid = resolve_registered_user_id_from_input((message.text or "").strip())
@@ -589,6 +640,8 @@ async def settings_folder_tok_start(callback: types.CallbackQuery, state: FSMCon
         await callback.answer("Лише ULTRA", show_alert=True)
         return
     folder_id = int(callback.data.split(":")[1])
+    if not await _deny_unless_folder_owner(callback, folder_id):
+        return
     await state.set_state(SettingsFolders.waiting_token_transfer)
     await state.update_data(token_transfer_folder_id=folder_id)
     await callback.message.edit_text(
@@ -756,6 +809,9 @@ async def channel_folder_flow_start(callback: types.CallbackQuery, state: FSMCon
     ch = get_channel_by_id(channel_id, user_id=user_id)
     if not ch:
         await callback.answer("❌ Чат не знайдено", show_alert=True)
+        return
+    if get_user_channel_role(user_id, channel_id) != "owner":
+        await callback.answer("Переміщати канал може лише власник.", show_alert=True)
         return
     is_ch = (ch[5] or "channel") == "channel"
     title = html.escape(ch[2])

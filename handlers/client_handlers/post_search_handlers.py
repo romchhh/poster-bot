@@ -209,7 +209,9 @@ async def search_set_channel(callback: types.CallbackQuery, state: FSMContext) -
 @router.callback_query(F.data == "ps_folders")
 async def search_folders(callback: types.CallbackQuery, state: FSMContext) -> None:
     rows = [[InlineKeyboardButton(text="Усі папки", callback_data="ps_setfd_0")]]
-    for folder in get_user_folders(callback.from_user.id):
+    from utils.folder_access import accessible_folders
+
+    for folder in accessible_folders(callback.from_user.id):
         rows.append(
             [
                 InlineKeyboardButton(

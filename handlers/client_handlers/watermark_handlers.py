@@ -26,6 +26,16 @@ import asyncio
 router = Router()
 
 
+def _wm_data_uid(actor_id: int, channel_id) -> int | None:
+    from utils.folder_access import channel_data_user_id
+
+    try:
+        cid = int(channel_id)
+    except (TypeError, ValueError):
+        return None
+    return channel_data_user_id(int(actor_id), cid)
+
+
 def _parse_wm(data: str) -> list[str] | None:
     if not data.startswith("wm|"):
         return None
@@ -74,7 +84,10 @@ async def watermark_manage_callback(callback: types.CallbackQuery, state: FSMCon
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id = p[2], p[3], int(p[4])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         await state.clear()
         back_cb = watermark_nav_back(channel_id, folder_id, donor_id)
 
@@ -139,7 +152,10 @@ async def watermark_edit_callback(callback: types.CallbackQuery, state: FSMConte
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id = p[2], p[3], int(p[4])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         watermark_data = get_watermark(user_id, channel_id, donor_id)
         if not watermark_data:
             await callback.answer("❌ Водяний знак не знайдено")
@@ -221,7 +237,10 @@ async def watermark_confirm_delete_callback(callback: types.CallbackQuery, state
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id = p[2], p[3], int(p[4])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         clear_temp_watermark(user_id, channel_id, donor_id)
         success = delete_watermark(user_id, channel_id, donor_id)
         if success:
@@ -249,7 +268,9 @@ async def watermark_confirm_delete_callback(callback: types.CallbackQuery, state
 async def _refresh_wm_settings_keyboard(
     callback: types.CallbackQuery, state: FSMContext, channel_id, donor_id, folder_id
 ):
-    user_id = callback.from_user.id
+    user_id = _wm_data_uid(callback.from_user.id, channel_id)
+    if not user_id:
+        return
     watermark_data = get_watermark(user_id, channel_id, donor_id)
     if not watermark_data:
         return
@@ -296,7 +317,10 @@ async def watermark_position_callback(callback: types.CallbackQuery, state: FSMC
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id, position = p[2], p[3], int(p[4]), p[5]
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         if update_watermark_settings(user_id, channel_id, donor_id, position=position):
             await _refresh_wm_settings_keyboard(callback, state, channel_id, donor_id, folder_id)
         await callback.answer()
@@ -313,7 +337,10 @@ async def watermark_size_callback(callback: types.CallbackQuery, state: FSMConte
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id, size = p[2], p[3], int(p[4]), int(p[5])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         if update_watermark_settings(user_id, channel_id, donor_id, size_percent=size):
             await _refresh_wm_settings_keyboard(callback, state, channel_id, donor_id, folder_id)
         await callback.answer()
@@ -330,7 +357,10 @@ async def watermark_opacity_callback(callback: types.CallbackQuery, state: FSMCo
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id, opacity = p[2], p[3], int(p[4]), int(p[5])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         if update_watermark_settings(user_id, channel_id, donor_id, opacity=opacity):
             await _refresh_wm_settings_keyboard(callback, state, channel_id, donor_id, folder_id)
         await callback.answer()
@@ -347,7 +377,10 @@ async def watermark_indent_callback(callback: types.CallbackQuery, state: FSMCon
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id, indent = p[2], p[3], int(p[4]), int(p[5])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         if update_watermark_settings(user_id, channel_id, donor_id, indent=indent):
             await _refresh_wm_settings_keyboard(callback, state, channel_id, donor_id, folder_id)
         await callback.answer()
@@ -364,7 +397,10 @@ async def watermark_save_callback(callback: types.CallbackQuery, state: FSMConte
             await callback.answer("❌ Помилка формату")
             return
         channel_id, donor_id, folder_id = p[2], p[3], int(p[4])
-        user_id = callback.from_user.id
+        user_id = _wm_data_uid(callback.from_user.id, channel_id)
+        if not user_id:
+            await callback.answer("❌ Немає доступу", show_alert=True)
+            return
         success = commit_temp_watermark(user_id, channel_id, donor_id)
         has_wm = has_watermark(user_id, channel_id, donor_id)
         if success:
@@ -432,7 +468,11 @@ async def watermark_image_handler(message: types.Message, state: FSMContext):
         channel_id = state_data.get("watermark_channel_id")
         donor_id = state_data.get("watermark_donor_id")
         folder_id = state_data.get("watermark_folder_id")
-        user_id = message.from_user.id
+        user_id = _wm_data_uid(message.from_user.id, channel_id)
+        if not user_id:
+            await message.answer("❌ Немає доступу.")
+            await state.clear()
+            return
         if channel_id is None or donor_id is None or folder_id is None:
             await message.answer("❌ Помилка: втрачено дані сесії. Спробуйте ще раз.")
             await state.clear()

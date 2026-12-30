@@ -63,6 +63,10 @@ def user_can_operate_channel(user_id: int, channel_id: int) -> bool:
     return bool(folder_id and user_can_operate_folder(int(user_id), folder_id))
 
 
+def channel_data_user_id(actor_id: int, channel_id: int) -> int | None:
+    return scope_data_user_id(int(actor_id), "channel", int(channel_id))
+
+
 def scope_data_user_id(actor_id: int, scope_type: str, scope_id: int) -> int | None:
     """user_id власника даних копії, якщо актор може керувати областю."""
     actor = int(actor_id)

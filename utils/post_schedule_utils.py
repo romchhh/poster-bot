@@ -67,7 +67,19 @@ async def finalize_schedule_save(
             return
 
         row = get_scheduled_post_row(editing_id)
-        if not row or row[1] != user_id or row[2] != selected_channels[0]:
+        from utils.folder_access import scope_data_user_id
+
+        owner_uid = (
+            scope_data_user_id(user_id, "channel", int(row[2]))
+            if row
+            else None
+        )
+        if (
+            not row
+            or owner_uid is None
+            or int(row[1]) != int(owner_uid)
+            or row[2] != selected_channels[0]
+        ):
             if is_cb:
                 await event.answer("❌ Помилка доступу", show_alert=True)
             else:
@@ -122,7 +134,9 @@ async def finalize_schedule_save(
                     selected_channel_link=(ch[4] if len(ch) > 4 and ch[4] else "#"),
                 )
         elif scope == "folder" and fold_id:
-            folders = get_user_folders(user_id)
+            from utils.folder_access import accessible_folders
+
+            folders = accessible_folders(user_id)
             fname = next((f[1] for f in folders if f[0] == fold_id), "Папка")
             await state.update_data(
                 selected_channel_title=fname,
